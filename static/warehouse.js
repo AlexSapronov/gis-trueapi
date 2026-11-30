@@ -385,7 +385,7 @@
       const gtd = result?.gtd;
       const activeSplits = (d.splits || []).filter(item => item.state !== 'done');
       if (d.kind === 'shipment' && d.gtd_required) {
-        if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.';
+        if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
         else if (gtd?.message) state = gtd.message;
         if (activeSplits.length) {
           const split = activeSplits[0];
@@ -411,7 +411,7 @@
             (split.error ? '<p class="wh-bad">' + esc(split.error) + '</p>' : '') + '</section>';
         }).join('');
         const gtdMessage = d.kind === 'shipment' && d.gtd_required
-          ? '<p class="wh-split-gtd">' + esc(activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.')) + '</p>' : '';
+          ? '<p class="wh-split-gtd">' + esc(activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.')) + '</p>' : '';
         splitPanel.innerHTML = gtdMessage + splitCards;
         splitPanel.hidden = !gtdMessage && !splitCards;
       }
@@ -419,8 +419,8 @@
     if (admin && d.kind === 'shipment' && d.gtd_required) {
       const gtd = result?.gtd;
       const activeSplit = (d.splits || []).find(item => item.state !== 'done');
-      $('doc-status').textContent += ' · ГТД: ' + (d.gtd_state === 'ready' ? 'данные загружены' : 'ожидаются / требуют исправления');
-      if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.';
+      $('doc-status').textContent += ' · ГТД: ' + (d.gtd_state === 'ready' ? 'данные загружены' : d.gtd_state === 'pending' ? 'бухгалтерская накладная не готова' : 'требуют исправления');
+      if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
       else if (gtd?.message) state = gtd.message;
       if (activeSplit) {
         state = activeSplit.state === 'ordering' ? 'Автоматическое разделение КМ …' + activeSplit.source_cis.slice(-8) + ': заказ новых кодов'
@@ -936,7 +936,7 @@
         if (gtdFile) form.set('gtd_file', gtdFile);
         const report = await json(apiBase + '/shipment-invoices', {method:'POST', body:form});
         const labels = {created:'Создано', updated:'Обновлено', unchanged:'Без изменений', skipped:'Пропущено', error:'Ошибка'};
-        const gtdLabels = {ready:'Готово',pending:'Ожидает данных',invalid:'Ошибка данных',none:'Не требуется'};
+        const gtdLabels = {ready:'Готово',pending:'Бухгалтерская накладная не готова',invalid:'Ошибка данных',none:'Не требуется'};
         $('bulk-shipment-report').innerHTML = '<p>' + Object.entries(report.counts).map(([key, count]) => `${labels[key]}: ${count}`).join(' · ') + '</p>'
           + '<div class="wh-table"><table><thead><tr><th>InvoiceId</th><th>Накладная</th><th>Результат</th><th>ГТД</th><th>Пояснение</th></tr></thead><tbody>'
           + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.status])}</td><td>${esc(gtdLabels[r.gtd_state] || r.gtd_state || '—')}</td><td>${esc(r.gtd_message || r.message)}${r.marking_policy ? `<br><span class="${r.marking_policy.warning ? 'wh-stale' : ''}">${esc(r.marking_policy.warning || r.marking_policy.label)}</span>` : ''}</td></tr>`).join('') + '</tbody></table></div>';

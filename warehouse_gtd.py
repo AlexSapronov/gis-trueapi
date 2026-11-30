@@ -104,8 +104,10 @@ class GtdAllocator:
             indices = self.indices.get((group['org_inn'], group['recipient_inn'], good_id), [])
             available = sum(self.remaining[i] for i in indices)
             if available < expected:
-                state = 'invalid' if indices else 'pending'
-                return dict(state=state, rows=[], message=(
+                if not indices:
+                    return dict(state='pending', rows=[], message=
+                        'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'), []
+                return dict(state='invalid', rows=[], message=(
                     f'GoodId {good_id}: нужно {expected} шт., в доступной разбивке ГТД {available} шт. '
                     'Груз пока не упаковывать.')), []
             left = expected
