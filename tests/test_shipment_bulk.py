@@ -103,18 +103,20 @@ def test_gtd_fifo_identifies_a_code_crossing_two_declaration_rows():
     assert result['split_required'][0]['declarations'] == ['D1','D2']
 
 
+@pytest.mark.parametrize('canonical_ids', [False, True])
 @pytest.mark.asyncio
-async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc):
+async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc, canonical_ids):
     values = row(quantity=400)
     report = import_bulk(store, excel(values), gtd_book(
         gtd_row(values, amount=300, declaration='D1'),
         gtd_row(values, amount=100, declaration='D2')))
     document_id = report['results'][0]['document_id']
-    original_code = code('INTRODUCEDQ400')
+    original_code = code('INTRODUCEDQ400'.ljust(20, 'X'))
     updated_source = original_code + '\x1d30' + '100'
-    new_code = code('INTRODUCEDNEWQ300') + '\x1d30' + '300'
-    source_cis = scan_data(updated_source)['cis']
-    new_cis = scan_data(new_code)['cis']
+    new_code = code('INTRODUCEDNEWQ300'.ljust(20, 'X')) + '\x1d30' + '300'
+    # KM Split returns full 38-character GS1 KIs; GIS persists GTIN+serial.
+    source_cis = updated_source[:38] if canonical_ids else scan_data(updated_source)['cis']
+    new_cis = new_code[:38] if canonical_ids else scan_data(new_code)['cis']
 
     class SplitClient:
         enabled = True
@@ -159,6 +161,9 @@ async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc
     assert started['splits'][0]['state'] == 'ordering'
 
     store.add_scan(document_id, scan_data(updated_source))
+    partial = await check_document(store, svc, document_id)
+    assert not split.confirmed, 'Не все этикетки повторно отсканированы'
+    assert not partial['can_complete']
     store.add_scan(document_id, scan_data(new_code))
     awaiting = await check_document(store, svc, document_id)
     assert split.confirmed, awaiting['splits'][0]
