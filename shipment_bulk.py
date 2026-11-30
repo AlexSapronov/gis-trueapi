@@ -11,7 +11,7 @@ import openpyxl
 from organizations import registry
 from warehouse_excel import MAX_FILE_SIZE, MAX_ROWS, positive_integer, shipment_gtin_cell
 from warehouse_store import WarehouseError
-from warehouse_gtd import parse_gtd_file, match_gtd_rows
+from warehouse_gtd import parse_gtd_file, GtdAllocator
 
 BASE_COLUMNS = ('InvoiceId', 'GoodId', 'Наименование', 'Количество шт.',
             'Номер накладной', 'GTIN', 'Требуется маркировка')
@@ -125,13 +125,7 @@ def parse_bulk(content):
 def import_bulk(store, content, gtd_content=None):
     groups = parse_bulk(content)
     gtd_rows = parse_gtd_file(gtd_content) if gtd_content else None
-    if gtd_rows is not None and not ({group['number'] for group in groups} & {row['number'] for row in gtd_rows}):
-        raise WarehouseError('Файлы не относятся к одним накладным: ни один номер накладной из списка не найден в разбивке ГТД. Загрузите соответствующие файлы.')
-    number_counts, party_counts = {}, {}
-    for group in groups:
-        number_counts[group['number']] = number_counts.get(group['number'], 0) + 1
-        party = (group['number'], group['org_inn'], group['recipient_inn'])
-        party_counts[party] = party_counts.get(party, 0) + 1
+    allocator = GtdAllocator(gtd_rows) if gtd_rows is not None else None
     report = []
     for group in groups:
         base = dict(invoice_id=group['invoice_id'], number=group['number'])
@@ -165,8 +159,7 @@ def import_bulk(store, content, gtd_content=None):
             if gtd_rows is None:
                 gtd = dict(state=None, rows=None, message=None)
             else:
-                gtd = match_gtd_rows(group, gtd_rows, ambiguous_number=number_counts[group['number']] > 1,
-                                     ambiguous_party=party_counts[(group['number'], group['org_inn'], group['recipient_inn'])] > 1)
+                gtd, taken = allocator.plan(group)
             source_items = []
             source_map = {}
             for item in group['lines']:
@@ -180,6 +173,8 @@ def import_bulk(store, content, gtd_content=None):
                 group['invoice_id'], header, list(merged.values()),
                 source_items=source_items, gtd_rows=gtd['rows'],
                 gtd_state=gtd['state'], gtd_message=gtd['message'])
+            if allocator and result['status'] in ('created', 'updated', 'unchanged'):
+                allocator.commit(taken)
             current = store.get(result['document_id']) if result.get('document_id') else None
             report.append({**base, **result,
                            'marking_policy': current['marking_policy'] if current else None,
