@@ -64,7 +64,7 @@ def reconcile_gtd_fifo(doc, details):
     state = doc.get('gtd_state') or 'pending'
     if state != 'ready' or not doc.get('gtd_rows'):
         return dict(ok=False, state=state,
-                    message=doc.get('gtd_message') or 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.',
+                    message=doc.get('gtd_message') or 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.',
                     split_required=[], missing=[], extra=[])
     rows_by_gtin = {}
     for row in doc['gtd_rows']:

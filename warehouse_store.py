@@ -378,7 +378,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             current = c.execute('SELECT gtd_required FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
             if current and not current['gtd_required']:
                 c.execute("""UPDATE warehouse_documents SET gtd_required=1,gtd_state='pending',
-                             gtd_message='Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.' WHERE id=?""", (document_id,))
+                             gtd_message='Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.' WHERE id=?""", (document_id,))
                 changed = True
             elif source_changed and gtd_state is None:
                 c.execute('DELETE FROM warehouse_gtd_rows WHERE document_id=?', (document_id,))
@@ -480,7 +480,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             self._replace_shipment_gtd(
                 c, document_id, source_items, gtd_rows,
                 gtd_state if gtd_state is not None else 'pending',
-                gtd_message if gtd_message is not None else 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.')
+                gtd_message if gtd_message is not None else 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.')
             if not source:
                 c.execute('INSERT INTO warehouse_shipment_sources VALUES (?,?,?)',
                           (header['org_inn'], invoice_id, document_id))
@@ -540,6 +540,10 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
         d['expected'] = [dict(r) for r in c.execute(
             'SELECT * FROM warehouse_expected WHERE document_id=? ORDER BY cis', (document_id,))]
         d['result'] = json.loads(d['result']) if d['result'] else None
+        if d['gtd_required'] and d['gtd_state'] == 'pending':
+            d['gtd_message'] = 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'
+            if d['result'] and (d['result'].get('gtd') or {}).get('state') == 'pending':
+                d['result']['gtd']['message'] = d['gtd_message']
         d['runtime_settings'] = self._settings(c)
         d['checking'] = bool(d['check_id'] and (d['check_until'] or 0) > time.time())
         d['check_current'] = _check_current(d)
