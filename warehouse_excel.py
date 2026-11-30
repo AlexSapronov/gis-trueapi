@@ -323,4 +323,5 @@ def export_shipment(doc):
         raise WarehouseError('КМ без криптографической части: требуется полное сканирование')
     # raw_code is deliberately used, never api_cis/normalized_cis.
     return make_xlsx({'Коды маркировки': [['PN', 'GTIN', 'Код маркировки']] +
-                     [[pns[s['gtin']], s['gtin'], s['raw_code']] for s in doc['scans']]})
+                     [[pns[s.get('document_gtin') or s['gtin']], s['gtin'], s['raw_code']] for s in doc['scans']]})
+

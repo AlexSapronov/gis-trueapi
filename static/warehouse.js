@@ -147,7 +147,7 @@
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id); return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id); return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)} · GTIN документа ${esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -529,6 +529,21 @@
     }
     queue.push(code); queueError = false; savePending(); pendingState(); flush();
   }
+  function confirmScanPn(text, lines) {
+    const dialog = $('pn-confirm-dialog');
+    $('pn-confirm-message').textContent = text;
+    $('pn-confirm-line').innerHTML = '<option value="">Выберите PN…</option>' + lines.map(l =>
+      `<option value="${esc(l.gtin)}">${esc(l.pn)} · GTIN ${esc(l.gtin)}</option>`).join('');
+    $('pn-confirm-accept').disabled = true;
+    return new Promise(resolve => {
+      let selected = null;
+      $('pn-confirm-line').onchange = () => { $('pn-confirm-accept').disabled = !$('pn-confirm-line').value; };
+      $('pn-confirm-accept').onclick = () => { selected = $('pn-confirm-line').value; if (selected) dialog.close(); };
+      $('pn-confirm-cancel').onclick = () => dialog.close();
+      dialog.addEventListener('close', () => resolve(selected), {once:true});
+      dialog.showModal();
+    });
+  }
   async function flush() {
     if (flushing || !queue.length || !current || $('duplicate').open) return;
     const documentId = current.id, pendingQueue = queue;
@@ -541,10 +556,15 @@
         } catch (e) {
           if (e.status !== 422 || e.code !== 'gtin_not_in_document') throw e;
           if (current?.id !== documentId || queue !== pendingQueue) break;
-          // The server explicitly rejected this scan; it must not block later scans.
-          queue.shift(); savePending(); pendingState();
-          message(e.message, true);
-          continue;
+          const lines = current.kind === 'shipment' ? current.lines.filter(l => l.gtin && l.pn) : [];
+          const target = lines.length ? await confirmScanPn(e.message, lines) : null;
+          if (current?.id !== documentId || queue !== pendingQueue) break;
+          if (target) {
+            data = await json('/api/warehouse/documents/' + documentId + '/scans', {
+              method:'POST', body:{code:queue[0], document_gtin:target, pn_confirmed:true}});
+          } else {
+            queue.shift(); savePending(); pendingState(); message(e.message, true); continue;
+          }
         }
         if (current?.id !== documentId || queue !== pendingQueue) break;
         queue.shift(); savePending(); pendingState();

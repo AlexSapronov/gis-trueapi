@@ -28,6 +28,8 @@ from upd_xml import MAX_XML_SIZE, inspect_xml, parse_xml, allocate, enrich_xml, 
 
 class ScanBody(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
+    document_gtin: str | None = Field(default=None, pattern=r'^[0-9]{14}$')
+    pn_confirmed: bool = False
 
 
 class GtdBody(ScanBody):
@@ -146,7 +148,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @router.post('/api/warehouse/documents/{document_id}/scans')
     def add_scan(document_id: str, body: ScanBody):
         visible(document_id)
-        return store_getter().add_scan(document_id, scan_data(body.code))
+        return store_getter().add_scan(document_id, scan_data(body.code), body.document_gtin, body.pn_confirmed)
 
     @router.delete('/api/warehouse/documents/{document_id}/scans/{scan_id}')
     def delete_scan(document_id: str, scan_id: str):

@@ -225,7 +225,7 @@ def allocate(root, doc, mapping, regroup=False):
         if cis in seen:
             raise WarehouseError('Повторный КИ в отгрузке')
         seen.add(cis)
-        pools[by_gtin[gtin]].append({**scan, 'cis': cis, 'quantity': r['quantity']})
+        pools[by_gtin[scan.get('document_gtin') or gtin]].append({**scan, 'cis': cis, 'quantity': r['quantity']})
     units = {}
     for i, row in enumerate(rows):
         pn = mapping[str(i)]
