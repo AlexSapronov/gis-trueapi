@@ -940,6 +940,13 @@
         $('bulk-shipment-report').innerHTML = '<p>' + Object.entries(report.counts).map(([key, count]) => `${labels[key]}: ${count}`).join(' · ') + '</p>'
           + '<div class="wh-table"><table><thead><tr><th>InvoiceId</th><th>Накладная</th><th>Результат</th><th>ГТД</th><th>Пояснение</th></tr></thead><tbody>'
           + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.status])}</td><td>${esc(gtdLabels[r.gtd_state] || r.gtd_state || '—')}</td><td>${esc(r.gtd_message || r.message)}${r.marking_policy ? `<br><span class="${r.marking_policy.warning ? 'wh-stale' : ''}">${esc(r.marking_policy.warning || r.marking_policy.label)}</span>` : ''}</td></tr>`).join('') + '</tbody></table></div>';
+        if (report.report_url) {
+          const downloadButton = document.createElement('button');
+          downloadButton.className = 'btn primary'; downloadButton.type = 'button';
+          downloadButton.textContent = 'Скачать отчёт Excel — 3 вкладки';
+          downloadButton.onclick = () => action(() => download(report.report_url, 'shipment-import-report.xlsx'));
+          $('bulk-shipment-report').prepend(downloadButton);
+        }
         $('bulk-shipment-file').value = ''; $('bulk-gtd-file').value = '';
         await list();
       } finally { button.disabled = false; }

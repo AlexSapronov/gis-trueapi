@@ -128,7 +128,8 @@ def import_bulk(store, content, gtd_content=None):
     allocator = GtdAllocator(gtd_rows) if gtd_rows is not None else None
     report = []
     for group in groups:
-        base = dict(invoice_id=group['invoice_id'], number=group['number'])
+        base = dict(invoice_id=group['invoice_id'], number=group['number'],
+                    recipient_name=group['recipient_name'], recipient_inn=group['recipient_inn'], org_inn=group['org_inn'])
         if group['errors']:
             report.append({**base, 'status': 'error', 'message': '; '.join(group['errors'])})
             continue
@@ -173,15 +174,26 @@ def import_bulk(store, content, gtd_content=None):
                 group['invoice_id'], header, list(merged.values()),
                 source_items=source_items, gtd_rows=gtd['rows'],
                 gtd_state=gtd['state'], gtd_message=gtd['message'])
+            accounting_links = []
             if allocator and result['status'] in ('created', 'updated', 'unchanged'):
+                accounting_links = [dict(number=gtd_rows[i]['number'], good_id=gtd_rows[i]['good_id'],
+                                         declaration=gtd_rows[i]['declaration'], quantity=quantity)
+                                    for i, quantity in taken]
                 allocator.commit(taken)
             current = store.get(result['document_id']) if result.get('document_id') else None
-            report.append({**base, **result,
+            report.append({**base, **result, 'accounting_links': accounting_links,
                            'marking_policy': current['marking_policy'] if current else None,
-                           'gtd_state': current['gtd_state'] if current else gtd['state'],
-                           'gtd_message': current['gtd_message'] if current else gtd['message']})
+                           'gtd_state': current['gtd_state'] if current else 'none',
+                           'gtd_message': current['gtd_message'] if current else result.get('message', '')})
         except WarehouseError as exc:
             report.append({**base, 'status': 'error', 'message': exc.message})
-    return dict(results=report, counts={key: sum(r['status'] == key for r in report)
+    with store.connection() as c:
+        for item in report:
+            if item.get('recipient_inn') and not item.get('marking_policy'):
+                item['marking_policy'] = store._marking_policy(c, {
+                    'kind': 'shipment', 'recipient_inn': item['recipient_inn']})
+    result = dict(results=report, counts={key: sum(r['status'] == key for r in report)
                                        for key in ('created', 'updated', 'unchanged', 'skipped', 'error')})
-
+    report_id = store.save_bulk_report(result)
+    result['report_url'] = '/api/admin/warehouse/shipment-invoices/reports/' + report_id
+    return result
