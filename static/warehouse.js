@@ -27,7 +27,7 @@
   let current = null, busy = 0, flushing = false, queue = [], dirty = false, refreshPromise = null, queueError = false;
   let duplicateTarget = null, duplicateDeleting = false;
   let completionTarget = null, completionBusy = false;
-  let workerResultSeen = null, selectingSplit = false, isolationTarget = null;
+  let workerResultSeen = null, selectingSplit = false, scanSettingsSaving = false, isolationTarget = null;
   let editVersion = null, editRevision = null, editLines = [];
   let pendingReload = false, buildId = document.body.dataset.build, noticeTimer;
   const input = $('wh-scan');
@@ -105,7 +105,7 @@
     $('complete').disabled = !current?.can_complete || queue.length > 0 || flushing || !!input.value;
   }
   const settingsEditor = admin ? AdminSettings.create({json, action, message, onSaved:config=>{defaultReceiptOrg=config.runtime.values.receipt_default_org;}}) : null;
-  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && !current.scan_rejection && !selectingSplit && !$('duplicate').open,
+  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && !current.scan_rejection && !selectingSplit && !scanSettingsSaving && !$('duplicate').open,
     submit:code => enqueue(code), resume:() => refresh()}) : null;
 
   function caseDraft() { return admin && !!$('issue-resolution').value; }
@@ -475,9 +475,9 @@
       }
     } else {
       input.disabled = d.status !== 'active' || (d.split_locked && !d.split_rescan_allowed);
-      input.disabled = input.disabled || !!d.scan_rejection || selectingSplit;
+      input.disabled = input.disabled || !!d.scan_rejection || selectingSplit || scanSettingsSaving;
       $('check-on-scan').checked = !!d.check_on_scan;
-      $('check-on-scan').disabled = d.status!=='active' || d.split_locked || !!d.scan_rejection;
+      $('check-on-scan').disabled = d.status!=='active' || d.split_locked || !!d.scan_rejection || scanSettingsSaving;
       const scanLabel=$('scan-form').querySelector('label');
       if (scanLabel) scanLabel.textContent=d.split_selection ? 'Считайте выбранный исходный КМ' : 'Сканируйте КМ';
       if (d.scan_rejection) {
@@ -538,6 +538,7 @@
   }
   function enqueue(code) {
     if (!code) return;
+    if(scanSettingsSaving) {message('Дождитесь сохранения режима проверки сканов.',true); return;}
     if (current?.scan_rejection || selectingSplit) { message('Подтвердите изъятие ошибочной позиции или дождитесь операции.',true); return; }
     if (current?.split_selection) {
       const documentId=current.id, selection=current.split_selection;
@@ -718,11 +719,17 @@
   };
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
-    $('check-on-scan').onchange=()=>action(async()=>{
-      try {current=await json('/api/warehouse/documents/'+current.id+'/scan-settings',{
-        method:'POST',body:{enabled:$('check-on-scan').checked}}); render();}
-      finally {await refresh();}
-    });
+    $('check-on-scan').onchange=()=>{
+      const documentId=current.id,enabled=$('check-on-scan').checked;
+      scanSettingsSaving=true; input.disabled=true; $('check-on-scan').disabled=true;
+      return action(async()=>{
+        try {
+          const updated=await json('/api/warehouse/documents/'+documentId+'/scan-settings',{
+            method:'POST',body:{enabled}});
+          if(current?.id===documentId) {current=updated; render();}
+        } finally {scanSettingsSaving=false; render(); await refresh();}
+      });
+    };
     $('isolation-dialog').addEventListener('cancel',event=>event.preventDefault());
     $('isolation-confirm').onchange=()=>{ $('isolation-acknowledge').disabled=!$('isolation-confirm').checked; };
     $('isolation-acknowledge').onclick=()=>action(async()=>{
