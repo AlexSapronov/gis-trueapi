@@ -154,6 +154,8 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             if 'gtd_message' not in columns:
                 c.execute("ALTER TABLE warehouse_documents ADD COLUMN gtd_message TEXT NOT NULL DEFAULT ''")
             split_columns = {r[1] for r in c.execute('PRAGMA table_info(warehouse_splits)')}
+            if 'source_raw_code' not in split_columns:
+                c.execute("ALTER TABLE warehouse_splits ADD COLUMN source_raw_code TEXT NOT NULL DEFAULT ''")
             if 'source_scanned_at' not in split_columns:
                 c.execute("ALTER TABLE warehouse_splits ADD COLUMN source_scanned_at TEXT NOT NULL DEFAULT ''")
             if 'sales_username' not in columns:
@@ -196,6 +198,38 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             raise WarehouseError('Документ находится в архиве', 409)
         if d['status'] != 'active':
             raise WarehouseError('Документ не запущен или уже завершён', 409)
+
+    @staticmethod
+    def _locked_splits(c, document_id):
+        rows = [dict(r) for r in c.execute('SELECT state,expected_codes FROM warehouse_splits WHERE document_id=?', (document_id,))]
+        result_row = c.execute('SELECT result FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
+        result = json.loads(result_row['result']) if result_row and result_row['result'] else {}
+        emitted = {code.get('cis') for code in result.get('codes', []) if code.get('status') == 'EMITTED'}
+        locked = []
+        for row in rows:
+            if row['state'] != 'done':
+                locked.append(row)
+            elif any((item.get('cis') in emitted or
+                      (len(item.get('cis', '')) == 38 and item['cis'][2:16] + item['cis'][18:] in emitted))
+                     for item in json.loads(row['expected_codes'])):
+                locked.append({**row, 'state':'introducing'})
+        return locked
+
+    @staticmethod
+    def _assert_split_unlocked(c, document_id, scan=None):
+        splits = WarehouseStore._locked_splits(c, document_id)
+        if splits:
+            if scan is not None and scan.get('has_crypto') and not any(r['state'] == 'failed' for r in splits):
+                identities = {scan['cis'], scan.get('full_code', '')[:38]}
+                if any(item.get('cis') in identities for row in splits if row['state'] == 'ready_to_rescan'
+                       for item in json.loads(row['expected_codes'])):
+                    return
+            raise WarehouseError('Накладная заблокирована на время разделения КМ. Разрешены только сканы подготовленных этикеток.',
+                                 409, code='split_document_locked')
+        doc = c.execute('SELECT check_id,check_until FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
+        if scan is None and doc and doc['check_id'] and (doc['check_until'] or 0) > time.time():
+            raise WarehouseError('Дождитесь завершения проверки КМ перед изменением накладной.', 409,
+                                 code='document_checking')
 
     @staticmethod
     def _bump(c, document_id):
@@ -308,6 +342,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
     def append_codes(self, document_id, header, lines, expected):
         """Append only new CIS, without changing scans or historical checks."""
         with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
             if d['archived_at']:
                 raise WarehouseError('Сначала верните документ из архива', 409)
@@ -422,6 +457,8 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
                     if c.execute('SELECT 1 FROM warehouse_shipment_sources WHERE document_id=?', (document_id,)).fetchone():
                         raise WarehouseError('Номер уже связан с другим InvoiceId', 409)
             d = self._snapshot(c, document_id, include_deleted=True) if document_id else None
+            if document_id:
+                self._assert_split_unlocked(c, document_id)
             if d and d['deleted_at']:
                 raise WarehouseError('Задание удалено; сначала восстановите его вручную', 409)
 
@@ -526,7 +563,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             (document_id,))]
         d['splits'] = []
         for split in c.execute(
-                'SELECT id,source_scan_id,source_scanned_at,source_cis,parts,external_batch_id,expected_codes,state,error,created_at,updated_at '
+                'SELECT id,request_id,source_scan_id,source_scanned_at,source_cis,source_raw_code,parts,external_batch_id,expected_codes,state,error,created_at,updated_at '
                 'FROM warehouse_splits WHERE document_id=? ORDER BY created_at,id', (document_id,)):
             item = dict(split)
             item['parts'] = json.loads(item['parts'])
@@ -549,7 +586,11 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
         d['runtime_settings'] = self._settings(c)
         d['checking'] = bool(d['check_id'] and (d['check_until'] or 0) > time.time())
         d['check_current'] = _check_current(d)
-        split_blocked = any(item['state'] != 'done' for item in d['splits'])
+        locked_splits = self._locked_splits(c, document_id)
+        split_blocked = bool(locked_splits)
+        d['split_locked'] = split_blocked
+        d['split_rescan_allowed'] = (any(item['state'] == 'ready_to_rescan' for item in locked_splits)
+                                     and not any(item['state'] == 'failed' for item in locked_splits))
         gtd_ok = (not d['gtd_required'] or
                   (d['gtd_state'] == 'ready' and d['result'] and (d['result'].get('gtd') or {}).get('ok')))
         d['can_complete'] = (d['status'] == 'active' and not d['deleted_at'] and not d['archived_at'] and not d['checking'] and
@@ -615,6 +656,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
     def delete(self, document_id, version, revision):
         """Remove from active use, retaining the document and audit data in SQLite."""
         with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
             if d['archived_at']:
                 raise WarehouseError('Сначала верните документ из архива', 409)
@@ -638,6 +680,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
 
     def _start(self, c, document_id, reopen=False, actor='admin'):
         d = self._doc(c, document_id)
+        self._assert_split_unlocked(c, document_id)
         if d['archived_at']:
             raise WarehouseError('Сначала верните документ из архива', 409)
         if d['status'] != ('completed' if reopen else 'draft'):
@@ -667,6 +710,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
         with self.connection(True) as c:
             doc = self._doc(c, document_id)
             self._active(doc)
+            self._assert_split_unlocked(c, document_id, scan)
             existing = c.execute('SELECT * FROM warehouse_scans WHERE document_id=? AND cis=?',
                                  (document_id, scan['cis'])).fetchone()
             if existing:
@@ -702,6 +746,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
 
     def delete_scan(self, document_id, scan_id):
         with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
             self.require_feature(c, 'worker_delete_scans')
             self._active(self._doc(c, document_id))
             prior = c.execute('SELECT * FROM warehouse_scans WHERE document_id=? AND id=?', (document_id,scan_id)).fetchone()
@@ -733,12 +778,12 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             c.execute('DELETE FROM warehouse_scans WHERE document_id=? AND id=?', (document_id, scan_id))
             c.execute('''INSERT INTO warehouse_splits
                 (id,document_id,source_scan_id,source_scanned_at,request_id,source_cis,parts,external_batch_id,
-                 expected_codes,state,error,created_at,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                 expected_codes,state,error,created_at,updated_at,source_raw_code)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (split_id, document_id, scan_id, prior['scanned_at'], request_id, prior['cis'],
                  json.dumps(parts), external.get('id'),
                  json.dumps(expected, ensure_ascii=False), state, external.get('error') or '',
-                 now(), now()))
+                 now(), now(), prior['raw_code']))
             self._bump(c, document_id)
             self._event(c, document_id, 'scan_removed_for_gtd_split',
                         {'scan':dict(prior), 'split_id':split_id, 'parts':parts,
@@ -777,6 +822,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
 
     def edit(self, document_id, version, strict_owner=None, pns=None, quantities=None, revision=None):
         with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
             if d['archived_at']:
                 raise WarehouseError('Сначала верните документ из архива', 409)
@@ -850,6 +896,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
 
     def complete(self, document_id):
         with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
             d = self._snapshot(c, document_id)
             if not d['can_complete']:
                 raise WarehouseError('Завершение запрещено: выполните актуальную проверку без расхождений', 409)
@@ -861,6 +908,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
     def archive(self, document_id, version, revision, confirmation):
         """Archive a completed, error-free document without external GIS MT changes."""
         with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
             d = self._snapshot(c, document_id)
             if confirmation != d['number']:
                 raise WarehouseError('Для подтверждения введите точный номер накладной')
@@ -884,6 +932,7 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
     def unarchive(self, document_id, version, revision, confirmation):
         """Restore to completed documents, leaving reopening for scans explicit."""
         with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
             if confirmation != d['number']:
                 raise WarehouseError('Для подтверждения введите точный номер накладной')
