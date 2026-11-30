@@ -267,10 +267,17 @@ async def refresh_gtd_splits(store, service, doc):
     if not client or not client.enabled:
         return doc
     for split in doc.get('splits', []):
-        if split['state'] in ('done', 'failed') or not split.get('external_batch_id'):
+        if split['state'] in ('done', 'failed'):
             continue
         try:
-            remote = await client.status(split['external_batch_id'])
+            if split.get('external_batch_id'):
+                remote = await client.status(split['external_batch_id'])
+            elif split.get('source_raw_code'):
+                # The same durable request_id recovers a timeout without reissuing a new order.
+                remote = await client.create(split['source_raw_code'], split['parts'], split['request_id'])
+            else:
+                continue
+            batch_id = remote.get('id') or split.get('external_batch_id')
             store.update_split(doc['id'], split['id'], remote)
             doc = store.get(doc['id'])
             if remote.get('state') == 'ready_to_rescan':
@@ -280,7 +287,7 @@ async def refresh_gtd_splits(store, service, doc):
                 if (expected_cis and len(expected_cis) == len(expected) and set(scanned) == set(expected_cis)
                         and all(scanned[cis]['has_crypto'] for cis in expected_cis)):
                     try:
-                        remote = await client.confirm(split['external_batch_id'], list(expected_cis.values()))
+                        remote = await client.confirm(batch_id, list(expected_cis.values()))
                         store.update_split(doc['id'], split['id'], remote)
                         doc = store.get(doc['id'])
                     except KmSplitError as exc:
@@ -324,10 +331,11 @@ async def start_gtd_splits(store, service, doc, result):
         request_id = str(uuid5(NAMESPACE_URL,
                                f"gis-trueapi:{doc['id']}:{scan['id']}:{','.join(map(str, plan['parts']))}"))
         try:
+            local = store.create_split(doc['id'], scan['id'], request_id, plan['parts'], {'state':'ordering'})
+            reserved = next(item for item in local['splits'] if item['request_id'] == request_id)
             remote = await client.create(scan['raw_code'], plan['parts'], request_id)
-            local = store.create_split(doc['id'], scan['id'], request_id, plan['parts'], remote)
-            started.extend(item['id'] for item in local.get('splits', [])
-                           if item.get('request_id') == request_id)
+            store.update_split(doc['id'], reserved['id'], remote)
+            started.append(reserved['id'])
         except KmSplitError as exc:
             result['ok'] = False
             result['gtd']['state'] = 'blocked'

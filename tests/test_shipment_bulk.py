@@ -160,6 +160,8 @@ async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc
     assert started['scans'] == []
     assert started['splits'][0]['state'] == 'ordering'
 
+    prepared = await check_document(store, svc, document_id)
+    assert prepared['splits'][0]['state'] == 'ready_to_rescan'
     store.add_scan(document_id, scan_data(updated_source))
     partial = await check_document(store, svc, document_id)
     assert not split.confirmed, 'Не все этикетки повторно отсканированы'

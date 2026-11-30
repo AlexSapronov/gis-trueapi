@@ -101,11 +101,11 @@
       $('retry-pending').onclick = () => flush();
       $('discard-pending').onclick = () => { if (confirm('Удалить первый код из очереди? На сервер он не подтверждён.')) { queue.shift(); queueError = false; savePending(); pendingState(); flush(); } };
     } else $('pending').textContent = queue.length ? `Ожидают сохранения на сервере: ${queue.length}` : '';
-    $('check').disabled = !current || current.status !== 'active' || current.checking || queue.length > 0 || flushing;
+    $('check').disabled = !current || current.status !== 'active' || current.split_locked || current.checking || queue.length > 0 || flushing;
     $('complete').disabled = !current?.can_complete || queue.length > 0 || flushing || !!input.value;
   }
   const settingsEditor = admin ? AdminSettings.create({json, action, message, onSaved:config=>{defaultReceiptOrg=config.runtime.values.receipt_default_org;}}) : null;
-  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && !$('duplicate').open,
+  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && !$('duplicate').open,
     submit:code => enqueue(code), resume:() => refresh()}) : null;
 
   function caseDraft() { return admin && !!$('issue-resolution').value; }
@@ -147,7 +147,7 @@
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id); return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)} · GTIN документа ${esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id); return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)} · GTIN документа ${esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -455,16 +455,18 @@
       $('restore-document').hidden=!d.deleted_at; $('delete-document').hidden=!!d.deleted_at || !!d.archived_at;
       $('show-issues').hidden=!d.issue_count;
       if (d.deleted_at) { $('start').hidden=true; $('reopen').hidden=true; $('export').hidden=true; }
-      $('save').disabled=!!d.deleted_at || !!d.archived_at; $('strict-label').hidden = d.kind !== 'shipment'; $('strict').disabled = !!d.deleted_at || !!d.archived_at || d.status === 'completed';
+      $('save').disabled=!!d.deleted_at || !!d.archived_at || !!d.split_locked; $('strict-label').hidden = d.kind !== 'shipment'; $('strict').disabled = !!d.deleted_at || !!d.archived_at || !!d.split_locked || d.status === 'completed';
+      for (const id of ['start','reopen','archive-document','unarchive-document','delete-document','restore-document']) $(id).disabled = !!d.split_locked;
+      $('append-codes-form').querySelector('button').disabled = !!d.split_locked || !!d.checking || dirty;
       if (!dirty) {
         editVersion = d.version; editRevision = d.revision; editLines = d.lines.map(l => ({...l}));
         $('strict').checked = !!d.strict_owner;
         const sourceName={excel:'Из Excel',manual:'Введён вручную',trueapi:'Карточка товара'};
-        $('pn-fields').innerHTML = d.lines.filter(l => l.gtin).map(l => `<section class="wh-edit-line"><strong>${esc(l.gtin)}</strong><label>PN / артикул<input data-pn="${esc(l.gtin)}" value="${esc(l.pn)}" maxlength="1000" ${d.deleted_at || d.archived_at ? 'disabled' : ''} placeholder="Модель / артикул"></label><label>Плановое количество, шт.<input type="number" min="1" max="2147483647" step="1" data-quantity="${esc(l.gtin)}" value="${l.quantity}" ${d.deleted_at || d.archived_at || d.kind !== 'shipment' || d.status === 'completed' ? 'disabled' : ''}></label><small>${esc(sourceName[l.pn_source] || 'PN не определён')}</small></section>`).join('');
+        $('pn-fields').innerHTML = d.lines.filter(l => l.gtin).map(l => `<section class="wh-edit-line"><strong>${esc(l.gtin)}</strong><label>PN / артикул<input data-pn="${esc(l.gtin)}" value="${esc(l.pn)}" maxlength="1000" ${d.deleted_at || d.archived_at || d.split_locked ? 'disabled' : ''} placeholder="Модель / артикул"></label><label>Плановое количество, шт.<input type="number" min="1" max="2147483647" step="1" data-quantity="${esc(l.gtin)}" value="${l.quantity}" ${d.deleted_at || d.archived_at || d.split_locked || d.kind !== 'shipment' || d.status === 'completed' ? 'disabled' : ''}></label><small>${esc(sourceName[l.pn_source] || 'PN не определён')}</small></section>`).join('');
 
       }
     } else {
-      input.disabled = d.status !== 'active';
+      input.disabled = d.status !== 'active' || (d.split_locked && !d.split_rescan_allowed);
       $('complete').textContent = d.kind === 'shipment' ? 'Завершить сборку' : 'Завершить приёмку';
       const features = d.runtime_settings?.values || {};
       $('report-message').required=!!features.report_comment_required;
@@ -515,6 +517,7 @@
     if (!current || current.status !== 'active') {
       input.value = code; savePending(); message('Документ недоступен для сканирования. Код не сохранён.', true); return;
     }
+    if (current.split_locked && !current.split_rescan_allowed) { message('Ожидайте КМ. Накладная временно заблокирована.', true); return; }
     queue.push(code); queueError = false; savePending(); pendingState(); flush();
   }
   function confirmScanPn(text, lines) {
@@ -542,6 +545,10 @@
         try {
           data = await json('/api/warehouse/documents/' + documentId + '/scans', {method:'POST', body:{code:queue[0]}});
         } catch (e) {
+          if (e.code === 'split_document_locked') {
+            queue.shift(); savePending(); pendingState(); message(e.message + ' Скан не добавлен.', true);
+            await refresh(); continue;
+          }
           if (e.status !== 422 || e.code !== 'gtin_not_in_document') throw e;
           if (current?.id !== documentId || queue !== pendingQueue) break;
           const lines = current.kind === 'shipment' ? current.lines.filter(l => l.gtin && l.pn) : [];
@@ -581,8 +588,8 @@
   }
   function updateDuplicateActions() {
     $('duplicate-keep').disabled = duplicateDeleting;
-    $('duplicate-remove').hidden = current?.runtime_settings?.values.worker_delete_scans === false;
-    $('duplicate-remove').disabled = duplicateDeleting || !duplicateTarget || current?.id !== duplicateTarget.documentId || current?.status !== 'active' || !!current?.deleted_at;
+    $('duplicate-remove').hidden = !!current?.split_locked || current?.runtime_settings?.values.worker_delete_scans === false;
+    $('duplicate-remove').disabled = !!current?.split_locked || duplicateDeleting || !duplicateTarget || current?.id !== duplicateTarget.documentId || current?.status !== 'active' || !!current?.deleted_at;
   }
   $('duplicate-keep').onclick = () => {
     if (duplicateDeleting) return;
