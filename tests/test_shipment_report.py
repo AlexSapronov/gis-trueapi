@@ -14,10 +14,10 @@ class ShipmentReportTests(unittest.TestCase):
         common = dict(recipient_name='=Клиент', recipient_inn='0123456789', org_inn='0000000001',
             marking_policy=dict(action='clarify', warning='Уточните у менеджера'))
         report = {'results': [
-            dict(common, number='AB123', invoice_id='1', document_id='d1', gtd_state='ready',
+            dict(common, number='AB123', invoice_id='1', document_id='d1', status='created', gtd_state='ready',
                  accounting_links=[dict(number='BUH-100',good_id='10',declaration='DT-1',quantity=30),
                                    dict(number='BUH-200',good_id='10',declaration='DT-2',quantity=70)]),
-            dict(common, number='CD456', invoice_id='2', document_id='d2', gtd_state='pending',
+            dict(common, number='CD456', invoice_id='2', document_id='d2', status='unchanged', gtd_state='pending',
                  gtd_message='Ожидается бухгалтерская накладная'),
             dict(common, number='SKIP', invoice_id='3', status='skipped', gtd_state='none'),
         ]}
@@ -33,6 +33,26 @@ class ShipmentReportTests(unittest.TestCase):
         self.assertEqual([links.cell(i,9).value for i in [2,3]], [30,70])
         self.assertEqual(missing['A2'].value,'CD456')
         self.assertEqual(missing.max_row,2)
+
+    def test_client_list_excludes_unmarked_unknown_failed_and_uncreated_shipments(self):
+        def entry(inn, **fields):
+            return dict(recipient_name='Клиент '+inn,recipient_inn=inn,
+                        marking_policy={'action':'clarify','warning':'Уточните действие'}, **fields)
+        result = {'results':[
+            entry('1',status='skipped',has_marked_goods=False),
+            entry('2',status='error',has_marked_goods=True),
+            entry('3',status='created',has_marked_goods=True),
+            entry('4',status='updated',document_id='existing-now-unmarked',has_marked_goods=False),
+            entry('5',status='created',document_id='new',has_marked_goods=True),
+            entry('6',status='updated',document_id='updated',has_marked_goods=True),
+            entry('7',status='unchanged',document_id='unchanged'),
+            entry('8',status='error',document_id='old-task',has_marked_goods=True),
+            entry('9',status='skipped',document_id='old-task',has_marked_goods=False),
+        ]}
+        rows = report_sheets(result)['Уточнить действия с КМ']
+        self.assertEqual([r[1] for r in rows[1:]],['5','6','7'])
+        book = openpyxl.load_workbook(io.BytesIO(export_report(result)))
+        self.assertEqual(book.worksheets[0].max_row,4)
 
     def test_saved_snapshot_survives_restart_and_missing_id_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
