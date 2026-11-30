@@ -13,6 +13,24 @@ import warehouse_store
 from km_split_client import KmSplitError
 
 
+def split_scan_identity(cis):
+    """Convert KM Split's GS1 KI into the scanner identity; preserve serial bytes."""
+    if (isinstance(cis, str) and len(cis) == 38 and cis.startswith('01')
+            and cis[2:16].isascii() and cis[2:16].isdigit() and cis[16:18] == '21'):
+        return cis[2:16] + cis[18:]
+    return cis
+
+
+def split_needs_refresh(doc):
+    splits = doc.get('splits', [])
+    if any(split['state'] not in ('done', 'failed') for split in splits):
+        return True
+    expected = {split_scan_identity(item['cis']) for split in splits if split['state'] == 'done'
+                for item in split.get('expected_codes', [])}
+    return any(code.get('status') == 'EMITTED' and code.get('cis') in expected
+               for code in (doc.get('result') or {}).get('codes', []))
+
+
 async def resolve_pns(service, gtins, org_inn):
     """Only documented `model`; neither productName nor guesses are PN."""
     missing = set(gtins)
@@ -73,7 +91,7 @@ def reconcile_gtd_fifo(doc, details):
     split_order = {}
     for split in doc.get('splits', []):
         for index, item in enumerate(split.get('expected_codes') or []):
-            split_order[item['cis']] = (split.get('source_scanned_at') or split.get('created_at') or '',
+            split_order[split_scan_identity(item['cis'])] = (split.get('source_scanned_at') or split.get('created_at') or '',
                                         split.get('created_at') or '', index)
     for detail in details:
         scans_by_gtin.setdefault(detail.get('document_gtin') or detail['gtin'], []).append(detail)
@@ -257,12 +275,12 @@ async def refresh_gtd_splits(store, service, doc):
             doc = store.get(doc['id'])
             if remote.get('state') == 'ready_to_rescan':
                 expected = remote.get('expected_codes') or []
-                expected_cis = {item['cis'] for item in expected}
+                expected_cis = {split_scan_identity(item['cis']): item['cis'] for item in expected}
                 scanned = {item['cis']: item for item in doc['scans'] if item['cis'] in expected_cis}
-                if (expected_cis and set(scanned) == expected_cis
+                if (expected_cis and len(expected_cis) == len(expected) and set(scanned) == set(expected_cis)
                         and all(scanned[cis]['has_crypto'] for cis in expected_cis)):
                     try:
-                        remote = await client.confirm(split['external_batch_id'], list(expected_cis))
+                        remote = await client.confirm(split['external_batch_id'], list(expected_cis.values()))
                         store.update_split(doc['id'], split['id'], remote)
                         doc = store.get(doc['id'])
                     except KmSplitError as exc:

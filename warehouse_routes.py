@@ -19,7 +19,7 @@ from config import settings
 from organizations import registry
 from warehouse_excel import MAX_FILE_SIZE, export_shipment, scan_data, template, import_xlsx
 from warehouse_labels import missing_receipt_pdf
-from warehouse_service import check_document, import_document
+from warehouse_service import check_document, import_document, split_needs_refresh
 from warehouse_store import WarehouseError
 from km_split_client import KmSplitError
 from shipment_bulk import import_bulk
@@ -145,7 +145,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
     async def document(document_id: str):
         doc = visible(document_id)
         if (doc['status'] == 'active' and not doc['checking']
-                and any(split['state'] not in ('done', 'failed') for split in doc.get('splits', []))):
+                and split_needs_refresh(doc)):
             try:
                 await check_document(store_getter(), service_getter(), document_id)
             except WarehouseError as exc:
