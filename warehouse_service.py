@@ -25,10 +25,17 @@ def split_needs_refresh(doc):
     splits = doc.get('splits', [])
     if any(split['state'] not in ('done', 'failed') for split in splits):
         return True
-    expected = {split_scan_identity(item['cis']) for split in splits if split['state'] == 'done'
-                for item in split.get('expected_codes', [])}
-    return any(code.get('status') == 'EMITTED' and code.get('cis') in expected
-               for code in (doc.get('result') or {}).get('codes', []))
+    checked = {code.get('cis'): code for code in (doc.get('result') or {}).get('codes', [])}
+    for split in splits:
+        if split['state'] != 'done':
+            continue
+        for item in split.get('expected_codes', []):
+            code = checked.get(split_scan_identity(item['cis']))
+            if (not code or code.get('status') == 'EMITTED' or
+                    (code.get('status') == 'INTRODUCED' and code.get('quantity') != item.get('quantity'))):
+                return True
+    return False
+
 
 
 async def resolve_pns(service, gtins, org_inn):
@@ -317,7 +324,7 @@ async def start_gtd_splits(store, service, doc, result):
         result['gtd']['message'] = ('Найдены КМ, которые нужно разделить для соответствия ГТД, '
                                     'но автоматическое разделение не настроено. Упаковка запрещена.')
         return result, doc
-    if any(split['state'] != 'done' for split in doc.get('splits', [])):
+    if doc.get('split_locked') or any(split['state'] != 'done' for split in doc.get('splits', [])):
         result['ok'] = False
         result['gtd']['state'] = 'splitting'
         result['gtd']['message'] = 'Ожидайте КМ'

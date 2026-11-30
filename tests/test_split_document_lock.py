@@ -58,6 +58,12 @@ def test_only_expected_full_crypto_rescans_allowed_and_lock_persists_across_clie
     assert len(other.get(doc['id'])['scans']) == 2
     with pytest.raises(WarehouseError): other.delete_scan(doc['id'],other.get(doc['id'])['scans'][0]['id'])
     other.update_split(doc['id'],doc['splits'][0]['id'],{**payload,'state':'done'})
+    assert other.get(doc['id'])['split_locked']
+    with other.connection(True) as c:
+        c.execute('UPDATE warehouse_documents SET result=? WHERE id=?',
+                  (json.dumps({'codes':[
+                    {'cis':scan_data(new)['cis'],'status':'INTRODUCED','quantity':30},
+                    {'cis':scan_data(source)['cis'],'status':'INTRODUCED','quantity':70}]}),doc['id']))
     assert not other.get(doc['id'])['split_locked']
     other.add_scan(doc['id'],scan_data(code('NEXT')))
 

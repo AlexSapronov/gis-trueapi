@@ -11,8 +11,8 @@ class NoRepeatSplitTests(unittest.TestCase):
             async def create(self, *args):
                 raise AssertionError('A repeated order must not be created')
         service = SimpleNamespace(km_split_client=Client())
-        for state in ('ordering','ready_to_rescan','reporting','failed'):
-            doc = {'splits':[{'state':state}], 'scans':[]}
+        for state in ('ordering','ready_to_rescan','reporting','failed','done'):
+            doc = {'splits':[{'state':state}], 'scans':[], 'split_locked':True}
             result = {'ok':True, 'gtd':{'split_required':[{'scan_id':'source','parts':[30]}]}}
             result, _ = asyncio.run(start_gtd_splits(None,service,doc,result))
             self.assertFalse(result['ok'])

@@ -204,15 +204,22 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
         rows = [dict(r) for r in c.execute('SELECT state,expected_codes FROM warehouse_splits WHERE document_id=?', (document_id,))]
         result_row = c.execute('SELECT result FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
         result = json.loads(result_row['result']) if result_row and result_row['result'] else {}
-        emitted = {code.get('cis') for code in result.get('codes', []) if code.get('status') == 'EMITTED'}
+        checked = {code.get('cis'): code for code in result.get('codes', [])}
         locked = []
         for row in rows:
             if row['state'] != 'done':
                 locked.append(row)
-            elif any((item.get('cis') in emitted or
-                      (len(item.get('cis', '')) == 38 and item['cis'][2:16] + item['cis'][18:] in emitted))
-                     for item in json.loads(row['expected_codes'])):
-                locked.append({**row, 'state':'introducing'})
+                continue
+            for item in json.loads(row['expected_codes']):
+                identity = item.get('cis', '')
+                if len(identity) == 38 and identity.startswith('01') and identity[16:18] == '21':
+                    identity = identity[2:16] + identity[18:]
+                code = checked.get(identity)
+                if (not code or code.get('status') == 'EMITTED' or
+                        (code.get('status') == 'INTRODUCED' and code.get('quantity') != item.get('quantity'))):
+                    locked.append({**row, 'state':'introducing'})
+                    break
+
         return locked
 
     @staticmethod
