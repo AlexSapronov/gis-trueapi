@@ -43,7 +43,7 @@
     target.className = error ? 'wh-bad' : 'wh-good';
   }
   function maybeReload() {
-    if (pendingReload && !busy && !flushing && !queue.length && !input?.value && !dirty && !caseDraft() && !tokenDraft() && !settingsEditor?.isDirty() && !gtdBusy && !kmReport?.hasDraft() && !gtdExcel?.hasDraft() && !updEditor?.hasDraft() && !(admin && section === 'gtd' && $('gtd-code').value) && !document.querySelector('dialog[open]')) location.reload();
+    if (pendingReload && !busy && !flushing && !queue.length && !input?.value && !dirty && !caseDraft() && !tokenDraft() && !settingsEditor?.isDirty() && !gtdBusy && !kmReport?.hasDraft() && !gtdExcel?.hasDraft() && !updEditor?.hasDraft() && !(admin && $('marking-policy-file').value) && !(admin && section === 'gtd' && $('gtd-code').value) && !document.querySelector('dialog[open]')) location.reload();
   }
   async function request(path, options = {}) {
     const headers = {...options.headers};
@@ -294,7 +294,7 @@
         <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}</span>
         <span class="wh-doc-scans"><strong>${esc(d.scan_count)} КМ</strong><span class="wh-muted">${d.scan_count ? 'Есть сканы' : 'Ещё не начато'}</span></span>
         <span class="wh-doc-arrow" aria-hidden="true">→</span>
-        <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}</span>
+        <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}${d.marking_policy ? `<br><span class="${d.marking_policy.warning ? 'wh-stale' : ''}">${esc(d.marking_policy.warning || 'Действие по умолчанию: ' + d.marking_policy.label)}</span>` : ''}</span>
       </button>`;
     }).join('') : '<div class="wh-card wh-list-empty"><h3>Документы не найдены</h3><p class="wh-muted">Проверьте выбранный раздел и условия поиска.</p><button class="btn" type="button" data-reset-filters>Сбросить фильтры</button></div>';
     // Polling must not replace unchanged buttons and interrupt keyboard navigation.
@@ -365,6 +365,10 @@
     $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':d.status;
     $('doc-title').textContent = (d.kind === 'shipment' ? 'Отгрузка' : 'Приёмка') + ' № ' + d.number + (admin ? ' от ' + d.date : '');
     $('doc-parties').textContent = `${d.org_name} · ИНН ${d.org_inn}` + (d.recipient_name || d.recipient_inn ? ` → ${d.recipient_name || 'Получатель'}` : '') + (d.recipient_inn ? ` · ИНН ${d.recipient_inn}` : '');
+    const policy = d.marking_policy;
+    $('doc-marking-policy').hidden = !policy;
+    $('doc-marking-policy').textContent = policy ? (policy.warning || 'Действие по умолчанию: ' + policy.label) : '';
+    $('doc-marking-policy').className = policy?.warning ? 'wh-stale' : 'wh-good';
     if (d.receipt_source) $('doc-parties').textContent += ` · Поставщик: ${d.receipt_source.supplier} · АТК: ${d.receipt_source.atks.join(', ')} · marking-bm, версия ${d.receipt_source.revision}`;
     $('doc-status').textContent = `${d.deleted_at ? 'В корзине · ' : ''}${status(d)}${d.archived_at ? ' · Архивирован ' + stamp(d.archived_at) : ''} · Изменён ${stamp(d.updated_at)}` + (d.kind === 'shipment' ? ` · ${d.strict_owner ? 'Строгое соответствие юридическому лицу' : 'Допустимы КМ наших организаций'}` : '');
     if (d.sales_username) $('doc-status').textContent += ' · Задание ОП: ' + d.sales_username;
@@ -881,6 +885,22 @@
       } catch (e) { $('delete-dialog').close(); deletion = null; await refresh(); throw e; }
     }); };
     $('template').onclick = () => action(() => download(apiBase + '/templates/' + kind, 'template.xlsx'));
+    $('marking-policy-form').closest('details').addEventListener('toggle', e => {
+      if (e.target.open) action(async () => {
+        const summary = await json(apiBase + '/marking-policies');
+        $('marking-policy-result').textContent = summary.last_import ? `${summary.count} ИНН · ${summary.last_import.filename} · ${stamp(summary.last_import.imported_at)}` : 'Справочник ещё не загружен';
+      });
+    });
+    $('marking-policy-form').onsubmit = e => { e.preventDefault(); action(async () => {
+      const file = $('marking-policy-file').files[0];
+      if (!file) return;
+      const form = new FormData(); form.set('file', file);
+      const report = await json(apiBase + '/marking-policies', {method:'POST', body:form});
+      $('marking-policy-file').value = '';
+      $('marking-policy-result').textContent = `Справочник обновлён: ${report.count} ИНН. Требуют уточнения: ${report.clarify}. Повторов: ${report.duplicates}.`;
+      if (current) await refresh();
+      await list();
+    }); };
     $('bulk-shipment-form').onsubmit = e => { e.preventDefault(); action(async () => {
       const file = $('bulk-shipment-file').files[0];
       if (!file) return;
@@ -896,7 +916,7 @@
         const gtdLabels = {ready:'Готово',pending:'Ожидает данных',invalid:'Ошибка данных',none:'Не требуется'};
         $('bulk-shipment-report').innerHTML = '<p>' + Object.entries(report.counts).map(([key, count]) => `${labels[key]}: ${count}`).join(' · ') + '</p>'
           + '<div class="wh-table"><table><thead><tr><th>InvoiceId</th><th>Накладная</th><th>Результат</th><th>ГТД</th><th>Пояснение</th></tr></thead><tbody>'
-          + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.status])}</td><td>${esc(gtdLabels[r.gtd_state] || r.gtd_state || '—')}</td><td>${esc(r.gtd_message || r.message)}</td></tr>`).join('') + '</tbody></table></div>';
+          + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.status])}</td><td>${esc(gtdLabels[r.gtd_state] || r.gtd_state || '—')}</td><td>${esc(r.gtd_message || r.message)}${r.marking_policy ? `<br><span class="${r.marking_policy.warning ? 'wh-stale' : ''}">${esc(r.marking_policy.warning || r.marking_policy.label)}</span>` : ''}</td></tr>`).join('') + '</tbody></table></div>';
         $('bulk-shipment-file').value = ''; $('bulk-gtd-file').value = '';
         await list();
       } finally { button.disabled = false; }
@@ -950,3 +970,4 @@
   });
   if (!admin) action(async () => { setupFilterOrgs((await json('/api/status')).organizations); loadFilters(); await list(); const id = new URLSearchParams(location.search).get('doc'); if (id) await open(id); });
 })();
+

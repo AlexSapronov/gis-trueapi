@@ -191,6 +191,17 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     admin = APIRouter(prefix='/api/admin/warehouse', dependencies=[Depends(auth)])
 
+    @admin.get('/marking-policies')
+    def marking_policy_summary():
+        return store_getter().marking_policy_summary()
+
+    @admin.post('/marking-policies')
+    async def import_marking_policies(file: UploadFile = File(...)):
+        if not (file.filename or '').lower().endswith('.xlsx'):
+            raise WarehouseError('Справочник должен иметь формат .xlsx')
+        content = await file.read(MAX_FILE_SIZE + 1)
+        return await asyncio.to_thread(store_getter().import_marking_policies, content, file.filename)
+
     @admin.get('/settings')
     def admin_settings():
         runtime = store_getter().application_settings()
@@ -333,7 +344,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
         doc = store.get(document_id)
         info = await asyncio.to_thread(inspect_xml, content, doc, store.upd_aliases(doc['org_inn']))
         upload_id = store.upd_create(doc, content)
-        return {**info, 'upload_id': upload_id}
+        return {**info, 'upload_id': upload_id, 'marking_policy': doc['marking_policy']}
 
     @admin.post('/documents/{document_id}/upd/{upload_id}/prepare')
     async def prepare_upd(document_id: str, upload_id: str, body: UpdMapping):
@@ -428,3 +439,4 @@ def xlsx_response(content, filename):
     return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                     headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(filename),
                              'Cache-Control': 'no-store'})
+

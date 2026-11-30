@@ -18,6 +18,7 @@ from upd_store import UpdStore
 from gtd_excel_store import GtdExcelStore
 from app_settings import RuntimeSettings
 from receipt_bridge import ReceiptBridgeStore
+from marking_policy import MarkingPolicies
 
 
 class WarehouseError(Exception):
@@ -43,13 +44,17 @@ def _check_current(doc):
                  or shipment_owner_warning_active()))
 
 
-class WarehouseStore(ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdStore, GtdExcelStore):
+class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdStore, GtdExcelStore):
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.path, timeout=15) as c:
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript('''
+            CREATE TABLE IF NOT EXISTS warehouse_marking_policies (
+              inn TEXT PRIMARY KEY, action TEXT NOT NULL, source_action TEXT NOT NULL, source_row INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS warehouse_marking_policy_imports (
+              filename TEXT NOT NULL, sheet TEXT NOT NULL, imported_at TEXT NOT NULL, entry_count INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS warehouse_documents (
               id TEXT PRIMARY KEY, kind TEXT NOT NULL, number TEXT NOT NULL,
               date TEXT NOT NULL, org_inn TEXT NOT NULL, org_name TEXT NOT NULL,
@@ -500,6 +505,7 @@ class WarehouseStore(ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdSt
     def _snapshot(self, c, document_id, include_deleted=False):
         d = self._doc(c, document_id, include_deleted)
         d['awaiting_invoice_inn'] = self._awaiting_invoice_inn(d)
+        d['marking_policy'] = self._marking_policy(c, d)
         d.pop('recipient_choice_key', None)
         self._issue_counts(c, d)
         source = c.execute('SELECT metadata,revision FROM warehouse_receipt_sources WHERE document_id=?', (document_id,)).fetchone()
@@ -587,6 +593,7 @@ class WarehouseStore(ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdSt
             for r in rows:
                 d = dict(r)
                 d['awaiting_invoice_inn'] = self._awaiting_invoice_inn(d)
+                d['marking_policy'] = self._marking_policy(c, d)
                 d.pop('recipient_choice_key', None)
                 d['result'] = json.loads(d['result']) if d['result'] else None
                 d['check_current'] = _check_current(d)
@@ -848,3 +855,4 @@ class WarehouseStore(ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdSt
                          updated_at=? WHERE id=?''', (ts, document_id))
             self._event(c, document_id, 'unarchived', actor='admin')
         return self.get(document_id)
+

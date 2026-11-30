@@ -180,9 +180,11 @@ def import_bulk(store, content, gtd_content=None):
                 gtd_state=gtd['state'], gtd_message=gtd['message'])
             current = store.get(result['document_id']) if result.get('document_id') else None
             report.append({**base, **result,
+                           'marking_policy': current['marking_policy'] if current else None,
                            'gtd_state': current['gtd_state'] if current else gtd['state'],
                            'gtd_message': current['gtd_message'] if current else gtd['message']})
         except WarehouseError as exc:
             report.append({**base, 'status': 'error', 'message': exc.message})
     return dict(results=report, counts={key: sum(r['status'] == key for r in report)
                                        for key in ('created', 'updated', 'unchanged', 'skipped', 'error')})
+
