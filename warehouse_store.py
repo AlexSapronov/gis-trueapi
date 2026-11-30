@@ -51,6 +51,8 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
         with sqlite3.connect(self.path, timeout=15) as c:
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript('''
+            CREATE TABLE IF NOT EXISTS warehouse_bulk_reports (
+              id TEXT PRIMARY KEY, created_at TEXT NOT NULL, report TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS warehouse_marking_policies (
               inn TEXT PRIMARY KEY, action TEXT NOT NULL, source_action TEXT NOT NULL, source_row INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS warehouse_marking_policy_imports (
@@ -646,6 +648,20 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             completed_at=NULL, version=version+1, revision=revision+1, updated_at=? WHERE id=?''',
             (now(), now(), document_id))
         self._event(c, document_id, 'reopened' if reopen else 'started', actor=actor)
+
+    def save_bulk_report(self, report):
+        report_id = uuid.uuid4().hex
+        with self.connection(True) as c:
+            c.execute('INSERT INTO warehouse_bulk_reports VALUES (?,?,?)',
+                      (report_id, now(), json.dumps(report, ensure_ascii=False)))
+        return report_id
+
+    def get_bulk_report(self, report_id):
+        with self.connection() as c:
+            row = c.execute('SELECT report FROM warehouse_bulk_reports WHERE id=?', (report_id,)).fetchone()
+            if not row:
+                raise WarehouseError('Отчёт загрузки не найден', 404)
+            return json.loads(row['report'])
 
     def add_scan(self, document_id, scan, document_gtin=None, pn_confirmed=False):
         with self.connection(True) as c:

@@ -63,6 +63,10 @@ class GtdAllocatorTests(unittest.TestCase):
             with patch('shipment_bulk.registry.get', return_value=org):
                 report = import_bulk(store, source, customs)
                 self.assertEqual(report['counts']['created'], 2, report)
+                self.assertEqual([r['accounting_links'][0]['number'] for r in report['results']], ['BUH-99','BUH-99'])
+                self.assertEqual([r['accounting_links'][0]['quantity'] for r in report['results']], [40,60])
+                saved = store.get_bulk_report(report['report_url'].rsplit('/',1)[1])
+                self.assertEqual(saved['results'], report['results'])
                 ids = [r['document_id'] for r in report['results']]
                 self.assertEqual([store.get(i)['gtd_rows'][0]['quantity'] for i in ids], [40,60])
                 report = import_bulk(store, source, customs)

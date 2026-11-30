@@ -267,6 +267,13 @@ def install_warehouse(app, service_getter, store_getter, templates):
             store_getter(), service_getter(), await file.read(MAX_FILE_SIZE + 1),
             kind, org_inn, document_number, document_date)
 
+    @admin.get('/shipment-invoices/reports/{report_id}')
+    async def download_shipment_report(report_id: str):
+        from shipment_report import export_report
+        report = await asyncio.to_thread(store_getter().get_bulk_report, report_id)
+        content = await asyncio.to_thread(export_report, report)
+        return xlsx_response(content, 'shipment-import-report.xlsx')
+
     @admin.post('/shipment-invoices')
     async def import_shipment_invoices(file: UploadFile = File(...),
                                        gtd_file: UploadFile | None = File(None)):
