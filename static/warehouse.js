@@ -27,7 +27,7 @@
   let current = null, busy = 0, flushing = false, queue = [], dirty = false, refreshPromise = null, queueError = false;
   let duplicateTarget = null, duplicateDeleting = false;
   let completionTarget = null, completionBusy = false;
-  let workerResultSeen = null, selectingSplit = false, isolationTarget = null;
+  let workerResultSeen = null, selectingSplit = false, scanSettingsSaving = false, isolationTarget = null;
   let editVersion = null, editRevision = null, editLines = [];
   let pendingReload = false, buildId = document.body.dataset.build, noticeTimer;
   const input = $('wh-scan');
@@ -105,7 +105,7 @@
     $('complete').disabled = !current?.can_complete || queue.length > 0 || flushing || !!input.value;
   }
   const settingsEditor = admin ? AdminSettings.create({json, action, message, onSaved:config=>{defaultReceiptOrg=config.runtime.values.receipt_default_org;}}) : null;
-  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && !current.scan_rejection && !selectingSplit && !$('duplicate').open,
+  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && !current.scan_rejection && !selectingSplit && !scanSettingsSaving && !$('duplicate').open,
     submit:code => enqueue(code), resume:() => refresh()}) : null;
 
   function caseDraft() { return admin && !!$('issue-resolution').value; }
@@ -230,6 +230,12 @@
     tokenOrganizations = data.organizations;
     const org = tokenOrganizations.find(o => o.inn === $('token-org').value);
     $('token-meta').textContent = org ? (org.token_configured ? 'Токен настроен · Обновлён: ' + stamp(org.token_updated_at) : 'Токен не настроен') : '';
+    const division = await json(apiBase+'/division/settings');
+    const configured=division.organizations.some(o=>o.inn===$('token-org').value);
+    const access=division.access.find(o=>o.inn===$('token-org').value && o.kind==='oms');
+    $('division-auth').disabled=!signerConfigured || !configured;
+    $('division-access-state').textContent=!configured ? 'Организация СУЗ ещё не настроена. Перенесите настройки KM Split или заполните их ниже.'
+      : access ? 'Доступ СУЗ обновлён: '+stamp(access.updated) : 'Доступ СУЗ ещё не получен.';
   }
   async function authenticatedWorkspace() {
     const config = await json(apiBase + '/settings');
@@ -245,6 +251,8 @@
     setupFilterOrgs(config.organizations); loadFilters();
     $('import-org').innerHTML = '<option value="">Из файла</option>' + options;
     $('token-org').innerHTML = options;
+    const divisionConfig=await json(apiBase+'/division/settings');
+    $('division-organizations').value=JSON.stringify(divisionConfig.organizations,null,2);
     $('gtd-org').innerHTML = options;
     if (kind === 'receipt') $('import-org').value = defaultReceiptOrg;
     if (section === 'documents') {
@@ -467,9 +475,9 @@
       }
     } else {
       input.disabled = d.status !== 'active' || (d.split_locked && !d.split_rescan_allowed);
-      input.disabled = input.disabled || !!d.scan_rejection || selectingSplit;
+      input.disabled = input.disabled || !!d.scan_rejection || selectingSplit || scanSettingsSaving;
       $('check-on-scan').checked = !!d.check_on_scan;
-      $('check-on-scan').disabled = d.status!=='active' || d.split_locked || !!d.scan_rejection;
+      $('check-on-scan').disabled = d.status!=='active' || d.split_locked || !!d.scan_rejection || scanSettingsSaving;
       const scanLabel=$('scan-form').querySelector('label');
       if (scanLabel) scanLabel.textContent=d.split_selection ? 'Считайте выбранный исходный КМ' : 'Сканируйте КМ';
       if (d.scan_rejection) {
@@ -530,6 +538,7 @@
   }
   function enqueue(code) {
     if (!code) return;
+    if(scanSettingsSaving) {message('Дождитесь сохранения режима проверки сканов.',true); return;}
     if (current?.scan_rejection || selectingSplit) { message('Подтвердите изъятие ошибочной позиции или дождитесь операции.',true); return; }
     if (current?.split_selection) {
       const documentId=current.id, selection=current.split_selection;
@@ -710,11 +719,17 @@
   };
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
-    $('check-on-scan').onchange=()=>action(async()=>{
-      try {current=await json('/api/warehouse/documents/'+current.id+'/scan-settings',{
-        method:'POST',body:{enabled:$('check-on-scan').checked}}); render();}
-      finally {await refresh();}
-    });
+    $('check-on-scan').onchange=()=>{
+      const documentId=current.id,enabled=$('check-on-scan').checked;
+      scanSettingsSaving=true; input.disabled=true; $('check-on-scan').disabled=true;
+      return action(async()=>{
+        try {
+          const updated=await json('/api/warehouse/documents/'+documentId+'/scan-settings',{
+            method:'POST',body:{enabled}});
+          if(current?.id===documentId) {current=updated; render();}
+        } finally {scanSettingsSaving=false; render(); await refresh();}
+      });
+    };
     $('isolation-dialog').addEventListener('cancel',event=>event.preventDefault());
     $('isolation-confirm').onchange=()=>{ $('isolation-acknowledge').disabled=!$('isolation-confirm').checked; };
     $('isolation-acknowledge').onclick=()=>action(async()=>{
@@ -838,6 +853,26 @@
       showSection(); await settingsEditor.load();
     });
     $('token-org').onchange = () => action(tokenStatus);
+    $('division-settings-form').onsubmit=e=>{e.preventDefault();action(async()=>{
+      const organizations=JSON.parse($('division-organizations').value);
+      await json(apiBase+'/division/settings',{method:'PUT',body:{organizations}});
+      await tokenStatus(); message('Настройки СУЗ сохранены в GIS.');
+    });};
+    $('division-auth').onclick=()=>action(async()=>{
+      const button=$('division-auth');button.disabled=true;
+      try {
+        const job=await json(apiBase+'/division/auth/'+$('token-org').value,{method:'POST'});
+        $('division-auth-state').textContent='Ожидаем подпись Windows-подписанта GIS…';
+        for(let attempt=0;attempt<90;attempt++) {
+          await new Promise(resolve=>setTimeout(resolve,2000));
+          const state=await json(apiBase+'/division/jobs/'+encodeURIComponent(job.id));
+          if(state.state==='done') { $('division-auth-state').textContent='Доступ СУЗ обновлён.';await tokenStatus();return; }
+          if(['unknown','rejected','cancelled'].includes(state.state)) throw new Error(state.error || 'Доступ СУЗ не подтверждён.');
+        }
+        $('division-auth-state').textContent='Задание осталось в очереди. Проверьте работу подписанта GIS.';
+      } finally {await tokenStatus();}
+    });
+
     $('token-signer-start').onclick = () => action(async () => {
       if (!signerConfigured) throw new Error('Общий Windows-подписант не настроен на сервере.');
       const inn = $('token-org').value;

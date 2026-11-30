@@ -40,3 +40,6 @@ reportlab==4.4.9
 pypdf==6.10.0
 Pillow==12.3.0
 charset-normalizer==3.4.7
+
+# GS1 label round-trip regression tests
+zxing-cpp==3.1.1

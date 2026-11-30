@@ -164,6 +164,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             if 'check_on_scan' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN check_on_scan INTEGER NOT NULL DEFAULT 0')
             split_columns = {r[1] for r in c.execute('PRAGMA table_info(warehouse_splits)')}
+            if 'backend' not in split_columns:
+                c.execute("ALTER TABLE warehouse_splits ADD COLUMN backend TEXT NOT NULL DEFAULT 'external'")
             if 'workflow' not in split_columns:
                 c.execute("ALTER TABLE warehouse_splits ADD COLUMN workflow TEXT NOT NULL DEFAULT 'legacy'")
 
@@ -583,7 +585,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             (document_id,))]
         d['splits'] = []
         for split in c.execute(
-                'SELECT id,workflow,request_id,source_scan_id,source_scanned_at,source_cis,source_raw_code,parts,external_batch_id,expected_codes,state,error,created_at,updated_at '
+                'SELECT id,backend,workflow,request_id,source_scan_id,source_scanned_at,source_cis,source_raw_code,parts,external_batch_id,expected_codes,state,error,created_at,updated_at '
                 'FROM warehouse_splits WHERE document_id=? ORDER BY created_at,id', (document_id,)):
             item = dict(split)
             item['parts'] = json.loads(item['parts'])
@@ -850,12 +852,12 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             c.execute('DELETE FROM warehouse_scans WHERE document_id=? AND id=?', (document_id, scan_id))
             c.execute('''INSERT INTO warehouse_splits
                 (id,document_id,source_scan_id,source_scanned_at,request_id,source_cis,parts,external_batch_id,
-                 expected_codes,state,error,created_at,updated_at,source_raw_code,workflow)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                 expected_codes,state,error,created_at,updated_at,source_raw_code,workflow,backend)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (split_id, document_id, scan_id, source_time, request_id, prior['cis'],
                  json.dumps(parts), external.get('id'),
                  json.dumps(expected, ensure_ascii=False), state, external.get('error') or '',
-                 now(), now(), prior['raw_code'], 'selected' if selection is not None else 'legacy'))
+                 now(), now(), prior['raw_code'], 'selected' if selection is not None else 'legacy', 'local'))
             self._bump(c, document_id)
             self._event(c, document_id, 'scan_removed_for_gtd_split',
                         {'scan':dict(prior), 'split_id':split_id, 'parts':parts,

@@ -8,7 +8,7 @@ from test_warehouse import store, document, code, GTIN
 from warehouse_excel import scan_data
 from warehouse_store import WarehouseError, WarehouseStore
 from warehouse_service import refresh_gtd_splits, start_gtd_splits
-from km_split_client import KmSplitError
+from warehouse_division.errors import DivisionError
 
 
 def reserved(store, state='ordering'):
@@ -104,9 +104,9 @@ async def test_lock_is_durable_before_network_call_and_timeout_recovers_same_req
                 future=pool.submit(WarehouseStore(store.path).add_scan,doc['id'],scan_data(code('NEXT')))
                 with pytest.raises(WarehouseError): future.result()
             if len(attempts)==1:
-                raise KmSplitError('timeout after remote acceptance')
+                raise DivisionError('timeout after remote acceptance')
             return dict(id='recovered-batch',state='ordering',expected_codes=[])
-    service=SimpleNamespace(km_split_client=Client())
+    service=SimpleNamespace(division=Client())
     result={'ok':False,'gtd':{'split_required':[{'scan_id':original['id'],'parts':[30]}]}}
     await start_gtd_splits(store,service,store.get(doc['id']),result)
     saved=WarehouseStore(store.path).get(doc['id'])
