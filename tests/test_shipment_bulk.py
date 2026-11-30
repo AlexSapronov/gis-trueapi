@@ -57,12 +57,11 @@ def test_gtd_header_can_start_after_empty_cell():
     assert rows[0]['number'] == 'INV-1' and rows[0]['quantity'] == 100
 
 
-def test_unrelated_gtd_file_is_rejected_before_creating_documents(store):
-    source = row(number='INV-1')
-    unrelated = row(number='INV-2')
-    with pytest.raises(WarehouseError, match='ни один номер накладной'):
-        import_bulk(store, excel(source), gtd_book(gtd_row(unrelated)))
-    assert not store.list(admin=True)
+def test_gtd_number_does_not_need_to_match_warehouse_number(store):
+    report = import_bulk(store, excel(row(number='WAREHOUSE-1')),
+                         gtd_book(gtd_row(row(number='ACCOUNTING-2'))))
+    assert report['results'][0]['gtd_state'] == 'ready'
+
 
 
 def upload(store, *rows):
