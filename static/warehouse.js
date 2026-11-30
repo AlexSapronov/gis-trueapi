@@ -656,7 +656,10 @@
   $('scan-query').oninput=renderScans; $('scan-errors-only').onchange=renderScans;
   $('check-errors').onclick = e => { if (e.target.closest('[data-show-errors]')) { $('scan-query').value = ''; $('scan-errors-only').checked = true; $('scan-details').open = true; renderScans(); $('scan-details').scrollIntoView({block:'nearest'}); } };
   $('lines').onclick=e=>{const b=e.target.closest('[data-product]');if(b){$('scan-query').value=b.dataset.product;$('scan-details').open=true;renderScans();}};
-  $('back').onclick = () => document.querySelector(`[data-kind="${kind}"]`).click();
+  $('back').onclick = () => {
+    if (admin) document.querySelector(`[data-kind="${kind}"]`).click();
+    else action(() => returnToDocuments(''));
+  };
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
     $('warehouse-replies').onclick=e=>{const b=e.target.closest('[data-ack-return]');if(b)action(async()=>{
