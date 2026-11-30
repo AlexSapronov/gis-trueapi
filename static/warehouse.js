@@ -388,27 +388,15 @@
         if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
         else if (gtd?.message) state = gtd.message;
         if (activeSplits.length) {
-          const split = activeSplits[0];
-          state = split.state === 'ordering' ? 'КМ ' + split.source_cis.slice(-8) + ' отправлен на автоматическое разделение. Ожидайте выпуска новых КМ.'
-            : split.state === 'ready_to_rescan' ? 'Разделение подготовлено. Распечатайте все этикетки из PDF, замените исходную и отсканируйте все КМ в порядке списка: сначала новые, затем исходный с обновлённым количеством.'
-            : split.state === 'reporting' ? 'Этикетки заменены и повторно отсканированы. Ожидаем подтверждения DIVISIONMARK в Честном ЗНАКе. Через несколько секунд нажмите «Проверить» ещё раз. Упаковка заблокирована.'
-            : split.state === 'failed' ? 'Автоматическое разделение остановлено: ' + (split.error || 'требуется разбор ответственным').slice(0, 400)
-            : 'Состояние автоматического разделения уточняется. Упаковку пока не начинать.';
+          state = activeSplits.some(split => split.state === 'ready_to_rescan')
+            ? 'Напечатайте и отсканируйте новые КМ' : 'Ожидайте КМ';
         }
         $('check-state').hidden = !state;
       }
       const splitPanel = $('split-panel');
       if (splitPanel) {
-        const splitCards = (d.splits || []).map(split => {
-          const labelsReady = ['ready_to_rescan','reporting','done'].includes(split.state);
-          const expected = (split.expected_codes || []).map(code =>
-            '<li>' + (code.role === 'source' ? 'Исходный КМ с обновлённым количеством' : 'Новый КМ') +
-            ': <strong>' + esc(code.quantity) + ' шт.</strong> · КИ …' + esc(String(code.cis).slice(-8)) + '</li>').join('');
-          const stateLabel = ({ordering:'Заказ новых КМ',ready_to_rescan:'Ожидает повторного сканирования',reporting:'Ожидает DIVISIONMARK',done:'DIVISIONMARK подтверждён',failed:'Требуется разбор'})[split.state] || 'Состояние уточняется';
-          const link = labelsReady ? '<p><a class="btn primary" href="/api/warehouse/documents/' + esc(d.id) + '/splits/' + esc(split.id) + '/labels.pdf">Скачать PDF · ' + (split.expected_codes || []).length + ' шт.</a></p>' : '';
-          return '<section class="wh-split-item" data-state="' + esc(split.state) + '"><h3>' + esc(stateLabel) + '</h3><p>Исходный КИ: …' + esc(String(split.source_cis).slice(-8)) + '</p>' +
-            (expected ? '<ul>' + expected + '</ul>' : '') + link +
-            (split.error ? '<p class="wh-bad">' + esc(split.error) + '</p>' : '') + '</section>';
+        const splitCards = activeSplits.filter(split => split.state === 'ready_to_rescan').map(split => {
+          return '<p><a class="btn primary" href="/api/warehouse/documents/' + esc(d.id) + '/splits/' + esc(split.id) + '/labels.pdf">Напечатать КМ</a></p>';
         }).join('');
         const gtdMessage = d.kind === 'shipment' && d.gtd_required
           ? '<p class="wh-split-gtd">' + esc(activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.')) + '</p>' : '';
@@ -501,7 +489,7 @@
       else if (current) {
         const id = current.id, next = await json(apiBase + '/documents/' + id);
         if (current?.id === id) {
-          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision]);
+          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision,d.splits]);
           const changed = signature(current) !== signature(next);
           current = next;
           if (!admin && next.status === 'completed') {

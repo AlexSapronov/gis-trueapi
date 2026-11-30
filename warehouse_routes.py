@@ -142,8 +142,17 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return {'documents': store_getter().list(**filters.model_dump())}
 
     @router.get('/api/warehouse/documents/{document_id}')
-    def document(document_id: str):
-        return visible(document_id)
+    async def document(document_id: str):
+        doc = visible(document_id)
+        if (doc['status'] == 'active' and not doc['checking']
+                and any(split['state'] not in ('done', 'failed') for split in doc.get('splits', []))):
+            try:
+                await check_document(store_getter(), service_getter(), document_id)
+            except WarehouseError as exc:
+                if exc.status != 409:
+                    raise
+            doc = visible(document_id)
+        return doc
 
     @router.post('/api/warehouse/documents/{document_id}/scans')
     def add_scan(document_id: str, body: ScanBody):
