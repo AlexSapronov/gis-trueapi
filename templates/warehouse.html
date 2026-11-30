@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% if admin %}Администрирование{% else %}Складские операции{% endif %} · Честный ЗНАК</title>
 <link rel="stylesheet" href="/static/style.css?v={{ build_id }}">
-<link rel="stylesheet" href="/static/warehouse.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/warehouse.css?v={{ warehouse_css_version }}">
 <script src="/static/theme.js?v={{ build_id }}"></script>
 </head>
 <body class="warehouse-page" data-admin="{{ 'true' if admin else 'false' }}" data-build="{{ build_id }}">
@@ -243,6 +243,6 @@
 {% if not admin %}<dialog id="report-dialog"><h2>Сообщить ответственному</h2><p>Результат проверки и коды будут доступны ответственному в админке.</p><form id="report-form"><label>Комментарий <textarea id="report-message" rows="3" maxlength="2000" placeholder="Что нужно уточнить? Необязательно"></textarea></label><div class="wh-toolbar"><button class="btn primary">Отправить</button><button id="report-cancel" class="btn" type="button">Отмена</button></div></form></dialog>{% endif %}
 <dialog id="duplicate"><h2>Этот код уже отсканирован</h2><p id="duplicate-info"></p><p>Если считали код случайно, продолжайте работу. Если хотите изъять его из документа, нажмите «Удалить код из документа».</p><p id="duplicate-error" class="wh-bad" role="alert"></p><div class="wh-toolbar"><button class="btn primary" id="duplicate-keep" autofocus>ОК, продолжить</button><button class="btn wh-danger" id="duplicate-remove">Удалить код из документа</button></div></dialog>
 {% if not admin %}<dialog id="complete-dialog"><h2>Всё совпадает</h2><p id="complete-description"></p><p id="complete-error" class="wh-bad" role="alert"></p><div class="wh-toolbar"><button class="btn primary" id="complete-confirm">Завершить документ</button><button class="btn" id="complete-later" autofocus>Продолжить работу</button></div></dialog>{% endif %}
-<script src="/static/scanner-focus.js?v={{ build_id }}"></script>{% if admin %}<script src="/static/admin-settings.js?v={{ build_id }}"></script><script src="/static/upd.js?v={{ build_id }}"></script><script src="/static/km-report.js?v={{ build_id }}"></script><script src="/static/gtd-excel.js?v={{ build_id }}"></script>{% endif %}<script src="/static/warehouse.js?v={{ build_id }}"></script>
+<script src="/static/scanner-focus.js?v={{ build_id }}"></script>{% if admin %}<script src="/static/admin-settings.js?v={{ build_id }}"></script><script src="/static/upd.js?v={{ build_id }}"></script><script src="/static/km-report.js?v={{ build_id }}"></script><script src="/static/gtd-excel.js?v={{ build_id }}"></script>{% endif %}<script src="/static/warehouse.js?v={{ warehouse_js_version }}"></script>
 </body></html>
 

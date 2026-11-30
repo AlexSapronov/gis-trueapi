@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 _BASE_DIR = Path(__file__).resolve().parent
@@ -107,3 +108,10 @@ def get_build_id() -> str:
         else:
             _BUILD_ID = _git_short_sha() or _source_hash()
     return _BUILD_ID
+
+
+@lru_cache(maxsize=8)
+def get_static_version(filename: str) -> str:
+    """Version static files by content even when BUILD_ID is pinned in the environment."""
+    content = (_BASE_DIR / 'static' / filename).read_bytes()
+    return hashlib.sha256(content).hexdigest()[:12]

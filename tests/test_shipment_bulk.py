@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 import main
 from shipment_bulk import REQUIRED, import_bulk
+from warehouse_gtd import parse_gtd_file
 from warehouse_excel import make_xlsx, scan_data
 from warehouse_service import check_document
 from warehouse_store import WarehouseError, WarehouseStore
@@ -44,6 +45,24 @@ def gtd_row(values, amount=None, declaration=None):
 
 def gtd_book(*rows):
     return make_xlsx({'ГТД': [['Number', 'GoodId', 'Amount', 'Declaration', 'FromINN', 'ToINN'], *rows]})
+
+
+def test_gtd_header_can_start_after_empty_cell():
+    # Real exports put an empty cell before Number; openpyxl returns EmptyCell in read-only mode.
+    content = make_xlsx({'ГТД': [[None, 'Number', 'FromINN', 'ToINN', 'GoodId', 'Amount', 'Declaration'],
+                                  [None, 'INV-1', ORG, '1234567890', 10, 100, 'DECL-1']]})
+    rows = parse_gtd_file(content)
+    assert len(rows) == 1
+    assert rows[0]['source_row'] == 2
+    assert rows[0]['number'] == 'INV-1' and rows[0]['quantity'] == 100
+
+
+def test_unrelated_gtd_file_is_rejected_before_creating_documents(store):
+    source = row(number='INV-1')
+    unrelated = row(number='INV-2')
+    with pytest.raises(WarehouseError, match='ни один номер накладной'):
+        import_bulk(store, excel(source), gtd_book(gtd_row(unrelated)))
+    assert not store.list(admin=True)
 
 
 def upload(store, *rows):
@@ -413,3 +432,4 @@ def test_standard_shipment_accepts_foreign_client_identifier():
     book.save(stream)
     header, _, _ = import_xlsx(stream.getvalue(), 'shipment')
     assert header['recipient_inn'] == '123456789'
+

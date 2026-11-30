@@ -125,6 +125,8 @@ def parse_bulk(content):
 def import_bulk(store, content, gtd_content=None):
     groups = parse_bulk(content)
     gtd_rows = parse_gtd_file(gtd_content) if gtd_content else None
+    if gtd_rows is not None and not ({group['number'] for group in groups} & {row['number'] for row in gtd_rows}):
+        raise WarehouseError('Файлы не относятся к одним накладным: ни один номер накладной из списка не найден в разбивке ГТД. Загрузите соответствующие файлы.')
     number_counts, party_counts = {}, {}
     for group in groups:
         number_counts[group['number']] = number_counts.get(group['number'], 0) + 1
