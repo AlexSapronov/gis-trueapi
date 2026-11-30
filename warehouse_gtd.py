@@ -45,17 +45,17 @@ def parse_gtd_file(content: bytes) -> list[dict]:
         for sheet in book:
             header_row = None
             columns = None
-            for row in sheet.iter_rows(min_row=1, max_row=min(20, sheet.max_row)):
+            for row_number, row in enumerate(sheet.iter_rows(min_row=1, max_row=min(20, sheet.max_row)), 1):
                 names = {str(cell.value).strip(): i for i, cell in enumerate(row) if cell.value is not None}
                 if REQUIRED <= names.keys():
-                    header_row, columns = row[0].row, names
+                    header_row, columns = row_number, names
                     break
             if header_row is None:
                 continue
             if sheet.max_row > 10001 or sheet.max_column > 200:
                 raise WarehouseError('Файл разбивки ГТД: не более 10000 строк и 200 столбцов на лист')
-            for number in range(header_row + 1, sheet.max_row + 1):
-                cells = {key: sheet.cell(number, index + 1) for key, index in columns.items()}
+            for number, row in enumerate(sheet.iter_rows(min_row=header_row + 1), header_row + 1):
+                cells = {key: row[index] for key, index in columns.items()}
                 if all(cell.value is None for cell in cells.values()):
                     continue
                 try:
@@ -137,3 +137,4 @@ def match_gtd_rows(group: dict, rows: list[dict], *, ambiguous_number=False, amb
                     message='В файле ГТД есть лишние GoodId: ' + ', '.join(sorted(extra)[:10]))
     matched.sort(key=lambda item: item['position'])
     return dict(state='ready', rows=matched, message='Разбивка ГТД загружена; ожидается сверка сканов')
+

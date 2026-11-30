@@ -239,19 +239,19 @@ body[data-admin="true"] .wh-card > .wh-eyebrow + h2 { margin-top:6px; }
   border-radius:12px;
 }
 .admin-nav-group {
-  display:flex;
+  display:grid;
+  grid-template-columns:repeat(2,max-content);
+  grid-template-rows:14px 38px;
   align-items:center;
-  align-content:flex-end;
-  flex-wrap:wrap;
   flex:0 0 auto;
-  width:max-content;
-  gap:5px;
+  column-gap:5px;
   padding-right:16px;
   border-right:1px solid var(--border);
 }
-.admin-nav-shortcuts { align-self:flex-end; }
+.admin-nav-group:nth-child(2) { grid-template-columns:repeat(4,max-content); }
+.admin-nav-shortcuts { display:flex; align-self:flex-end; gap:5px; }
 .admin-nav-label {
-  flex:0 0 100%;
+  grid-column:1/-1;
   padding:0 9px 2px;
   color:var(--muted);
   font-size:10px;

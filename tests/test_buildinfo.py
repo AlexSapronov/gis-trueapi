@@ -26,6 +26,22 @@ def test_build_id_env_override(monkeypatch):
         _reset_cache()
 
 
+def test_static_version_tracks_content_even_with_pinned_build_id(tmp_path, monkeypatch):
+    static = tmp_path / 'static'
+    static.mkdir()
+    css = static / 'warehouse.css'
+    css.write_text('first', encoding='utf-8')
+    monkeypatch.setattr(buildinfo, '_BASE_DIR', tmp_path)
+    buildinfo.get_static_version.cache_clear()
+    try:
+        first = buildinfo.get_static_version('warehouse.css')
+        css.write_text('second', encoding='utf-8')
+        buildinfo.get_static_version.cache_clear()
+        assert buildinfo.get_static_version('warehouse.css') != first
+    finally:
+        buildinfo.get_static_version.cache_clear()
+
+
 def test_build_id_no_random_uuid():
     import uuid
     v = get_build_id()

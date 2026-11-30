@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from admin_auth import authorized
 from app_settings import ApplicationSettings, SettingsUpdate, defaults
 from models import AppError, ErrorCategory
-from buildinfo import get_build_id
+from buildinfo import get_build_id, get_static_version
 from config import settings
 from organizations import registry
 from warehouse_excel import MAX_FILE_SIZE, export_shipment, scan_data, template, import_xlsx
@@ -113,7 +113,9 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @router.get('/warehouse', response_class=HTMLResponse)
     async def warehouse_page(request: Request):
         return templates.TemplateResponse(request=request, name='warehouse.html',
-                                          context={'build_id': get_build_id(), 'admin': False})
+                                          context={'build_id': get_build_id(), 'admin': False,
+                                                   'warehouse_css_version': get_static_version('warehouse.css'),
+                                                   'warehouse_js_version': get_static_version('warehouse.js')})
 
     @router.get('/admin/warehouse')
     async def legacy_admin_page(request: Request):
@@ -127,7 +129,9 @@ def install_warehouse(app, service_getter, store_getter, templates):
     async def admin_page(request: Request):
         # This shell contains no data or secrets. Data/actions require a session or API key.
         return templates.TemplateResponse(request=request, name='warehouse.html',
-                                          context={'build_id': get_build_id(), 'admin': True})
+                                          context={'build_id': get_build_id(), 'admin': True,
+                                                   'warehouse_css_version': get_static_version('warehouse.css'),
+                                                   'warehouse_js_version': get_static_version('warehouse.js')})
 
     @router.get('/api/warehouse/documents')
     def documents(filters: Annotated[WarehouseFilters, Query()]):
