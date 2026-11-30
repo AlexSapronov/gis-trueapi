@@ -29,8 +29,6 @@ class Settings:
         self.cis_check_key: str = os.getenv("CIS_CHECK_KEY", "")
         self.cis_check_org_inn: str = os.getenv("CIS_CHECK_ORG_INN", "").strip()
         self.admin_key: str = os.getenv("ADMIN_KEY", "change-me-in-production")
-        self.km_split_url: str = os.getenv("KM_SPLIT_URL", "").rstrip("/")
-        self.km_split_internal_token: str = os.getenv("KM_SPLIT_INTERNAL_TOKEN", "")
         self.signer_token: str = os.getenv("GIS_SIGNER_TOKEN", "")
         self.signer_thumbprint: str = os.getenv("GIS_SIGNER_THUMBPRINT", "").replace(" ", "").upper()
         self.warehouse_db: Path = Path(os.getenv("WAREHOUSE_DB", str(BASE_DIR / "data" / "warehouse.sqlite3")))
@@ -97,3 +95,4 @@ class Settings:
 
 
 settings = Settings()
+

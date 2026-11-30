@@ -51,7 +51,7 @@
 <section id="token-panel" class="wh-card" hidden>
 <span class="wh-eyebrow">Авторизация · Общий Windows-подписант</span>
 <h2>Токен True API</h2>
-<p>Запустите общий Windows-подписант один раз. Он обслуживает Marking-BM, GIS True API и KM Split одним сертификатом.</p>
+<p>Запустите общий Windows-подписант один раз. Он обслуживает Marking-BM и GIS True API одним сертификатом, включая разделение КМ.</p>
 <label>Организация <select id="token-org" required></select></label>
 <p id="token-meta"></p>
 <div class="wh-toolbar">
@@ -68,7 +68,15 @@
 <button class="btn" type="reset">Очистить</button>
 </form>
 </details>
-<p id="token-result" role="status" aria-live="polite"></p>
+<p id="token-result" role="status" aria-live="polite"></p><hr><h3>Доступ СУЗ для разделения КМ</h3>
+<p>Разделение выполняется внутри GIS. Подпись заказов и отчётов получает тот же Windows-подписант.</p>
+<p id="division-access-state" role="status"></p>
+<button class="btn" id="division-auth" type="button">Обновить доступ СУЗ для выбранной организации</button>
+<p id="division-auth-state" role="status" aria-live="polite"></p>
+<details class="wh-settings"><summary>Настройки организаций СУЗ</summary>
+<p>При переходе с KM Split настройки переносятся автоматически. Для новой установки укажите JSON-массив организаций с полями inn, name, oms_id, oms_connection, template_id (36 или 37), true_api_url и oms_url.</p>
+<form id="division-settings-form"><label>Организации СУЗ<textarea id="division-organizations" rows="8" spellcheck="false"></textarea></label><button class="btn" type="submit">Сохранить настройки СУЗ</button></form>
+</details>
 </section>
 <section id="gtd-panel" class="wh-card" hidden>
 <span class="wh-eyebrow">True API · Сведения по КИ</span>

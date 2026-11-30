@@ -19,6 +19,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Install label tools
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils fonts-dejavu-core
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -39,8 +42,18 @@ jobs:
           for f in static/*.js; do node --check "$f"; done
           echo "all static/*.js syntax OK"
 
-  # Browser smoke tests (tests/browser_*.py) need Playwright + Chromium and are
-  # not run here: on the current main the admin-login step does not make
-  # #workspace visible in headless Chromium, so the scenarios fail. They are
-  # kept in tests/ for local repair and are NOT wired into CI until they pass.
-  # See the audit report for details.
+  division-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-lock.txt playwright==1.55.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/browser_division.py
+        env:
+          GIS_MODE: mock
+
+  # Older broad browser scenarios remain optional; the focused division/scan
+  # regression above is required and authenticates through the session API.

@@ -230,6 +230,12 @@
     tokenOrganizations = data.organizations;
     const org = tokenOrganizations.find(o => o.inn === $('token-org').value);
     $('token-meta').textContent = org ? (org.token_configured ? 'Токен настроен · Обновлён: ' + stamp(org.token_updated_at) : 'Токен не настроен') : '';
+    const division = await json(apiBase+'/division/settings');
+    const configured=division.organizations.some(o=>o.inn===$('token-org').value);
+    const access=division.access.find(o=>o.inn===$('token-org').value && o.kind==='oms');
+    $('division-auth').disabled=!signerConfigured || !configured;
+    $('division-access-state').textContent=!configured ? 'Организация СУЗ ещё не настроена. Перенесите настройки KM Split или заполните их ниже.'
+      : access ? 'Доступ СУЗ обновлён: '+stamp(access.updated) : 'Доступ СУЗ ещё не получен.';
   }
   async function authenticatedWorkspace() {
     const config = await json(apiBase + '/settings');
@@ -245,6 +251,8 @@
     setupFilterOrgs(config.organizations); loadFilters();
     $('import-org').innerHTML = '<option value="">Из файла</option>' + options;
     $('token-org').innerHTML = options;
+    const divisionConfig=await json(apiBase+'/division/settings');
+    $('division-organizations').value=JSON.stringify(divisionConfig.organizations,null,2);
     $('gtd-org').innerHTML = options;
     if (kind === 'receipt') $('import-org').value = defaultReceiptOrg;
     if (section === 'documents') {
@@ -838,6 +846,26 @@
       showSection(); await settingsEditor.load();
     });
     $('token-org').onchange = () => action(tokenStatus);
+    $('division-settings-form').onsubmit=e=>{e.preventDefault();action(async()=>{
+      const organizations=JSON.parse($('division-organizations').value);
+      await json(apiBase+'/division/settings',{method:'PUT',body:{organizations}});
+      await tokenStatus(); message('Настройки СУЗ сохранены в GIS.');
+    });};
+    $('division-auth').onclick=()=>action(async()=>{
+      const button=$('division-auth');button.disabled=true;
+      try {
+        const job=await json(apiBase+'/division/auth/'+$('token-org').value,{method:'POST'});
+        $('division-auth-state').textContent='Ожидаем подпись Windows-подписанта GIS…';
+        for(let attempt=0;attempt<90;attempt++) {
+          await new Promise(resolve=>setTimeout(resolve,2000));
+          const state=await json(apiBase+'/division/jobs/'+encodeURIComponent(job.id));
+          if(state.state==='done') { $('division-auth-state').textContent='Доступ СУЗ обновлён.';await tokenStatus();return; }
+          if(['unknown','rejected','cancelled'].includes(state.state)) throw new Error(state.error || 'Доступ СУЗ не подтверждён.');
+        }
+        $('division-auth-state').textContent='Задание осталось в очереди. Проверьте работу подписанта GIS.';
+      } finally {await tokenStatus();}
+    });
+
     $('token-signer-start').onclick = () => action(async () => {
       if (!signerConfigured) throw new Error('Общий Windows-подписант не настроен на сервере.');
       const inn = $('token-org').value;

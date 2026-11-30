@@ -21,7 +21,7 @@ from warehouse_excel import MAX_FILE_SIZE, export_shipment, scan_data, template,
 from warehouse_labels import missing_receipt_pdf
 from warehouse_service import check_document, import_document, split_needs_refresh, select_split_source, add_warehouse_scan
 from warehouse_store import WarehouseError
-from km_split_client import KmSplitError
+from warehouse_division.errors import DivisionError
 from shipment_bulk import import_bulk
 from upd_xml import MAX_XML_SIZE, inspect_xml, parse_xml, allocate, enrich_xml, review_plan, check_document as check_upd_document
 
@@ -47,6 +47,10 @@ class SplitSelectionBody(ScanBody):
 
 class GtdBody(ScanBody):
     org_inn: str = Field(min_length=10, max_length=12)
+
+class DivisionOrganizations(BaseModel):
+    organizations: list[dict] = Field(max_length=30)
+
 
 class SignerAuthBody(BaseModel):
     inn: str = Field(min_length=10, max_length=12)
@@ -199,12 +203,12 @@ def install_warehouse(app, service_getter, store_getter, templates):
         if (split['state'] not in ('ready_to_rescan', 'reporting', 'done') or not split['external_batch_id']
                 or (split.get('workflow')=='selected' and split['state'] not in ('ready_to_rescan','done'))):
             raise WarehouseError('Этикетки ещё не готовы', 409)
-        client = getattr(service_getter(), 'km_split_client', None)
+        client = getattr(service_getter(), 'division', None)
         if not client or not client.enabled:
             raise WarehouseError('Сервис автоматического разделения недоступен', 503)
         try:
             pdf = await client.labels(split['external_batch_id'])
-        except KmSplitError as exc:
+        except DivisionError as exc:
             raise WarehouseError(str(exc), 502) from exc
         return Response(pdf, media_type='application/pdf', headers={
             'Content-Disposition': "attachment; filename*=UTF-8''" + quote('КМ_после_разделения.pdf'),
@@ -253,7 +257,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
                 'receipt_default_org': runtime['values']['receipt_default_org'],
                 'runtime': runtime,
                 'signer_configured': bool(settings.signer_token and settings.signer_thumbprint),
-                'km_split_configured': bool(settings.km_split_url and settings.km_split_internal_token),
+                'division_configured': bool(getattr(service_getter(), 'division', None) and service_getter().division.enabled),
                 'defaults': defaults(), 'schema': ApplicationSettings.model_json_schema(),
                 'history': store_getter().settings_history()}
 
@@ -286,6 +290,33 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @admin.get('/signer/jobs/{job_id}')
     def signer_job(job_id: str):
         return store_getter().signer_job_get(job_id)
+
+    @admin.get('/division/settings')
+    def division_settings():
+        return service_getter().division.configuration()
+
+    @admin.put('/division/settings')
+    async def division_configure(body: DivisionOrganizations):
+        try:
+            return await service_getter().division.configure(body.organizations)
+        except ValueError as exc:
+            raise WarehouseError(str(exc),409) from exc
+
+    @admin.post('/division/auth/{inn}')
+    async def division_auth(inn: str):
+        if not settings.signer_token or not settings.signer_thumbprint:
+            raise WarehouseError('Настройте общий Windows-подписант GIS',409)
+        try:
+            return await service_getter().division.auth_oms(inn)
+        except Exception as exc:
+            raise WarehouseError(str(exc),422) from exc
+
+    @admin.get('/division/jobs/{job_id}')
+    def division_job(job_id: str):
+        try:
+            return service_getter().division.auth_job(job_id)
+        except ValueError as exc:
+            raise WarehouseError(str(exc),404) from exc
 
     @admin.get('/documents')
     def admin_documents(filters: Annotated[AdminFilters, Query()]):

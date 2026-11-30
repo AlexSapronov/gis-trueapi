@@ -29,15 +29,13 @@ from schemas import (
     TokenUpdateRequest,
 )
 from service import Service, build_service
-from km_split_client import KmSplitClient
+from warehouse_division.backend import DivisionBackend
 
 BASE_DIR = Path(__file__).resolve().parent
 
 app = FastAPI(title="GIS MT True API — internal tool")
 
 svc: Service = build_service()
-km_split_client = KmSplitClient(settings.km_split_url, settings.km_split_internal_token)
-svc.km_split_client = km_split_client
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
@@ -57,13 +55,13 @@ class SignerHeartbeat(BaseModel):
 
 @app.on_event("startup")
 async def startup() -> None:
-    pass
+    division.start()
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    await division.aclose()
     await svc.aclose()
-    await km_split_client.aclose()
 
 
 def _error_body(e: AppError) -> JSONResponse:
@@ -100,7 +98,7 @@ def signer_next(request: Request):
     _require_signer(request)
     if not re.fullmatch(r"[A-F0-9]{40}", settings.signer_thumbprint):
         raise HTTPException(409, "Настройте GIS_SIGNER_THUMBPRINT")
-    job = warehouse.signer_next(settings.signer_thumbprint)
+    job = warehouse.signer_next(settings.signer_thumbprint) or division.signer_next(settings.signer_thumbprint)
     return job if job else Response(status_code=204)
 
 
@@ -116,6 +114,11 @@ async def signer_result(body: SignerResult, request: Request):
     thumbprint = body.thumbprint.replace(" ", "").upper()
     if not hmac.compare_digest(thumbprint, settings.signer_thumbprint):
         raise HTTPException(403, "Другой сертификат")
+    if body.id.startswith('division:'):
+        try:
+            return await division.signer_result(body)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
     try:
         job = warehouse.signer_claim_result(body.id, body.lease, body.sha256)
     except Exception as exc:
@@ -382,3 +385,8 @@ async def index(request: Request):
 
 
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+
+# One process, one warehouse database and the existing GIS signer endpoints.
+division = DivisionBackend(warehouse, svc.tokens, settings.mode)
+svc.division = division

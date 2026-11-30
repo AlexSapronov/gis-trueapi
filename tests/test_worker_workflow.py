@@ -58,7 +58,7 @@ async def test_no_order_until_complete_and_employee_selects_equivalent_source(st
         async def create(self,raw,parts,request_id,report_before_print=False):
             calls.append((raw,parts,report_before_print))
             return dict(id='selected-batch',state='ordering',expected_codes=[])
-    svc.km_split_client=Client()
+    svc.division=Client()
     store.add_scan(doc_id,scan_data(raws[0]))
     partial=await check_document(store,svc,doc_id)
     assert not partial['split_selection'] and not calls
@@ -114,7 +114,7 @@ async def test_multiple_required_sources_are_selected_sequentially_and_close_aft
             assert set(scanned_cis)=={x['cis'] for x in batch['expected_codes']}
             batch['state']='done'
             return batch
-    svc.km_split_client=Client()
+    svc.division=Client()
     info=svc.client.info
     async def updated_info(cises,token):
         result=await info(cises,token)

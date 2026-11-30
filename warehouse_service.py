@@ -11,11 +11,11 @@ from datamatrix import strip_ai30
 from warehouse_excel import import_xlsx, positive_integer, scan_data
 from warehouse_workflow import split_selection
 import warehouse_store
-from km_split_client import KmSplitError
+from warehouse_division.errors import DivisionError
 
 
 def split_scan_identity(cis):
-    """Convert KM Split's GS1 KI into the scanner identity; preserve serial bytes."""
+    """Convert the division engine GS1 KI into the scanner identity; preserve serial bytes."""
     if (isinstance(cis, str) and len(cis) == 38 and cis.startswith('01')
             and cis[2:16].isascii() and cis[2:16].isdigit() and cis[16:18] == '21'):
         return cis[2:16] + cis[18:]
@@ -271,7 +271,7 @@ def receipt_results(doc):
 
 
 async def refresh_gtd_splits(store, service, doc):
-    client = getattr(service, 'km_split_client', None)
+    client = getattr(service, 'division', None)
     if not client or not client.enabled:
         return doc
     for split in doc.get('splits', []):
@@ -299,15 +299,15 @@ async def refresh_gtd_splits(store, service, doc):
                         remote = await client.confirm(batch_id, list(expected_cis.values()))
                         store.update_split(doc['id'], split['id'], remote)
                         doc = store.get(doc['id'])
-                    except KmSplitError as exc:
-                        # The POST may have reached km-split. Poll its idempotent batch status
+                    except DivisionError as exc:
+                        # The report confirmation may have completed. Read its durable batch status
                         # before attempting confirmation again on the next check.
                         store.update_split(doc['id'], split['id'],
                                            {'state':'ready_to_rescan',
                                             'expected_codes':expected,
                                             'error':'Не удалось получить подтверждение отправки DIVISIONMARK: ' + str(exc)})
                         doc = store.get(doc['id'])
-        except KmSplitError as exc:
+        except DivisionError as exc:
             store.update_split(doc['id'], split['id'],
                                {'state':split['state'], 'expected_codes':split.get('expected_codes') or [],
                                 'error':'Не удалось обновить состояние разделения: ' + str(exc)})
@@ -316,7 +316,7 @@ async def refresh_gtd_splits(store, service, doc):
 
 
 async def start_gtd_splits(store, service, doc, result, selection=None):
-    client = getattr(service, 'km_split_client', None)
+    client = getattr(service, 'division', None)
     plans = (result.get('gtd') or {}).get('split_required') or []
     if not plans:
         return result, doc
@@ -346,7 +346,7 @@ async def start_gtd_splits(store, service, doc, result, selection=None):
                                          **({'report_before_print':True} if selection is not None else {}))
             store.update_split(doc['id'], reserved['id'], remote)
             started.append(reserved['id'])
-        except KmSplitError as exc:
+        except DivisionError as exc:
             result['ok'] = False
             result['gtd']['state'] = 'blocked'
             result['gtd']['message'] = ('Не удалось запустить автоматическое разделение КМ. '
@@ -406,7 +406,7 @@ async def select_split_source(store, service, document_id, raw_code, selection_i
         if (not doc['check_current'] or not selection or selection['id'] != selection_id or doc['version'] != version
                 or doc.get('scan_rejection') or doc['split_locked']):
             raise warehouse_store.WarehouseError('План разделения изменился. Обновите накладную.',409)
-        client = getattr(service, 'km_split_client', None)
+        client = getattr(service, 'division', None)
         if not client or not client.enabled:
             raise warehouse_store.WarehouseError('Автоматическое разделение не настроено. Обратитесь к ответственному.',409)
         scanned=scan_data(raw_code)

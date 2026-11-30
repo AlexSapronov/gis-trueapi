@@ -148,7 +148,7 @@ async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc
             return b'%PDF-test'
 
     split = SplitClient()
-    svc.km_split_client = split
+    svc.division = split
     original_info = svc.client.info
     async def info(cises, token):
         results = await original_info(cises, token)
