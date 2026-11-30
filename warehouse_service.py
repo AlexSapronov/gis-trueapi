@@ -292,6 +292,11 @@ async def start_gtd_splits(store, service, doc, result):
         result['gtd']['message'] = ('Найдены КМ, которые нужно разделить для соответствия ГТД, '
                                     'но автоматическое разделение не настроено. Упаковка запрещена.')
         return result, doc
+    if any(split['state'] != 'done' for split in doc.get('splits', [])):
+        result['ok'] = False
+        result['gtd']['state'] = 'splitting'
+        result['gtd']['message'] = 'Ожидайте КМ'
+        return result, doc
     scans = {scan['id']: scan for scan in doc['scans']}
     started = []
     for plan in plans:
