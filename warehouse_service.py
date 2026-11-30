@@ -76,7 +76,7 @@ def reconcile_gtd_fifo(doc, details):
             split_order[item['cis']] = (split.get('source_scanned_at') or split.get('created_at') or '',
                                         split.get('created_at') or '', index)
     for detail in details:
-        scans_by_gtin.setdefault(detail['gtin'], []).append(detail)
+        scans_by_gtin.setdefault(detail.get('document_gtin') or detail['gtin'], []).append(detail)
     for values in scans_by_gtin.values():
         values.sort(key=lambda item: split_order.get(
             item['cis'], (item.get('scanned_at') or '', '', -1)))
@@ -172,15 +172,19 @@ async def shipment_results(service, doc):
             quantity = positive_integer(r.quantity_in_pack)
         except ValueError:
             reasons.append('Нет достоверного положительного целого quantityInPack')
-        if scan['gtin'] not in totals:
+        document_gtin = scan.get('document_gtin') or scan['gtin']
+        if scan.get('document_gtin') and not any(l['gtin'] == document_gtin and l['pn'] == scan.get('confirmed_pn') for l in marked):
+            reasons.append('Состав документа изменён после подтверждения PN; удалите скан и подтвердите заново')
+        if document_gtin not in totals:
             reasons.append('Лишний GTIN, отсутствует в документе')
         if not scan['has_crypto']:
             reasons.append('Нет полной криптографической части; замените скан полным КМ')
         if not reasons:
-            totals[scan['gtin']] += quantity
-        if isinstance(api.get('model'), str) and api['model'].strip():
+            totals[document_gtin] += quantity
+        if not scan.get('document_gtin') and isinstance(api.get('model'), str) and api['model'].strip():
             pns[scan['gtin']] = api['model'].strip()
         details.append(dict(scan_id=scan['id'], cis=scan['cis'], gtin=scan['gtin'],
+                            document_gtin=document_gtin, confirmed_pn=scan.get('confirmed_pn'),
                             scanned_at=scan['scanned_at'], status=r.status, owner_inn=r.owner_inn,
                             owner_name=r.owner_name, quantity=quantity, errors=reasons,
                             api=r.as_dict(include_raw_api=True)))
@@ -341,3 +345,4 @@ async def check_document(store, service, document_id):
     except BaseException:
         store.cancel_check(document_id, check_id)
         raise
+

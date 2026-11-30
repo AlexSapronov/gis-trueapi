@@ -115,6 +115,9 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
               cis TEXT NOT NULL, raw_code TEXT NOT NULL, full_code TEXT NOT NULL,
               gtin TEXT NOT NULL, has_crypto INTEGER NOT NULL, scanned_at TEXT NOT NULL,
               UNIQUE(document_id, cis));
+            CREATE TABLE IF NOT EXISTS warehouse_scan_pn_confirmations (
+              scan_id TEXT PRIMARY KEY, document_id TEXT NOT NULL, document_gtin TEXT NOT NULL,
+              pn TEXT NOT NULL, confirmed_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS warehouse_checks (
               id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES warehouse_documents(id),
               version INTEGER NOT NULL, created_at TEXT NOT NULL, result TEXT NOT NULL);
@@ -531,7 +534,9 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             "SELECT id AS line_id,'' AS gtin,pn,'excel' AS pn_source,quantity FROM warehouse_unmarked_lines WHERE document_id=? ORDER BY rowid",
             (document_id,))]
         d['scans'] = [dict(r) for r in c.execute(
-            'SELECT * FROM warehouse_scans WHERE document_id=? ORDER BY scanned_at,id', (document_id,))]
+            '''SELECT s.*,p.document_gtin,p.pn AS confirmed_pn,p.confirmed_at AS pn_confirmed_at
+               FROM warehouse_scans s LEFT JOIN warehouse_scan_pn_confirmations p ON p.scan_id=s.id
+               WHERE s.document_id=? ORDER BY s.scanned_at,s.id''', (document_id,))]
         d['expected'] = [dict(r) for r in c.execute(
             'SELECT * FROM warehouse_expected WHERE document_id=? ORDER BY cis', (document_id,))]
         d['result'] = json.loads(d['result']) if d['result'] else None
@@ -638,14 +643,25 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
             (now(), now(), document_id))
         self._event(c, document_id, 'reopened' if reopen else 'started', actor=actor)
 
-    def add_scan(self, document_id, scan):
+    def add_scan(self, document_id, scan, document_gtin=None, pn_confirmed=False):
         with self.connection(True) as c:
-            self._active(self._doc(c, document_id))
+            doc = self._doc(c, document_id)
+            self._active(doc)
             existing = c.execute('SELECT * FROM warehouse_scans WHERE document_id=? AND cis=?',
                                  (document_id, scan['cis'])).fetchone()
             if existing:
                 return {'duplicate': True, 'scan': dict(existing)}
-            if not c.execute('SELECT 1 FROM warehouse_lines WHERE document_id=? AND gtin=?',
+            confirmation = None
+            if document_gtin is not None:
+                line = c.execute('SELECT * FROM warehouse_lines WHERE document_id=? AND gtin=?',
+                                 (document_id, document_gtin)).fetchone()
+                if doc['kind'] != 'shipment' or not pn_confirmed or not line or not line['pn'].strip():
+                    raise WarehouseError('Выберите PN из состава отгрузки и подтвердите соответствие')
+                if c.execute('SELECT 1 FROM warehouse_lines WHERE document_id=? AND gtin=?',
+                             (document_id, scan['gtin'])).fetchone():
+                    raise WarehouseError('GTIN уже есть в документе; используйте обычное сканирование')
+                confirmation = dict(document_gtin=document_gtin, confirmed_pn=line['pn'], pn_confirmed_at=now())
+            if not confirmation and not c.execute('SELECT 1 FROM warehouse_lines WHERE document_id=? AND gtin=?',
                              (document_id, scan['gtin'])).fetchone():
                 raise WarehouseError(
                     f"GTIN {scan['gtin']} отсутствует в составе документа. "
@@ -656,6 +672,11 @@ class WarehouseStore(MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, Runti
                       (row['id'], document_id, row['cis'], row['raw_code'], row['full_code'],
                        row['gtin'], int(row['has_crypto']), row['scanned_at']))
             self._bump(c, document_id)
+            if confirmation:
+                c.execute('INSERT INTO warehouse_scan_pn_confirmations VALUES (?,?,?,?,?)',
+                          (row['id'], document_id, document_gtin, confirmation['confirmed_pn'], confirmation['pn_confirmed_at']))
+                row.update(confirmation)
+                self._event(c, document_id, 'scan_pn_confirmed', row, actor='warehouse')
             self._event(c, document_id, 'scan_added', row)
             return {'duplicate': False, 'scan': row}
 
