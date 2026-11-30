@@ -8,7 +8,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from organizations import registry
 from datamatrix import strip_ai30
-from warehouse_excel import import_xlsx, positive_integer
+from warehouse_excel import import_xlsx, positive_integer, scan_data
+from warehouse_workflow import split_selection
 import warehouse_store
 from km_split_client import KmSplitError
 
@@ -281,7 +282,8 @@ async def refresh_gtd_splits(store, service, doc):
                 remote = await client.status(split['external_batch_id'])
             elif split.get('source_raw_code'):
                 # The same durable request_id recovers a timeout without reissuing a new order.
-                remote = await client.create(split['source_raw_code'], split['parts'], split['request_id'])
+                remote = await client.create(split['source_raw_code'], split['parts'], split['request_id'],
+                                             **({'report_before_print':True} if split.get('workflow') == 'selected' else {}))
             else:
                 continue
             batch_id = remote.get('id') or split.get('external_batch_id')
@@ -313,7 +315,7 @@ async def refresh_gtd_splits(store, service, doc):
     return doc
 
 
-async def start_gtd_splits(store, service, doc, result):
+async def start_gtd_splits(store, service, doc, result, selection=None):
     client = getattr(service, 'km_split_client', None)
     plans = (result.get('gtd') or {}).get('split_required') or []
     if not plans:
@@ -338,9 +340,10 @@ async def start_gtd_splits(store, service, doc, result):
         request_id = str(uuid5(NAMESPACE_URL,
                                f"gis-trueapi:{doc['id']}:{scan['id']}:{','.join(map(str, plan['parts']))}"))
         try:
-            local = store.create_split(doc['id'], scan['id'], request_id, plan['parts'], {'state':'ordering'})
+            local = store.create_split(doc['id'], scan['id'], request_id, plan['parts'], {'state':'ordering'}, selection=selection)
             reserved = next(item for item in local['splits'] if item['request_id'] == request_id)
-            remote = await client.create(scan['raw_code'], plan['parts'], request_id)
+            remote = await client.create(scan['raw_code'], plan['parts'], request_id,
+                                         **({'report_before_print':True} if selection is not None else {}))
             store.update_split(doc['id'], reserved['id'], remote)
             started.append(reserved['id'])
         except KmSplitError as exc:
@@ -367,8 +370,15 @@ async def check_document(store, service, document_id):
             if doc['kind'] == 'shipment':
                 doc = await refresh_gtd_splits(store, service, doc)
                 result, pns = await shipment_results(service, doc)
-                if (result.get('gtd') or {}).get('split_required'):
-                    result, doc = await start_gtd_splits(store, service, doc, result)
+                if ((result.get('gtd') or {}).get('split_required')
+                        and all(split['state'] == 'done' for split in doc['splits'])):
+                    selection = split_selection(doc,result)
+                    if selection:
+                        result['gtd']['selection']=selection
+                        result['gtd']['state']='select_source'
+                        amounts=selection['parts']+[selection['remaining_quantity']]
+                        result['gtd']['message']=(f"Возьмите один КМ {selection['pn']} на {selection['source_quantity']} шт. "
+                            + 'Считайте его для разделения на '+', '.join(str(q)+' шт.' for q in amounts)+'.')
                 missing = [l['gtin'] for l in doc['lines'] if l['gtin'] and not l['pn'] and l['gtin'] not in pns]
                 resolved, warnings = await resolve_pns(service, missing, doc['org_inn']) if missing and policy['auto_pn'] else ({}, [])
                 if policy['auto_pn']:
@@ -379,8 +389,100 @@ async def check_document(store, service, document_id):
             result['checked_at'] = datetime.now(timezone.utc).isoformat()
             result['policy'] = {'settings_revision': doc['runtime_settings']['revision'],
                                 'shipment_statuses': policy['shipment_statuses'], 'strict_owner': bool(doc['strict_owner'])}
-            return store.finish_check(document_id, check_id, check_version, result)
+            checked=store.finish_check(document_id, check_id, check_version, result)
+            if checked['can_complete'] and any(split.get('workflow') == 'selected' for split in checked['splits']):
+                return store.complete(document_id)
+            return checked
     except BaseException:
         store.cancel_check(document_id, check_id)
         raise
 
+
+
+async def select_split_source(store, service, document_id, raw_code, selection_id, version):
+    check_id,doc=store.begin_check(document_id)
+    try:
+        selection=(doc.get('result') or {}).get('gtd',{}).get('selection')
+        if (not doc['check_current'] or not selection or selection['id'] != selection_id or doc['version'] != version
+                or doc.get('scan_rejection') or doc['split_locked']):
+            raise warehouse_store.WarehouseError('План разделения изменился. Обновите накладную.',409)
+        client = getattr(service, 'km_split_client', None)
+        if not client or not client.enabled:
+            raise warehouse_store.WarehouseError('Автоматическое разделение не настроено. Обратитесь к ответственному.',409)
+        scanned=scan_data(raw_code)
+        source=next((scan for scan in doc['scans'] if scan['id'] in selection['candidate_scan_ids']
+                     and scan['cis']==scanned['cis']),None)
+        if source is None or not scanned['has_crypto']:
+            raise warehouse_store.WarehouseError(f"Считайте полный КМ {selection['pn']} на {selection['source_quantity']} шт.")
+        async with asyncio.timeout(doc['runtime_settings']['values']['check_timeout_seconds']):
+            proof,_=await shipment_results(service,{**doc,'scans':[{**source,**scanned}]})
+        if proof['codes'][0]['errors'] or proof['codes'][0]['quantity'] != selection['source_quantity']:
+            raise warehouse_store.WarehouseError('Выбранный КМ не прошёл проверку: '+
+                '; '.join(proof['codes'][0]['errors'] or ['изменилось количество в КМ']))
+        plan=dict(scan_id=source['id'],parts=selection['parts'])
+        await start_gtd_splits(store,service,doc,{'ok':False,'gtd':{'split_required':[plan]}},
+                              selection={**selection,'check_id':check_id})
+    finally:
+        store.cancel_check(document_id,check_id)
+    return store.get(document_id)
+
+
+async def add_warehouse_scan(store, service, document_id, raw_code, document_gtin=None, pn_confirmed=False):
+    for attempt in range(2):
+        doc=store.get(document_id)
+        if doc.get('scan_rejection'):
+            raise warehouse_store.WarehouseError('Подтвердите изъятие ошибочной позиции для проверки.',409,code='isolation_required')
+        if not doc['check_on_scan']:
+            return store.add_scan(document_id,scan_data(raw_code),document_gtin,pn_confirmed)
+        added = None
+        try:
+            scan=scan_data(raw_code)
+            if any(item['cis']==scan['cis'] for item in doc['scans']):
+                return store.add_scan(document_id,scan,document_gtin,pn_confirmed,checked_version=doc['version'])
+            # Resolve inherited PN for a replacement label before API/document validation.
+            for split in doc['splits']:
+                if split['state']=='ready_to_rescan' and any(split_scan_identity(item['cis'])==scan['cis'] for item in split['expected_codes']):
+                    original=next((item for item in doc.get('source_confirmations',[]) if item['scan_id']==split['source_scan_id']),None)
+                    if original:
+                        document_gtin=original['document_gtin'];pn_confirmed=True
+            candidate={**scan,'id':'candidate','scanned_at':datetime.now(timezone.utc).isoformat(),
+                       'document_gtin':document_gtin if pn_confirmed else None}
+            if candidate['document_gtin']:
+                line=next((l for l in doc['lines'] if l['gtin']==document_gtin),None)
+                candidate['confirmed_pn']=line['pn'] if line else ''
+            async with asyncio.timeout(doc['runtime_settings']['values']['check_timeout_seconds']):
+                result,_=await shipment_results(service,{**doc,'scans':doc['scans']+[candidate]})
+            detail=next(item for item in result['codes'] if item['scan_id']=='candidate')
+            errors=list(detail['errors'])
+            target=document_gtin if pn_confirmed else scan['gtin']
+            if any(row['gtin']==target and row['remaining']<0 for row in result['rows']):
+                errors.append('Количество превышает план документа')
+            if doc['kind']=='receipt':
+                receipt=receipt_results({**doc,'scans':[candidate]})
+                errors.extend(receipt['codes'][0]['errors'])
+                expected=next((item for item in doc['expected'] if item['cis']==scan['cis']),None)
+                if expected and detail['quantity'] != expected['quantity']:
+                    errors.append('Количество ЧЗ не совпадает с исходным документом приёмки')
+            if errors:
+                return store.reject_scan(document_id,raw_code,'; '.join(dict.fromkeys(errors)),scan['cis'])
+            added=store.add_scan(document_id,scan,document_gtin,pn_confirmed,checked_version=doc['version'],verification=detail)
+            if doc['kind']=='shipment' and result['rows'] and all(row['remaining']==0 for row in result['rows']):
+                try:
+                    await check_document(store,service,document_id)
+                except Exception:
+                    # The scan was accepted; a failed full-document check stays retryable.
+                    pass
+            return added
+        except warehouse_store.WarehouseError as exc:
+            if added is not None:
+                return added
+            if exc.code=='scan_version_changed' and attempt==0:
+                continue
+            if exc.status==409:
+                raise
+            return store.reject_scan(document_id,raw_code,exc.message)
+        except TimeoutError:
+            if added is not None:
+                return added
+            return store.reject_scan(document_id,raw_code,'Не удалось завершить проверку КМ через API вовремя')
+    raise warehouse_store.WarehouseError('Документ изменился. Повторите сканирование.',409)

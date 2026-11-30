@@ -27,7 +27,7 @@
   let current = null, busy = 0, flushing = false, queue = [], dirty = false, refreshPromise = null, queueError = false;
   let duplicateTarget = null, duplicateDeleting = false;
   let completionTarget = null, completionBusy = false;
-  let workerResultSeen = null;
+  let workerResultSeen = null, selectingSplit = false, isolationTarget = null;
   let editVersion = null, editRevision = null, editLines = [];
   let pendingReload = false, buildId = document.body.dataset.build, noticeTimer;
   const input = $('wh-scan');
@@ -101,11 +101,11 @@
       $('retry-pending').onclick = () => flush();
       $('discard-pending').onclick = () => { if (confirm('Удалить первый код из очереди? На сервер он не подтверждён.')) { queue.shift(); queueError = false; savePending(); pendingState(); flush(); } };
     } else $('pending').textContent = queue.length ? `Ожидают сохранения на сервере: ${queue.length}` : '';
-    $('check').disabled = !current || current.status !== 'active' || current.split_locked || current.checking || queue.length > 0 || flushing;
+    $('check').disabled = !current || current.status !== 'active' || current.split_locked || current.scan_rejection || current.checking || queue.length > 0 || flushing;
     $('complete').disabled = !current?.can_complete || queue.length > 0 || flushing || !!input.value;
   }
   const settingsEditor = admin ? AdminSettings.create({json, action, message, onSaved:config=>{defaultReceiptOrg=config.runtime.values.receipt_default_org;}}) : null;
-  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && !$('duplicate').open,
+  const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && !current.scan_rejection && !selectingSplit && !$('duplicate').open,
     submit:code => enqueue(code), resume:() => refresh()}) : null;
 
   function caseDraft() { return admin && !!$('issue-resolution').value; }
@@ -147,7 +147,7 @@
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id); return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)} · GTIN документа ${esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)} · GTIN документа ${esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -467,6 +467,22 @@
       }
     } else {
       input.disabled = d.status !== 'active' || (d.split_locked && !d.split_rescan_allowed);
+      input.disabled = input.disabled || !!d.scan_rejection || selectingSplit;
+      $('check-on-scan').checked = !!d.check_on_scan;
+      $('check-on-scan').disabled = d.status!=='active' || d.split_locked || !!d.scan_rejection;
+      const scanLabel=$('scan-form').querySelector('label');
+      if (scanLabel) scanLabel.textContent=d.split_selection ? 'Считайте выбранный исходный КМ' : 'Сканируйте КМ';
+      if (d.scan_rejection) {
+        const target=d.id+':'+d.scan_rejection.id;
+        if (isolationTarget!==target) { $('isolation-confirm').checked=false; $('isolation-acknowledge').disabled=true; }
+        isolationTarget=target;
+        $('isolation-message').textContent=d.scan_rejection.message;
+        if (!$('isolation-dialog').open) $('isolation-dialog').showModal();
+      } else {
+        isolationTarget=null;
+        if ($('isolation-dialog').open) $('isolation-dialog').close();
+      }
+
       $('complete').textContent = d.kind === 'shipment' ? 'Завершить сборку' : 'Завершить приёмку';
       const features = d.runtime_settings?.values || {};
       $('report-message').required=!!features.report_comment_required;
@@ -514,6 +530,18 @@
   }
   function enqueue(code) {
     if (!code) return;
+    if (current?.scan_rejection || selectingSplit) { message('Подтвердите изъятие ошибочной позиции или дождитесь операции.',true); return; }
+    if (current?.split_selection) {
+      const documentId=current.id, selection=current.split_selection;
+      return action(async()=>{
+        selectingSplit=true; input.disabled=true;
+        try {
+          const next=await json('/api/warehouse/documents/'+documentId+'/split-selection',{
+            method:'POST',body:{code,selection_id:selection.id,version:current.version}});
+          if(current?.id===documentId) {current=next; render();}
+        } finally {selectingSplit=false; await refresh();}
+      });
+    }
     if (!current || current.status !== 'active') {
       input.value = code; savePending(); message('Документ недоступен для сканирования. Код не сохранён.', true); return;
     }
@@ -563,6 +591,11 @@
         }
         if (current?.id !== documentId || queue !== pendingQueue) break;
         queue.shift(); savePending(); pendingState();
+        if (data.rejected) {
+          queue = []; savePending();
+          await refresh();
+          break;
+        }
         if (data.duplicate) {
           duplicateTarget = {documentId:current.id, scanId:data.scan.id};
           $('duplicate-info').textContent = `КМ: ${data.scan.cis}. Ранее отсканирован: ${stamp(data.scan.scanned_at)}`;
@@ -571,7 +604,7 @@
           $('duplicate').showModal();
           message('Повторный КМ не добавлен. Исходный КМ сохранён.');
           break;
-        } else message('КМ сохранён на сервере');
+        } else message(data.validated ? 'КМ проверен по API и документу, сохранён' : 'КМ сохранён на сервере');
       }
       await refresh();
     } catch (e) {
@@ -677,6 +710,19 @@
   };
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
+    $('check-on-scan').onchange=()=>action(async()=>{
+      try {current=await json('/api/warehouse/documents/'+current.id+'/scan-settings',{
+        method:'POST',body:{enabled:$('check-on-scan').checked}}); render();}
+      finally {await refresh();}
+    });
+    $('isolation-dialog').addEventListener('cancel',event=>event.preventDefault());
+    $('isolation-confirm').onchange=()=>{ $('isolation-acknowledge').disabled=!$('isolation-confirm').checked; };
+    $('isolation-acknowledge').onclick=()=>action(async()=>{
+      if(!current?.scan_rejection || !$('isolation-confirm').checked)return;
+      current=await json('/api/warehouse/documents/'+current.id+'/rejections/'+current.scan_rejection.id+'/acknowledge',{
+        method:'POST',body:{confirmed:true}});
+      render(); focus?.focus();
+    });
     $('warehouse-replies').onclick=e=>{const b=e.target.closest('[data-ack-return]');if(b)action(async()=>{
       await json('/api/warehouse/documents/'+current.id+'/returns/'+b.dataset.ackReturn+'/acknowledge',{method:'POST'});
       await refresh(); message('Ответ прочитан. Можно продолжать работу.');focus?.focus();

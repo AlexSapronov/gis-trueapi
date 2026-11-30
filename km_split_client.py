@@ -48,9 +48,10 @@ class KmSplitClient:
         except ValueError as exc:
             raise KmSplitError('km-split вернул некорректный ответ') from exc
 
-    async def create(self, code: str, parts: list[int], request_id: str):
+    async def create(self, code: str, parts: list[int], request_id: str, report_before_print=False):
         return await self._request('POST', '/api/internal/splits',
-                                   {'code': code, 'parts': parts, 'request_id': request_id})
+                                   {'code': code, 'parts': parts, 'request_id': request_id,
+                                    **({'report_before_print':True} if report_before_print else {})})
 
     async def status(self, batch_id: str):
         return await self._request('GET', '/api/internal/splits/' + batch_id)
@@ -73,3 +74,4 @@ class KmSplitClient:
         if response.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/pdf':
             raise KmSplitError('km-split вернул не PDF')
         return response.content
+
