@@ -10,7 +10,7 @@ import main
 from shipment_bulk import REQUIRED, import_bulk
 from warehouse_gtd import parse_gtd_file
 from warehouse_excel import make_xlsx, scan_data
-from warehouse_service import check_document
+from warehouse_service import check_document, start_gtd_splits, select_split_source
 from warehouse_store import WarehouseError, WarehouseStore
 from test_warehouse import ORG, ORG2, GTIN, code, svc, workbook
 
@@ -104,8 +104,9 @@ def test_gtd_fifo_identifies_a_code_crossing_two_declaration_rows():
 
 
 @pytest.mark.parametrize('canonical_ids', [False, True])
+@pytest.mark.parametrize('selected_workflow', [False, True])
 @pytest.mark.asyncio
-async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc, canonical_ids):
+async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc, canonical_ids, selected_workflow):
     values = row(quantity=400)
     report = import_bulk(store, excel(values), gtd_book(
         gtd_row(values, amount=300, declaration='D1'),
@@ -121,10 +122,13 @@ async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc
     class SplitClient:
         enabled = True
         confirmed = False
-        async def create(self, code_value, parts, request_id):
+        ready = False
+        async def create(self, code_value, parts, request_id, report_before_print=False):
+            assert report_before_print == selected_workflow
             assert parts == [300]
             return {'id':'batch-1','state':'ordering','expected_codes':[]}
         async def status(self, batch_id):
+            self.ready = True
             if self.confirmed:
                 state = 'done'
             else:
@@ -136,7 +140,7 @@ async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc
         async def confirm(self, batch_id, scanned_cis):
             assert set(scanned_cis) == {source_cis,new_cis}
             self.confirmed = True
-            return {'id':batch_id,'state':'reporting','error':None,
+            return {'id':batch_id,'state':'done' if selected_workflow else 'reporting','error':None,
                     'expected_codes':[
                         {'cis':new_cis,'quantity':300,'role':'new'},
                         {'cis':source_cis,'quantity':100,'role':'source'}]}
@@ -148,15 +152,23 @@ async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc
     original_info = svc.client.info
     async def info(cises, token):
         results = await original_info(cises, token)
-        if split.confirmed:
-            for index, item in enumerate(results):
-                item['cisInfo']['quantityInPack'] = 100 if index == 0 else 300
+        if split.confirmed or (selected_workflow and split.ready):
+            for raw, item in zip(cises, results):
+                item['cisInfo']['quantityInPack'] = 300 if 'NEW' in raw else 100
         return results
     svc.client.info = info
 
     store.add_scan(document_id, scan_data(original_code))
     started = await check_document(store, svc, document_id)
     assert not started['can_complete']
+    assert started['split_selection'] and not started['splits']
+    # Migration coverage: an operation already reserved by the old workflow retains
+    # its report-after-rescan order. New tasks use explicit source selection.
+    if selected_workflow:
+        selection = started['split_selection']
+        started = await select_split_source(store, svc, document_id, original_code, selection['id'], started['version'])
+    else:
+        _, started = await start_gtd_splits(store, svc, started, started['result'])
     assert started['scans'] == []
     assert started['splits'][0]['state'] == 'ordering'
 
@@ -169,9 +181,12 @@ async def test_auto_split_requires_rescan_and_successful_divisionmark(store, svc
     store.add_scan(document_id, scan_data(new_code))
     awaiting = await check_document(store, svc, document_id)
     assert split.confirmed, awaiting['splits'][0]
-    assert awaiting['splits'][0]['state'] == 'reporting'
+    assert awaiting['splits'][0]['state'] == ('done' if selected_workflow else 'reporting')
     assert awaiting['result']['gtd']['ok'], awaiting['result']['gtd']
     assert not awaiting['can_complete']
+    if selected_workflow:
+        assert awaiting['status'] == 'completed'
+        return
 
     completed = await check_document(store, svc, document_id)
     assert completed['splits'][0]['state'] == 'done'

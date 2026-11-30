@@ -19,7 +19,7 @@ from config import settings
 from organizations import registry
 from warehouse_excel import MAX_FILE_SIZE, export_shipment, scan_data, template, import_xlsx
 from warehouse_labels import missing_receipt_pdf
-from warehouse_service import check_document, import_document, split_needs_refresh
+from warehouse_service import check_document, import_document, split_needs_refresh, select_split_source, add_warehouse_scan
 from warehouse_store import WarehouseError
 from km_split_client import KmSplitError
 from shipment_bulk import import_bulk
@@ -30,6 +30,19 @@ class ScanBody(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
     document_gtin: str | None = Field(default=None, pattern=r'^[0-9]{14}$')
     pn_confirmed: bool = False
+
+
+class ScanSettingsBody(BaseModel):
+    enabled: bool
+
+
+class IsolationBody(BaseModel):
+    confirmed: Literal[True]
+
+
+class SplitSelectionBody(ScanBody):
+    selection_id: str = Field(min_length=1,max_length=100)
+    version: int = Field(ge=0)
 
 
 class GtdBody(ScanBody):
@@ -155,9 +168,24 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return doc
 
     @router.post('/api/warehouse/documents/{document_id}/scans')
-    def add_scan(document_id: str, body: ScanBody):
+    async def add_scan(document_id: str, body: ScanBody):
         visible(document_id)
-        return store_getter().add_scan(document_id, scan_data(body.code), body.document_gtin, body.pn_confirmed)
+        return await add_warehouse_scan(store_getter(),service_getter(),document_id,body.code,body.document_gtin,body.pn_confirmed)
+
+    @router.post('/api/warehouse/documents/{document_id}/scan-settings')
+    def scan_settings(document_id: str, body: ScanSettingsBody):
+        visible(document_id)
+        return store_getter().set_check_on_scan(document_id,body.enabled)
+
+    @router.post('/api/warehouse/documents/{document_id}/rejections/{rejection_id}/acknowledge')
+    def acknowledge_rejection(document_id: str, rejection_id: str, body: IsolationBody):
+        visible(document_id)
+        return store_getter().acknowledge_isolation(document_id,rejection_id,body.confirmed)
+
+    @router.post('/api/warehouse/documents/{document_id}/split-selection')
+    async def select_source(document_id: str, body: SplitSelectionBody):
+        visible(document_id)
+        return await select_split_source(store_getter(),service_getter(),document_id,body.code,body.selection_id,body.version)
 
     @router.delete('/api/warehouse/documents/{document_id}/scans/{scan_id}')
     def delete_scan(document_id: str, scan_id: str):
@@ -168,7 +196,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
     async def split_labels(document_id: str, split_id: str):
         visible(document_id)
         split = store_getter().split_record(document_id, split_id)
-        if split['state'] not in ('ready_to_rescan', 'reporting', 'done') or not split['external_batch_id']:
+        if (split['state'] not in ('ready_to_rescan', 'reporting', 'done') or not split['external_batch_id']
+                or (split.get('workflow')=='selected' and split['state'] not in ('ready_to_rescan','done'))):
             raise WarehouseError('Этикетки ещё не готовы', 409)
         client = getattr(service_getter(), 'km_split_client', None)
         if not client or not client.enabled:
