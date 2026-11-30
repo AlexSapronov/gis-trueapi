@@ -12,7 +12,7 @@ class UpdEditor {
   }
   hasDraft() {return !!(this.working || this.info || this.$('upd-file').value);}
   setDocument(doc) {
-    const key=doc ? [doc.id,doc.version,doc.revision,doc.status,doc.check_current,doc.deleted_at].join(':') : '';
+    const key=doc ? [doc.id,doc.version,doc.revision,doc.status,doc.check_current,doc.deleted_at,doc.marking_policy?.action].join(':') : '';
     this.$('upd-panel').hidden=!(doc && doc.kind==='shipment' && doc.status==='completed' && doc.check_current && doc.result?.ok && !doc.deleted_at);
     if(key===this.key)return;
     this.key=key;this.doc=doc;this.info=null;this.url=null;
@@ -37,13 +37,17 @@ class UpdEditor {
     const form=new FormData();form.append('file',file);
     const info=await this.json('/api/admin/warehouse/documents/'+doc.id+'/upd',{method:'POST',body:form});
     if(key!==this.key)return;
-    this.$('upd-withdrawal-reason').value=info.withdrawal_reason ?? 'keep';
+    const policy=info.marking_policy;
+    let reason=info.withdrawal_reason ?? 'keep';
+    if(policy?.action==='transfer')reason='';
+    if(policy?.action==='withdraw' && !['1','2','3','4'].includes(reason))reason='choose';
+    this.$('upd-withdrawal-reason').value=reason;
     this.$('upd-withdrawal-reason').querySelector('[value="keep"]').hidden=info.withdrawal_reason!==null;
     this.info=info;this.url='/api/admin/warehouse/documents/'+doc.id+'/upd/'+info.upload_id;
     this.$('upd-source').textContent='УПД № '+info.number+' · '+info.rows.length+' строк';
     this.$('upd-mapping-rows').innerHTML=info.rows.map(row=>`<tr><td>${this.esc(row.number)}</td><td><b>${this.esc(row.pn)}</b><br>${this.esc(row.name)}<br><small>${row.source==='saved'?'Сохранённая связь':row.source==='exact'?'PN совпадает':'Выберите соответствие'}</small></td><td>${this.esc(row.quantity)}<br><small>ГТД: ${this.esc((row.declarations || []).join('; ') || 'не указана')}</small></td><td><select required data-upd-row="${this.esc(row.id)}" aria-label="PN в сканах для строки ${this.esc(row.number)}"><option value="">Выберите PN</option><option value="unmarked">Без маркировки — оставить строку</option>${info.choices.map((c,i)=>`<option value="pn:${i}" ${c.pn===row.target_pn?'selected':''}>${this.esc(c.pn)} · ${c.quantity} шт. · ${this.esc(c.gtins.join(', '))}</option>`).join('')}</select></td></tr>`).join('');
     this.$('upd-mapping-form').hidden=false;
-    this.$('upd-status').textContent=info.warnings.join(' ');
+    this.$('upd-status').textContent=[...info.warnings, policy?.warning || (policy ? 'Действие по умолчанию: '+policy.label : ''), reason==='choose' ? 'Выберите причину вывода из оборота.' : ''].filter(Boolean).join(' ');
   });}
   prepare() {return this.run(async()=>{
     const info=this.info,key=this.key,url=this.url;
@@ -56,6 +60,7 @@ class UpdEditor {
     }
     const fillGtd=this.$('upd-fill-gtd').checked;
     const withdrawalReason=this.$('upd-withdrawal-reason').value;
+    if(withdrawalReason==='choose')throw new Error('Выберите причину вывода из оборота');
     const withdrawalLabel=this.$('upd-withdrawal-reason').selectedOptions[0].textContent;
     this.$('upd-status').textContent=fillGtd?'Получаем ГТД из ЧЗ и проверяем XML. Дождитесь результата…':'Заполняем КМ и проверяем XML…';this.$('upd-status').className='';
     const result=await this.json(url+'/prepare',{method:'POST',body:{mapping,withdrawal_reason:withdrawalReason==='keep'?null:withdrawalReason,fill_gtd:fillGtd,save_links:this.$('upd-save-links').checked}});

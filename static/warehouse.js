@@ -13,13 +13,15 @@
     const savedSort = localStorage.getItem(sortKey);
     if ([...$('document-sort').options].some(o => o.value === savedSort)) $('document-sort').value = savedSort;
   } catch (_) { /* Preferences are optional on restricted TSD browsers. */ }
-  let section = admin && (new URLSearchParams(location.search).get('section') === 'token' || !new URLSearchParams(location.search).has('kind')) ? 'token' : 'documents';
+  const requestedSection = new URLSearchParams(location.search).get('section');
+  let section = admin && ['token','settings','gtd','gtd-excel'].includes(requestedSection) ? requestedSection : 'documents';
   if (admin && new URLSearchParams(location.search).get('section') === 'settings') section = 'settings';
   if (admin && new URLSearchParams(location.search).get('section') === 'gtd') section = 'gtd';
   if (admin && new URLSearchParams(location.search).get('section') === 'gtd-excel') section = 'gtd-excel';
   let returnRequestId = null;
   let listSerial = 0, loadingFilters = false, filterTimer, reportSnapshot = null, selectedIssue = null, eventsBefore = null;
   let tokenOrganizations = [], defaultReceiptOrg = '', deletion = null, archiveTarget = null;
+  let signerConfigured = false;
   let gtdBusy = false;
   let kind = new URLSearchParams(location.search).get('kind') === 'receipt' ? 'receipt' : 'shipment';
   let current = null, busy = 0, flushing = false, queue = [], dirty = false, refreshPromise = null, queueError = false;
@@ -41,7 +43,7 @@
     target.className = error ? 'wh-bad' : 'wh-good';
   }
   function maybeReload() {
-    if (pendingReload && !busy && !flushing && !queue.length && !input?.value && !dirty && !caseDraft() && !tokenDraft() && !settingsEditor?.isDirty() && !gtdBusy && !kmReport?.hasDraft() && !gtdExcel?.hasDraft() && !updEditor?.hasDraft() && !(admin && section === 'gtd' && $('gtd-code').value) && !document.querySelector('dialog[open]')) location.reload();
+    if (pendingReload && !busy && !flushing && !queue.length && !input?.value && !dirty && !caseDraft() && !tokenDraft() && !settingsEditor?.isDirty() && !gtdBusy && !kmReport?.hasDraft() && !gtdExcel?.hasDraft() && !updEditor?.hasDraft() && !(admin && $('marking-policy-file').value) && !(admin && section === 'gtd' && $('gtd-code').value) && !document.querySelector('dialog[open]')) location.reload();
   }
   async function request(path, options = {}) {
     const headers = {...options.headers};
@@ -234,6 +236,11 @@
     authenticated = true; $('admin-key').value = '';
     $('login').hidden = true; $('workspace').hidden = false;
     defaultReceiptOrg = config.receipt_default_org;
+    signerConfigured = !!config.signer_configured;
+    $('token-signer-start').disabled = !signerConfigured;
+    $('token-signer-state').textContent = signerConfigured
+      ? 'Подключение подписанта настроено. Запрос будет ждать подписи от запущенного Windows-агента.'
+      : 'Общий подписант не настроен на сервере. Нужны GIS_SIGNER_TOKEN и GIS_SIGNER_THUMBPRINT.';
     const options = config.organizations.map(o => `<option value="${esc(o.inn)}">${esc(o.name)} · ${esc(o.inn)}</option>`).join('');
     setupFilterOrgs(config.organizations); loadFilters();
     $('import-org').innerHTML = '<option value="">Из файла</option>' + options;
@@ -287,7 +294,7 @@
         <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}</span>
         <span class="wh-doc-scans"><strong>${esc(d.scan_count)} КМ</strong><span class="wh-muted">${d.scan_count ? 'Есть сканы' : 'Ещё не начато'}</span></span>
         <span class="wh-doc-arrow" aria-hidden="true">→</span>
-        <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}</span>
+        <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}${d.marking_policy ? `<br><span class="${d.marking_policy.warning ? 'wh-stale' : ''}">${esc(d.marking_policy.warning || 'Действие по умолчанию: ' + d.marking_policy.label)}</span>` : ''}</span>
       </button>`;
     }).join('') : '<div class="wh-card wh-list-empty"><h3>Документы не найдены</h3><p class="wh-muted">Проверьте выбранный раздел и условия поиска.</p><button class="btn" type="button" data-reset-filters>Сбросить фильтры</button></div>';
     // Polling must not replace unchanged buttons and interrupt keyboard navigation.
@@ -358,6 +365,10 @@
     $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':d.status;
     $('doc-title').textContent = (d.kind === 'shipment' ? 'Отгрузка' : 'Приёмка') + ' № ' + d.number + (admin ? ' от ' + d.date : '');
     $('doc-parties').textContent = `${d.org_name} · ИНН ${d.org_inn}` + (d.recipient_name || d.recipient_inn ? ` → ${d.recipient_name || 'Получатель'}` : '') + (d.recipient_inn ? ` · ИНН ${d.recipient_inn}` : '');
+    const policy = d.marking_policy;
+    $('doc-marking-policy').hidden = !policy;
+    $('doc-marking-policy').textContent = policy ? (policy.warning || 'Действие по умолчанию: ' + policy.label) : '';
+    $('doc-marking-policy').className = policy?.warning ? 'wh-stale' : 'wh-good';
     if (d.receipt_source) $('doc-parties').textContent += ` · Поставщик: ${d.receipt_source.supplier} · АТК: ${d.receipt_source.atks.join(', ')} · marking-bm, версия ${d.receipt_source.revision}`;
     $('doc-status').textContent = `${d.deleted_at ? 'В корзине · ' : ''}${status(d)}${d.archived_at ? ' · Архивирован ' + stamp(d.archived_at) : ''} · Изменён ${stamp(d.updated_at)}` + (d.kind === 'shipment' ? ` · ${d.strict_owner ? 'Строгое соответствие юридическому лицу' : 'Допустимы КМ наших организаций'}` : '');
     if (d.sales_username) $('doc-status').textContent += ' · Задание ОП: ' + d.sales_username;
@@ -371,6 +382,54 @@
       $('doc-status').textContent = `Дата: ${d.date} · ${$('doc-status').textContent}`;
       $('complete').hidden = !d.can_complete;
       $('check-state').hidden = !state;
+      const gtd = result?.gtd;
+      const activeSplits = (d.splits || []).filter(item => item.state !== 'done');
+      if (d.kind === 'shipment' && d.gtd_required) {
+        if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.';
+        else if (gtd?.message) state = gtd.message;
+        if (activeSplits.length) {
+          const split = activeSplits[0];
+          state = split.state === 'ordering' ? 'КМ ' + split.source_cis.slice(-8) + ' отправлен на автоматическое разделение. Ожидайте выпуска новых КМ.'
+            : split.state === 'ready_to_rescan' ? 'Разделение подготовлено. Распечатайте все этикетки из PDF, замените исходную и отсканируйте все КМ в порядке списка: сначала новые, затем исходный с обновлённым количеством.'
+            : split.state === 'reporting' ? 'Этикетки заменены и повторно отсканированы. Ожидаем подтверждения DIVISIONMARK в Честном ЗНАКе. Через несколько секунд нажмите «Проверить» ещё раз. Упаковка заблокирована.'
+            : split.state === 'failed' ? 'Автоматическое разделение остановлено: ' + (split.error || 'требуется разбор ответственным').slice(0, 400)
+            : 'Состояние автоматического разделения уточняется. Упаковку пока не начинать.';
+        }
+        $('check-state').hidden = !state;
+      }
+      const splitPanel = $('split-panel');
+      if (splitPanel) {
+        const splitCards = (d.splits || []).map(split => {
+          const labelsReady = ['ready_to_rescan','reporting','done'].includes(split.state);
+          const expected = (split.expected_codes || []).map(code =>
+            '<li>' + (code.role === 'source' ? 'Исходный КМ с обновлённым количеством' : 'Новый КМ') +
+            ': <strong>' + esc(code.quantity) + ' шт.</strong> · КИ …' + esc(String(code.cis).slice(-8)) + '</li>').join('');
+          const stateLabel = ({ordering:'Заказ новых КМ',ready_to_rescan:'Ожидает повторного сканирования',reporting:'Ожидает DIVISIONMARK',done:'DIVISIONMARK подтверждён',failed:'Требуется разбор'})[split.state] || 'Состояние уточняется';
+          const link = labelsReady ? '<p><a class="btn primary" href="/api/warehouse/documents/' + esc(d.id) + '/splits/' + esc(split.id) + '/labels.pdf">Скачать PDF · ' + (split.expected_codes || []).length + ' шт.</a></p>' : '';
+          return '<section class="wh-split-item" data-state="' + esc(split.state) + '"><h3>' + esc(stateLabel) + '</h3><p>Исходный КИ: …' + esc(String(split.source_cis).slice(-8)) + '</p>' +
+            (expected ? '<ul>' + expected + '</ul>' : '') + link +
+            (split.error ? '<p class="wh-bad">' + esc(split.error) + '</p>' : '') + '</section>';
+        }).join('');
+        const gtdMessage = d.kind === 'shipment' && d.gtd_required
+          ? '<p class="wh-split-gtd">' + esc(activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.')) + '</p>' : '';
+        splitPanel.innerHTML = gtdMessage + splitCards;
+        splitPanel.hidden = !gtdMessage && !splitCards;
+      }
+    }
+    if (admin && d.kind === 'shipment' && d.gtd_required) {
+      const gtd = result?.gtd;
+      const activeSplit = (d.splits || []).find(item => item.state !== 'done');
+      $('doc-status').textContent += ' · ГТД: ' + (d.gtd_state === 'ready' ? 'данные загружены' : 'ожидаются / требуют исправления');
+      if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидайте загрузки данных по ГТД. Груз пока не упаковывать.';
+      else if (gtd?.message) state = gtd.message;
+      if (activeSplit) {
+        state = activeSplit.state === 'ordering' ? 'Автоматическое разделение КМ …' + activeSplit.source_cis.slice(-8) + ': заказ новых кодов'
+          : activeSplit.state === 'ready_to_rescan' ? 'Разделение готово: ожидается повторное сканирование всех этикеток.'
+          : activeSplit.state === 'reporting' ? 'Ожидается подтверждение DIVISIONMARK в Честном ЗНАКе. Нажмите «Проверить» повторно через несколько секунд.'
+          : activeSplit.state === 'failed' ? 'Разделение остановлено: ' + (activeSplit.error || 'требуется разбор')
+          : 'Состояние разделения уточняется.';
+      }
+      $('check-state').textContent = state;
     }
     const ownerWarnings = result?.owner_mismatch_warnings || 0;
     if (d.check_current && !d.checking && result?.ok && ownerWarnings) {
@@ -715,6 +774,41 @@
       showSection(); await settingsEditor.load();
     });
     $('token-org').onchange = () => action(tokenStatus);
+    $('token-signer-start').onclick = () => action(async () => {
+      if (!signerConfigured) throw new Error('Общий Windows-подписант не настроен на сервере.');
+      const inn = $('token-org').value;
+      if (!inn) throw new Error('Выберите организацию.');
+      $('token-signer-start').disabled = true;
+      $('token-signer-state').textContent = 'Запрашиваем challenge у True API…';
+      try {
+        const job = await json(apiBase + '/signer/auth', {method:'POST', body:{inn}});
+        $('token-signer-state').textContent = 'Challenge получен. Ожидаем подпись на компьютере с УКЭП…';
+        let finished = false;
+        for (let attempt = 0; attempt < 90; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          const currentJob = await json(apiBase + '/signer/jobs/' + job.id);
+          if (currentJob.state === 'done') {
+            $('token-signer-state').textContent = currentJob.message || 'Токен True API обновлён.';
+            $('token-signer-state').className = 'wh-good';
+            await tokenStatus();
+            finished = true;
+            break;
+          }
+          if (currentJob.state === 'failed') {
+            $('token-signer-state').textContent = currentJob.error || 'Не удалось обновить токен. Запросите новый challenge.';
+            $('token-signer-state').className = 'wh-bad';
+            finished = true;
+            break;
+          }
+          $('token-signer-state').textContent = currentJob.state === 'signing'
+            ? 'Подпись получена. Выполняем авторизацию в True API…'
+            : 'Ожидаем подпись Windows-подписанта…';
+        }
+        if (!finished) $('token-signer-state').textContent = 'Задание осталось в очереди. Проверьте работу подписанта и обновите страницу позже.';
+      } finally {
+        $('token-signer-start').disabled = !signerConfigured;
+      }
+    });
     $('token-form').onsubmit = e => { e.preventDefault(); action(async () => {
       $('token-submit').disabled = true; $('token-result').textContent = 'Обновление…';
       try {
@@ -791,6 +885,22 @@
       } catch (e) { $('delete-dialog').close(); deletion = null; await refresh(); throw e; }
     }); };
     $('template').onclick = () => action(() => download(apiBase + '/templates/' + kind, 'template.xlsx'));
+    $('marking-policy-form').closest('details').addEventListener('toggle', e => {
+      if (e.target.open) action(async () => {
+        const summary = await json(apiBase + '/marking-policies');
+        $('marking-policy-result').textContent = summary.last_import ? `${summary.count} ИНН · ${summary.last_import.filename} · ${stamp(summary.last_import.imported_at)}` : 'Справочник ещё не загружен';
+      });
+    });
+    $('marking-policy-form').onsubmit = e => { e.preventDefault(); action(async () => {
+      const file = $('marking-policy-file').files[0];
+      if (!file) return;
+      const form = new FormData(); form.set('file', file);
+      const report = await json(apiBase + '/marking-policies', {method:'POST', body:form});
+      $('marking-policy-file').value = '';
+      $('marking-policy-result').textContent = `Справочник обновлён: ${report.count} ИНН. Требуют уточнения: ${report.clarify}. Повторов: ${report.duplicates}.`;
+      if (current) await refresh();
+      await list();
+    }); };
     $('bulk-shipment-form').onsubmit = e => { e.preventDefault(); action(async () => {
       const file = $('bulk-shipment-file').files[0];
       if (!file) return;
@@ -799,11 +909,15 @@
       button.disabled = true;
       try {
         const form = new FormData(); form.set('file', file);
+        const gtdFile = $('bulk-gtd-file').files[0];
+        if (gtdFile) form.set('gtd_file', gtdFile);
         const report = await json(apiBase + '/shipment-invoices', {method:'POST', body:form});
         const labels = {created:'Создано', updated:'Обновлено', unchanged:'Без изменений', skipped:'Пропущено', error:'Ошибка'};
+        const gtdLabels = {ready:'Готово',pending:'Ожидает данных',invalid:'Ошибка данных',none:'Не требуется'};
         $('bulk-shipment-report').innerHTML = '<p>' + Object.entries(report.counts).map(([key, count]) => `${labels[key]}: ${count}`).join(' · ') + '</p>'
-          + '<div class="wh-table"><table><thead><tr><th>InvoiceId</th><th>Накладная</th><th>Результат</th><th>Пояснение</th></tr></thead><tbody>'
-          + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.status])}</td><td>${esc(r.message)}</td></tr>`).join('') + '</tbody></table></div>';
+          + '<div class="wh-table"><table><thead><tr><th>InvoiceId</th><th>Накладная</th><th>Результат</th><th>ГТД</th><th>Пояснение</th></tr></thead><tbody>'
+          + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.status])}</td><td>${esc(gtdLabels[r.gtd_state] || r.gtd_state || '—')}</td><td>${esc(r.gtd_message || r.message)}${r.marking_policy ? `<br><span class="${r.marking_policy.warning ? 'wh-stale' : ''}">${esc(r.marking_policy.warning || r.marking_policy.label)}</span>` : ''}</td></tr>`).join('') + '</tbody></table></div>';
+        $('bulk-shipment-file').value = ''; $('bulk-gtd-file').value = '';
         await list();
       } finally { button.disabled = false; }
     }); };
@@ -816,7 +930,7 @@
       }
       form.set('file', $('import-file').files[0]);
       const d = await json(apiBase + '/documents', {method:'POST',body:form});
-      $('import-box').open=false; $('import-file').value=''; $('import-number').value=''; $('import-date').value='';
+      $('import-file').value=''; $('import-number').value=''; $('import-date').value='';
       await open(d.id); message((d.import_warnings || []).join('\n') || 'Документ загружен');
     }); };
     $('append-codes-form').onsubmit = e => { e.preventDefault(); action(async () => {
@@ -856,3 +970,4 @@
   });
   if (!admin) action(async () => { setupFilterOrgs((await json('/api/status')).organizations); loadFilters(); await list(); const id = new URLSearchParams(location.search).get('doc'); if (id) await open(id); });
 })();
+
