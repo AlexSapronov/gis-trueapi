@@ -11,7 +11,10 @@ def report_sheets(report):
     missing = []
     for item in report['results']:
         policy = item.get('marking_policy') or {}
-        if policy.get('action') == 'clarify':
+        marked_task = (bool(item.get('document_id'))
+                       and item.get('status') in ('created', 'updated', 'unchanged')
+                       and item.get('has_marked_goods', True))
+        if marked_task and policy.get('action') == 'clarify':
             inn = item.get('recipient_inn') or ''
             key = (inn, policy.get('warning') or 'Уточните действие с КМ у менеджера')
             clients.setdefault(key, item.get('recipient_name') or 'Наименование не заполнено')

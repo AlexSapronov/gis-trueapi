@@ -129,7 +129,8 @@ def import_bulk(store, content, gtd_content=None):
     report = []
     for group in groups:
         base = dict(invoice_id=group['invoice_id'], number=group['number'],
-                    recipient_name=group['recipient_name'], recipient_inn=group['recipient_inn'], org_inn=group['org_inn'])
+                    recipient_name=group['recipient_name'], recipient_inn=group['recipient_inn'], org_inn=group['org_inn'],
+                    has_marked_goods=any(line['gtin'] for line in group['lines']))
         if group['errors']:
             report.append({**base, 'status': 'error', 'message': '; '.join(group['errors'])})
             continue
