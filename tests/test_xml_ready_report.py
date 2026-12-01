@@ -91,7 +91,7 @@ async def test_any_successful_upload_excludes_task_even_if_new_upload_is_not_fil
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change',[
-    {'status':'active'},{'check_current':False},{'deleted_at':'2026-12-01'},
+    {'status':'active'},{'checking':True},{'check_current':False},{'deleted_at':'2026-12-01'},
     {'gtd_state':'pending'},{'gtd_state':'invalid'},{'split_locked':True},
     {'splits':[{'state':'ordering'}]},{'splits':[{'state':'reporting'}]},
     {'splits':[{'state':'introducing'}]},{'splits':[{'state':'ready_to_rescan'}]},

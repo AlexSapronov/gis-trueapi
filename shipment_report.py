@@ -26,7 +26,7 @@ def ready_for_xml(document, was_filled=False):
     result = document.get('result') or {}
     return bool(document.get('scans') and any(line['gtin'] for line in document['lines'])
                 and document.get('gtd_state') == 'ready' and (result.get('gtd') or {}).get('ok')
-                and not document.get('split_locked') and all(s['state'] == 'done' for s in document.get('splits', []))
+                and not document.get('checking') and not document.get('split_locked') and all(s['state'] == 'done' for s in document.get('splits', []))
                 and not document.get('scan_rejection') and not document.get('open_issues')
                 and not document.get('pending_returns')
                 and not any(code.get('errors') for code in result.get('codes', []))
