@@ -21,8 +21,9 @@ class ShipmentReportTests(unittest.TestCase):
                  gtd_message='Ожидается бухгалтерская накладная'),
             dict(common, number='SKIP', invoice_id='3', status='skipped', gtd_state='none'),
         ]}
+        report['xml_ready_shipments'] = [report['results'][0]]
         book = openpyxl.load_workbook(io.BytesIO(export_report(report)))
-        self.assertEqual(book.sheetnames, ['Уточнить действия с КМ','Бухнакладные и задания','Ожидают бухнакладных'])
+        self.assertEqual(book.sheetnames, ['Уточнить действия с КМ','Готовы к XML УПД','Ожидают бухнакладных'])
         first, links, missing = book.worksheets
         self.assertEqual(first.max_row,2)
         self.assertEqual(first['A2'].value,'=Клиент')
