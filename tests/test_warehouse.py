@@ -118,14 +118,15 @@ async def test_russian_scan_matches_receipt_and_is_stored_as_english(store, svc)
 
 @pytest.mark.parametrize('kind', ['receipt', 'shipment'])
 @pytest.mark.asyncio
-async def test_completed_documents_hidden_from_warehouse_and_reopened_are_visible(store, svc, kind):
+async def test_completed_receipts_hidden_and_shipments_retained_today_then_reopened(store, svc, kind):
     d = document(store, kind)
     add(store, d)
     await check_document(store, svc, d['id'])
     assert any(row['id'] == d['id'] for row in store.list())
     store.complete(d['id'])
-    assert not store.list()
-    assert not store.list(status='completed')
+    expected = [d['id']] if kind == 'shipment' else []
+    assert [row['id'] for row in store.list()] == expected
+    assert [row['id'] for row in store.list(status='completed')] == expected
     assert [row['id'] for row in store.list(admin=True, status='completed')] == [d['id']]
     store.start(d['id'], reopen=True)
     assert [row['id'] for row in store.list()] == [d['id']]
@@ -1721,3 +1722,4 @@ def test_worker_number_and_date_filters_combine_without_exposing_hidden_document
     assert worker.get(path, params={'query':"%' OR 1=1 --"}).json()['documents'] == []
     assert worker.get(path, params={'date_from':'2026-10-22','date_to':'2026-10-21'}).status_code == 422
     assert worker.get(path, params={'date_from':'invalid'}).status_code == 422
+

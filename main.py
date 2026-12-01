@@ -56,10 +56,12 @@ class SignerHeartbeat(BaseModel):
 @app.on_event("startup")
 async def startup() -> None:
     division.start()
+    warehouse_coordinator.start()
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    await warehouse_coordinator.close()
     await division.aclose()
     await svc.aclose()
 
@@ -390,3 +392,6 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 # One process, one warehouse database and the existing GIS signer endpoints.
 division = DivisionBackend(warehouse, svc.tokens, settings.mode)
 svc.division = division
+
+from warehouse_coordinator import WarehouseCoordinator
+warehouse_coordinator = WarehouseCoordinator(lambda: warehouse, lambda: svc)

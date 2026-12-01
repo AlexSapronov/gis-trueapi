@@ -370,3 +370,13 @@ body[data-admin="true"] #document .wh-table { margin-bottom:16px; }
 #token-signer-state { margin:10px 0; }
 
 
+
+/* Warehouse stages are server-derived; lifecycle draft/active/completed is retained. */
+.wh-badge[data-status=packing_ready] {color:var(--ok);background:var(--ok-bg)}
+.wh-badge[data-status=waiting_invoice],.wh-badge[data-status=split_required],.wh-badge[data-status=waiting_codes] {color:var(--warn);background:var(--warn-bg)}
+.wh-badge[data-status=needs_check] {color:var(--err);background:var(--err-bg)}
+.wh-badge[data-status=checking],.wh-badge[data-status=rescan_codes],.wh-badge[data-status=collecting] {color:var(--primary);background:var(--neutral-bg)}
+#warehouse-stage {margin:8px 0;max-width:100%;white-space:normal}
+
+#warehouse-status-filter {min-width:0}
+#filter-warehouse-state {min-width:0;max-width:100%;width:100%}
