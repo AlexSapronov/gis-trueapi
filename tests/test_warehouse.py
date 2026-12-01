@@ -1735,7 +1735,7 @@ def test_flarp_export_verified_quantity_gs1_and_literal_pn(store, svc):
     d['lines'][0]['gtin'] = '04630750320507'
     for scan in d['scans']:
         scan['document_gtin'] = d['lines'][0]['gtin']
-    content = export_flarp(d, {s['id']: q for s, q in zip(d['scans'], [40, 60])})
+    content = export_flarp(d)
     book = openpyxl.load_workbook(io.BytesIO(content))
     assert book.sheetnames == ['Для перегрузки в Flarp']
     assert list(book.active.values) == [
@@ -1758,19 +1758,25 @@ def test_flarp_export_available_regardless_of_workflow_state(store, svc, change)
     d = document(store); add(store, d)
     asyncio.run(check_document(store, svc, d['id']))
     d = store.complete(d['id'])
+    for scan in d['scans']:
+        scan['validation'] = {'cis':scan['cis'], 'quantity':100}
     d.update(change)
-    assert export_flarp(d, {scan['id']: 100 for scan in d['scans']})
+    assert export_flarp(d)
 
 
-def test_flarp_export_http_is_admin_only_and_named_per_invoice(clients, store, svc):
+def test_flarp_export_http_is_admin_only_and_named_per_invoice(clients, store, svc, monkeypatch):
     admin, worker = clients
     d = document(store); add(store, d)
     path = '/api/admin/warehouse/documents/' + d['id'] + '/export-flarp'
     assert worker.get(path).status_code in (401, 403)
     headers = {'X-Admin-Key':'test-admin'}
+    asyncio.run(check_document(store, svc, d['id']))
+    saved = store.get(d['id'])
+    async def no_api(*args):
+        raise AssertionError('Flarp export must not call API')
+    monkeypatch.setattr(main.svc, 'scan_batch', no_api)
     response = admin.get(path, headers=headers)
-    assert store.get(d['id'])['status'] == 'active'
-    assert store.get(d['id'])['result'] is None
+    assert store.get(d['id']) == saved
     assert response.status_code == 200
     assert 'Flarp_' in response.headers['Content-Disposition']
     book = openpyxl.load_workbook(io.BytesIO(response.content))
@@ -1781,23 +1787,24 @@ def test_flarp_export_http_is_admin_only_and_named_per_invoice(clients, store, s
 def test_flarp_export_missing_quantity_or_pn_is_not_silently_omitted(store):
     d = document(store); add(store, d)
     d = store.get(d['id'])
-    with pytest.raises(WarehouseError, match='количество'):
-        export_flarp(d, {})
+    with pytest.raises(WarehouseError, match='количеств'):
+        export_flarp(d)
     d['lines'][0]['pn'] = ''
     with pytest.raises(WarehouseError, match='PN'):
-        export_flarp(d, {d['scans'][0]['id']: 100})
+        export_flarp(d)
 
 
 def test_flarp_export_preserves_twenty_character_serial_and_leading_zero():
     serial = '54kF:ojJpjDecZDAsjFe'
     full = '010464063834953721' + serial + '\x1d91EE12\x1d92crypto'
     scan = dict(scan_data(full), id=1)
+    scan['validation'] = {'cis':scan['cis'], 'quantity':25}
     doc = {'lines':[{'gtin':scan['gtin'], 'pn':'PN-1'}], 'scans':[scan]}
-    book = openpyxl.load_workbook(io.BytesIO(export_flarp(doc, {1:25})))
+    book = openpyxl.load_workbook(io.BytesIO(export_flarp(doc)))
     assert book.active['C2'].value == '010464063834953721' + serial
 
 
-def test_flarp_export_empty_and_api_failure(clients, store, monkeypatch):
+def test_flarp_export_empty_and_missing_saved_quantity(clients, store, monkeypatch):
     admin, _ = clients
     d = document(store)
     path = '/api/admin/warehouse/documents/' + d['id'] + '/export-flarp'
@@ -1805,8 +1812,56 @@ def test_flarp_export_empty_and_api_failure(clients, store, monkeypatch):
     assert admin.get(path, headers=headers).status_code == 409
     add(store, d)
     async def unavailable(*args):
-        return []
+        raise AssertionError('Export must use saved data even when quantity is missing')
     monkeypatch.setattr(main.svc, 'scan_batch', unavailable)
     response = admin.get(path, headers=headers)
     assert response.status_code == 409
-    assert 'количество' in response.json()['message']
+    assert 'количеств' in response.json()['message']
+
+
+def test_flarp_saved_quantities_from_receipt_and_split_match_exact_codes(store):
+    d = document(store, 'receipt'); add(store, d)
+    d = store.get(d['id'])
+    assert export_flarp(d)
+    scan = d['scans'][0]
+    d['expected'] = []
+    d['kind'] = 'shipment'
+    d['splits'] = [{'state':'done', 'expected_codes':[
+        {'cis':'01'+GTIN+'21INTRODUCEDQ100', 'quantity':44}]}]
+    book = openpyxl.load_workbook(io.BytesIO(export_flarp(d)))
+    assert book.active['B2'].value == 44
+    d['splits'][0]['expected_codes'][0]['cis'] += 'OTHER'
+    with pytest.raises(WarehouseError, match='нет сохранённого количества'):
+        export_flarp(d)
+
+
+def test_flarp_last_result_uses_scan_identity_not_document_total(store, svc):
+    d = document(store, quantity=200); add(store, d)
+    asyncio.run(check_document(store, svc, d['id']))
+    # The successful per-code reading is still useful in an incomplete invoice.
+    add(store, d, code('INTRODUCEDQ100B'))
+    d = store.get(d['id'])
+    assert not d['check_current']
+    d['scans'][1]['validation'] = {'cis': d['scans'][1]['cis'], 'quantity':100}
+    book = openpyxl.load_workbook(io.BytesIO(export_flarp(d)))
+    assert [row[1] for row in list(book.active.values)[1:]] == [100,100]
+    # A previous scan with the same code but a different scan ID is not a match.
+    d['scans'][0]['id'] = 'replacement-id'
+    with pytest.raises(WarehouseError, match='нет сохранённого количества'):
+        export_flarp(d)
+
+
+def test_flarp_export_uses_persisted_scan_time_verification(clients, store, monkeypatch):
+    admin, _ = clients
+    d = document(store)
+    code_data = scan_data(code())
+    store.add_scan(d['id'], code_data, verification={'cis':code_data['cis'], 'quantity':100})
+    async def unavailable(*args):
+        raise AssertionError('No API during export')
+    monkeypatch.setattr(main.svc, 'scan_batch', unavailable)
+    response = admin.get('/api/admin/warehouse/documents/'+d['id']+'/export-flarp',
+                         headers={'X-Admin-Key':'test-admin'})
+    assert response.status_code == 200
+    book = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert book.active['B2'].value == 100
+    assert store.get(d['id'])['result'] is None

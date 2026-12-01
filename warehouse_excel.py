@@ -326,23 +326,37 @@ def export_shipment(doc):
                      [[pns[s.get('document_gtin') or s['gtin']], s['gtin'], s['raw_code']] for s in doc['scans']]})
 
 
-def export_flarp(doc, quantities):
-    """One invoice, one row per verified KM; GS1 identity without crypto tail."""
+def export_flarp(doc):
+    """One invoice, one row per scan using saved quantities only; no API calls."""
     if doc.get('deleted_at'):
         raise WarehouseError('Документ удалён', 409)
     pns = {line['gtin']: line['pn'] for line in doc['lines'] if line['gtin']}
+    checked = {code['scan_id']: code for code in (doc.get('result') or {}).get('codes', [])}
+    expected = {item['cis']: item.get('quantity') for item in doc.get('expected', [])}
+    for split in doc.get('splits', []):
+        if split['state'] in ('ready_to_rescan', 'done'):
+            expected.update({item['cis']: item.get('quantity') for item in split.get('expected_codes', [])})
     rows = [['PN', 'Кол-во', 'КМ']]
     for scan in doc['scans']:
         pn = pns.get(scan.get('document_gtin') or scan['gtin'])
         if not pn:
             raise WarehouseError('Заполните PN для всех отсканированных позиций перед выгрузкой')
-        try:
-            quantity = positive_integer(quantities.get(scan['id']))
-        except ValueError as exc:
-            raise WarehouseError('Не удалось получить количество в КМ; повторите выгрузку', 409) from exc
         parsed = parse(scan['full_code'])
         if not parsed.structure_valid or parsed.normalized_cis != scan['cis']:
             raise WarehouseError('Не удалось определить КМ для Flarp; повторите полное сканирование', 409)
+        detail = checked.get(scan['id']) or {}
+        validation = scan.get('validation') or {}
+        # A document-level result may be stale after adding more scans, but its
+        # quantity still belongs to this exact saved scan. Never use row totals.
+        saved = [item.get('quantity') for item in (detail, validation)
+                 if item.get('cis') == scan['cis']]
+        saved.extend([expected.get(parsed.api_cis), expected.get(scan['cis'])])
+        quantity = next((value for value in saved if value is not None), None)
+        try:
+            quantity = positive_integer(quantity)
+        except ValueError as exc:
+            raise WarehouseError(f'Для PN {pn}, КМ …{scan["cis"][-8:]} нет сохранённого количества. '
+                                 'Выполните проверку накладной, затем повторите выгрузку.', 409) from exc
         rows.append([pn, quantity, parsed.api_cis])
     if len(rows) == 1:
         raise WarehouseError('В накладной нет отсканированных КМ', 409)

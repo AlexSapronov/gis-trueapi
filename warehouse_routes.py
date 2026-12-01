@@ -497,18 +497,10 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return xlsx_response(export_shipment(d), 'Отгрузка_' + number + '_КМ.xlsx')
 
     @admin.get('/documents/{document_id}/export-flarp')
-    async def flarp_export(document_id: str):
+    def flarp_export(document_id: str):
         store = store_getter()
         d = store.get(document_id)
-        if not d['scans']:
-            raise WarehouseError('В накладной нет отсканированных КМ', 409)
-        results = await service_getter().scan_batch([s['raw_code'] for s in d['scans']], d['org_inn'])
-        quantities = {}
-        for scan, result in zip(d['scans'], results):
-            if not result.api_checked or result.error_category or (result.raw_api or {}).get('gtin') != scan['gtin']:
-                raise WarehouseError('Не удалось получить количество КМ через API ЧЗ; повторите выгрузку', 409)
-            quantities[scan['id']] = result.quantity_in_pack
-        content = export_flarp(d, quantities)
+        content = export_flarp(d)
         latest = store.get(document_id)
         if (latest['version'], latest['revision']) != (d['version'], d['revision']):
             raise WarehouseError('Накладная изменилась во время выгрузки; повторите скачивание', 409)
