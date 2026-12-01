@@ -463,6 +463,7 @@
       $('start').hidden = d.status !== 'draft' || d.awaiting_invoice_inn; $('reopen').hidden = d.status !== 'completed' || !!d.archived_at;
       $('legacy-recipient-hint').hidden = !d.awaiting_invoice_inn || !!d.deleted_at || !!d.archived_at;
       $('export').hidden = d.status !== 'completed' || d.kind !== 'shipment';
+      $('export-flarp').hidden = !d.scans.length || !!d.deleted_at;
       const scanned = new Set(d.scans.map(scan => scan.cis));
       $('missing-labels').hidden = !(d.kind === 'receipt' && d.status === 'active' && !d.deleted_at
         && !d.archived_at && d.check_current && !d.checking && result?.missing.some(code => !scanned.has(code.cis)));
@@ -1060,6 +1061,7 @@
     $('start').onclick = () => action(async () => { await json(apiBase + '/documents/' + current.id + '/start', {method:'POST'}); await refresh(); });
     $('reopen').onclick = () => { if (confirm('Возобновить документ? Итоговый состав станет доступен для изменений и потребуется повторная проверка.')) action(async () => { await json(apiBase + '/documents/' + current.id + '/reopen', {method:'POST'}); await refresh(); }); };
     $('export').onclick = () => action(() => download(apiBase + '/documents/' + current.id + '/export', 'shipment.xlsx'));
+    $('export-flarp').onclick = () => action(() => download(apiBase + '/documents/' + current.id + '/export-flarp', 'Flarp.xlsx'));
     $('missing-labels').onclick = () => action(() => download(apiBase + '/documents/' + current.id + '/missing-labels', 'missing-labels.pdf'));
     $('cancel-edit').onclick = () => { dirty = false; render(); message('Несохранённые изменения отменены'); maybeReload(); };
     $('edit-form').addEventListener('input', () => { dirty = true; });

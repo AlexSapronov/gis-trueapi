@@ -325,3 +325,26 @@ def export_shipment(doc):
     return make_xlsx({'Коды маркировки': [['PN', 'GTIN', 'Код маркировки']] +
                      [[pns[s.get('document_gtin') or s['gtin']], s['gtin'], s['raw_code']] for s in doc['scans']]})
 
+
+def export_flarp(doc, quantities):
+    """One invoice, one row per verified KM; GS1 identity without crypto tail."""
+    if doc.get('deleted_at'):
+        raise WarehouseError('Документ удалён', 409)
+    pns = {line['gtin']: line['pn'] for line in doc['lines'] if line['gtin']}
+    rows = [['PN', 'Кол-во', 'КМ']]
+    for scan in doc['scans']:
+        pn = pns.get(scan.get('document_gtin') or scan['gtin'])
+        if not pn:
+            raise WarehouseError('Заполните PN для всех отсканированных позиций перед выгрузкой')
+        try:
+            quantity = positive_integer(quantities.get(scan['id']))
+        except ValueError as exc:
+            raise WarehouseError('Не удалось получить количество в КМ; повторите выгрузку', 409) from exc
+        parsed = parse(scan['full_code'])
+        if not parsed.structure_valid or parsed.normalized_cis != scan['cis']:
+            raise WarehouseError('Не удалось определить КМ для Flarp; повторите полное сканирование', 409)
+        rows.append([pn, quantity, parsed.api_cis])
+    if len(rows) == 1:
+        raise WarehouseError('В накладной нет отсканированных КМ', 409)
+    return make_xlsx({'Для перегрузки в Flarp': rows})
+
