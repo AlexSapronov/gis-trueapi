@@ -357,7 +357,7 @@ def export_flarp(doc):
         except ValueError as exc:
             raise WarehouseError(f'Для PN {pn}, КМ …{scan["cis"][-8:]} нет сохранённого количества. '
                                  'Выполните проверку накладной, затем повторите выгрузку.', 409) from exc
-        rows.append([pn, quantity, parsed.api_cis, doc.get('invoice_id') or ''])
+        rows.append([pn, quantity, parsed.api_cis, doc.get('invoice_id') or None])
     if len(rows) == 1:
         raise WarehouseError('В накладной нет отсканированных КМ', 409)
     return make_xlsx({'Для перегрузки в Flarp': rows})
