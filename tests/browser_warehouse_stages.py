@@ -1,6 +1,7 @@
 """Automatic warehouse stages, ready-card retention and Moscow midnight."""
 import json
 import io
+import zipfile
 import openpyxl
 import os
 from datetime import datetime, timedelta, timezone
@@ -89,6 +90,33 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             assert list(book.active.values) == [('PN','Кол-во','КМ','InvoiceId'),('PN-1',100,'01'+GTIN+'21INTRODUCEDQ100A','1')]
             unchanged=context.request.get(base+'/api/admin/warehouse/documents/'+ids[0]).json()
             assert unchanged['status']=='active' and unchanged['gtd_state']=='pending'
+            admin.locator('#back').click()
+            expect(admin.locator('#flarp-export-selected')).to_be_disabled()
+            for doc_id in ids:
+                admin.locator('[data-export-select="'+doc_id+'"]').check()
+            expect(admin.locator('#document-list')).to_be_visible()
+            expect(admin.locator('#flarp-selected-count')).to_have_text('Выбрано накладных: 2')
+            admin.wait_for_timeout(2500)
+            expect(admin.locator('[data-export-select]:checked')).to_have_count(2)
+            admin.locator('#filter-query').fill('STAGE1')
+            expect(admin.locator('[data-doc]')).to_have_count(1)
+            expect(admin.locator('#flarp-selected-count')).to_have_text('Выбрано накладных: 2')
+            with admin.expect_download() as downloaded:
+                admin.locator('#flarp-export-selected').click()
+            merged=openpyxl.load_workbook(io.BytesIO(Path(downloaded.value.path()).read_bytes()))
+            assert [r[3] for r in list(merged.active.values)[1:]] == ['1','2']
+            with admin.expect_download() as downloaded:
+                admin.locator('#flarp-export-zip').click()
+            archive=zipfile.ZipFile(downloaded.value.path())
+            assert len(archive.namelist())==2
+            admin.locator('#filter-query').fill('')
+            expect(admin.locator('[data-doc]')).to_have_count(2)
+            admin.locator('#flarp-clear-selection').click()
+            expect(admin.locator('[data-export-select]:checked')).to_have_count(0)
+            admin.locator('#flarp-select-all').check()
+            expect(admin.locator('[data-export-select]:checked')).to_have_count(2)
+            assert admin.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert page.locator('#flarp-selection').count()==0
             admin.close()
             response=context.request.post(base+'/api/admin/warehouse/shipment-invoices',
                 headers={'X-Admin-Request':'1'},multipart={

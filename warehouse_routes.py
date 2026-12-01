@@ -17,7 +17,7 @@ from models import AppError, ErrorCategory
 from buildinfo import get_build_id, get_static_version
 from config import settings
 from organizations import registry
-from warehouse_excel import MAX_FILE_SIZE, export_shipment, export_flarp, scan_data, template, import_xlsx
+from warehouse_excel import MAX_FILE_SIZE, export_shipment, export_flarp, export_flarp_many, scan_data, template, import_xlsx
 from warehouse_labels import missing_receipt_pdf
 from warehouse_service import check_document, import_document, split_needs_refresh, select_split_source, add_warehouse_scan
 from warehouse_store import WarehouseError
@@ -30,6 +30,11 @@ class ScanBody(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
     document_gtin: str | None = Field(default=None, pattern=r'^[0-9]{14}$')
     pn_confirmed: bool = False
+
+
+class FlarpExportBody(BaseModel):
+    document_ids: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=1, max_length=200)
+    file_format: Literal['xlsx', 'zip'] = 'xlsx'
 
 
 class ScanSettingsBody(BaseModel):
@@ -324,6 +329,21 @@ def install_warehouse(app, service_getter, store_getter, templates):
         if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
             raise WarehouseError('Начало периода позже окончания')
         return {'documents': store_getter().list(admin=True, **filters.model_dump())}
+
+    @admin.post('/flarp-export')
+    def bulk_flarp_export(body: FlarpExportBody):
+        store = store_getter()
+        ids = list(dict.fromkeys(body.document_ids))
+        documents = [store.get(key) for key in ids]
+        content = export_flarp_many(documents, body.file_format)
+        for doc in documents:
+            latest = store.get(doc['id'])
+            if (latest['version'], latest['revision']) != (doc['version'], doc['revision']):
+                raise WarehouseError(f'Накладная № {doc["number"]} изменилась; повторите выгрузку', 409)
+        if body.file_format == 'xlsx':
+            return xlsx_response(content, 'Flarp_выбранные_накладные.xlsx')
+        return Response(content, media_type='application/zip', headers={
+            'Content-Disposition': "attachment; filename=Flarp_invoices.zip", 'Cache-Control':'no-store'})
 
     @admin.get('/templates/{kind}')
     def download_template(kind: str):

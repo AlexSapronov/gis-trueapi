@@ -380,3 +380,13 @@ body[data-admin="true"] #document .wh-table { margin-bottom:16px; }
 
 #warehouse-status-filter {min-width:0}
 #filter-warehouse-state {min-width:0;max-width:100%;width:100%}
+
+/* Selection remains outside the document-opening button. */
+.wh-doc-row { position:relative; min-width:0; }
+.wh-doc-row > .wh-doc { width:100%; box-sizing:border-box; padding-left:52px!important; }
+.wh-export-select { position:absolute; z-index:1; left:12px; top:18px; margin:0; padding:4px; }
+.wh-export-select input,.wh-flarp-selection input { width:20px; height:20px; margin:0; }
+.wh-flarp-selection { flex-wrap:wrap; }
+.wh-flarp-selection label { display:flex; align-items:center; gap:8px; margin:0; }
+.wh-list[data-view=list] .wh-doc-row .wh-doc { border-radius:0; }
+.wh-list[data-view=list] .wh-doc-row:last-child .wh-doc { border-radius:0 0 12px 12px; }
