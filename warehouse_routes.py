@@ -338,8 +338,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @admin.get('/shipment-invoices/reports/{report_id}')
     async def download_shipment_report(report_id: str):
-        from shipment_report import export_report
-        report = await asyncio.to_thread(store_getter().get_bulk_report, report_id)
+        from shipment_report import export_report, current_report
+        report = await asyncio.to_thread(current_report, store_getter(), report_id)
         content = await asyncio.to_thread(export_report, report)
         return xlsx_response(content, 'shipment-import-report.xlsx')
 
