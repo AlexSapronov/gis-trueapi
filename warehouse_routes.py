@@ -82,6 +82,7 @@ class WarehouseFilters(BaseModel):
     kind: Literal['shipment','receipt'] | None = None
     org_inn: str | None = Field(default=None,max_length=12)
     scan_state: Literal['all','unscanned','scanned'] = 'all'
+    warehouse_state: Literal['collecting','checking','waiting_invoice','split_required','waiting_codes','rescan_codes','packing_ready','needs_check'] | None = None
     status: Literal['draft','active','completed'] | None = None
     query: str = Field(default='',max_length=300)
     date_from: date | None = None

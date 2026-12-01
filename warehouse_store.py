@@ -12,6 +12,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
+from warehouse_status import attach_stage, visible_to_worker, timestamp
 
 from warehouse_issues import WarehouseIssues
 from upd_store import UpdStore
@@ -512,6 +513,9 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                         c.execute('INSERT INTO warehouse_shipment_sources VALUES (?,?,?)',
                                   (header['org_inn'], invoice_id, document_id))
                     if metadata_changed:
+                        if d['status']=='completed' and not d['archived_at']:
+                            c.execute("UPDATE warehouse_documents SET status='active',completed_at=NULL WHERE id=?",(document_id,))
+                            self._event(c,document_id,'reopened',{'reason':'shipment_gtd_changed'},actor='system')
                         self._bump(c, document_id)
                         self._event(c, document_id, 'shipment_gtd_updated',
                                     {'gtd_state': gtd_state, 'gtd_message': gtd_message}, actor='admin')
@@ -631,14 +635,14 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                              d['check_current'] and d['result']['ok'] and gtd_ok and not split_blocked)
         d.pop('check_id', None)
         d.pop('check_until', None)
-        return d
+        return attach_stage(d)
 
     def get(self, document_id, include_deleted=False):
         with self.connection() as c:
             return self._snapshot(c, document_id, include_deleted)
 
     def list(self, admin=False, kind=None, org_inn=None, scan_state='all', status=None,
-             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False):
+             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False, warehouse_state=None):
         with self.connection() as c:
             c.create_function('casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
             if admin and trash:
@@ -649,7 +653,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 section = 'deleted_at IS NULL AND archived_at IS NULL'
             clauses, args = [section], []
             if not admin:
-                clauses.append("status = 'active'")
+                clauses.append("(status = 'active' OR (kind='shipment' AND status='completed'))")
             for field, value in [('kind',kind),('org_inn',org_inn),('status',status)]:
                 if value:
                     clauses.append(field+'=?'); args.append(value)
@@ -683,7 +687,17 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 d.pop('recipient_choice_key', None)
                 d['result'] = json.loads(d['result']) if d['result'] else None
                 d['check_current'] = _check_current(d)
+                d['checking'] = bool(d['check_id'] and (d['check_until'] or 0) > time.time())
+                d['splits'] = [dict(row) for row in c.execute('SELECT state FROM warehouse_splits WHERE document_id=?',(d['id'],))]
+                d['split_locked'] = bool(self._locked_splits(c,d['id']))
+                d['scan_rejection'] = bool(c.execute('SELECT 1 FROM warehouse_scan_rejections WHERE document_id=? AND acknowledged_at IS NULL',(d['id'],)).fetchone())
+                attach_stage(d)
+                d.pop('splits',None);d.pop('scan_rejection',None)
                 d.pop('check_id', None); d.pop('check_until', None)
+                if warehouse_state and d['warehouse_state'] != warehouse_state:
+                    continue
+                if not admin and not visible_to_worker(d):
+                    continue
                 result.append(d)
             return result
 
@@ -968,16 +982,18 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             if changed:
                 c.execute('UPDATE warehouse_documents SET revision=revision+1,updated_at=? WHERE id=?', (now(), document_id))
 
-    def complete(self, document_id):
+    def complete(self, document_id, *, ready_at=None, automatic=False):
         with self.connection(True) as c:
             self._require_isolation_ack(c,document_id)
             self._assert_split_unlocked(c, document_id)
             d = self._snapshot(c, document_id)
             if not d['can_complete']:
                 raise WarehouseError('Завершение запрещено: выполните актуальную проверку без расхождений', 409)
+            finished=timestamp(ready_at) if automatic else None
+            finished=finished.astimezone(timezone.utc).isoformat() if finished else now()
             c.execute("UPDATE warehouse_documents SET status='completed',revision=revision+1,completed_at=?,updated_at=? WHERE id=?",
-                      (now(), now(), document_id))
-            self._event(c, document_id, 'completed')
+                      (finished, now(), document_id))
+            self._event(c, document_id, 'completed', {'automatic':True} if automatic else {}, actor='system' if automatic else 'warehouse')
         return self.get(document_id)
 
     def archive(self, document_id, version, revision, confirmation):

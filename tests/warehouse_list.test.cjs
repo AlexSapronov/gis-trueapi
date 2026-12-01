@@ -48,3 +48,12 @@ test('empty results offer filter reset',()=>{
   assert.ok(x.container.innerHTML.includes('data-reset-filters'));
   assert.ok(!x.container.innerHTML.includes('wh-list-columns'));
 });
+test('warehouse stage labels are server-derived and badge styles retain the stage',()=>{
+  const line=source.split('\n').find(line=>line.trim().startsWith('const status = d =>'));
+  for(const [state,label] of [['waiting_invoice','Ожидает бух. накладной'],['split_required','Требуется разбивка кодов'],['packing_ready','Можно паковать, коды сверены']]) {
+    const d={status:'active',kind:'shipment',warehouse_state:state,warehouse_status:label};
+    assert.equal(vm.runInNewContext(line+';status(doc)',{doc:d}),label);
+    const x=setup();x.context.listedDocuments=[{...x.context.listedDocuments[0],...d}];x.draw();
+    assert.ok(x.container.innerHTML.includes('data-status="'+state+'"'));
+  }
+});

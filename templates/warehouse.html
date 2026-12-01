@@ -165,6 +165,7 @@
 <form id="document-filters" class="wh-card wh-filters">
 <label>Наша организация <select id="filter-org"><option value="">Все организации</option></select></label>
 <label>Сканирование <select id="filter-scans"><option value="all">Все документы</option><option value="unscanned">Ещё не начато</option><option value="scanned">Есть сканы</option></select></label>
+<label id="warehouse-status-filter">Статус отгрузки <select id="filter-warehouse-state"><option value="">Все статусы</option><option value="collecting">В сборке</option><option value="checking">Проверка КМ</option><option value="waiting_invoice">Ожидает бух. накладной</option><option value="split_required">Требуется разбивка кодов</option><option value="waiting_codes">Ожидайте КМ</option><option value="rescan_codes">Напечатайте и отсканируйте новые КМ</option><option value="packing_ready">Можно паковать, коды сверены</option><option value="needs_check">Требуется проверка КМ</option></select></label>
 {% if admin %}
 <label>Поиск <input id="filter-query" type="search" placeholder="Номер, контрагент, ИНН"></label>
 <label>Статус <select id="filter-status"><option value="">Все статусы</option><option value="draft">Ожидает запуска</option><option value="active">Операция запущена</option><option value="completed">Завершён</option></select></label>
@@ -186,6 +187,7 @@
 {% if admin %}<div class="wh-doc-heading"><button id="back" class="btn wh-back">← К списку</button><span id="doc-badge" class="wh-badge"></span></div><h2 id="doc-title"></h2><p id="doc-parties" class="wh-muted"></p>
 <p id="doc-status" class="wh-muted"></p><p id="doc-count" class="wh-progress"></p><p id="check-state" class="wh-check-state" role="status"></p>
 {% else %}<div class="wh-worker-heading"><button id="back" class="btn wh-back" aria-label="К списку документов">← К списку</button><div><h2 id="doc-title"></h2><p id="worker-org"></p></div></div>
+<p id="warehouse-stage" class="wh-badge" role="status" hidden></p>
 <div class="wh-worker-progress"><p id="doc-count"></p><span id="worker-plan"></span></div>
 {% endif %}
 {% if not admin %}<label class="wh-toolbar"><input id="check-on-scan" type="checkbox"> Проверять сразу при сканировании</label>{% endif %}
