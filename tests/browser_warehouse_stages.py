@@ -80,6 +80,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             assert context.request.post(base+'/api/admin/session',data={'key':'stage-browser-admin'}).ok
             assert page.locator('#export-flarp').count() == 0
             admin=context.new_page()
+            admin.on('pageerror',lambda error:errors.append(str(error)))
             admin.goto(base+'/admin?kind=shipment&doc='+ids[0])
             expect(admin.locator('#export-flarp')).to_be_visible()
             with admin.expect_download() as downloaded:
@@ -98,18 +99,19 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(admin.locator('#flarp-selected-count')).to_have_text('Выбрано накладных: 2')
             admin.wait_for_timeout(2500)
             expect(admin.locator('[data-export-select]:checked')).to_have_count(2)
-            admin.locator('#filter-query').fill('STAGE1')
-            expect(admin.locator('[data-doc]')).to_have_count(1)
+            admin.locator('#filter-status').select_option('completed')
+            expect(admin.locator('[data-doc]')).to_have_count(0)
             expect(admin.locator('#flarp-selected-count')).to_have_text('Выбрано накладных: 2')
             with admin.expect_download() as downloaded:
                 admin.locator('#flarp-export-selected').click()
             merged=openpyxl.load_workbook(io.BytesIO(Path(downloaded.value.path()).read_bytes()))
-            assert [r[3] for r in list(merged.active.values)[1:]] == ['1','2']
+            assert list(merged.active.values)[0] == ('InvoiceId','КМ')
+            assert [r[0] for r in list(merged.active.values)[1:]] == ['1','2']
             with admin.expect_download() as downloaded:
                 admin.locator('#flarp-export-zip').click()
             archive=zipfile.ZipFile(downloaded.value.path())
             assert len(archive.namelist())==2
-            admin.locator('#filter-query').fill('')
+            admin.locator('#filter-status').select_option('')
             expect(admin.locator('[data-doc]')).to_have_count(2)
             admin.locator('#flarp-clear-selection').click()
             expect(admin.locator('[data-export-select]:checked')).to_have_count(0)

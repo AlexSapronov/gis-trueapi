@@ -373,7 +373,16 @@ def export_flarp_many(documents, file_format='xlsx'):
     total = 0
     for doc in documents:
         try:
-            rows = flarp_rows(doc)
+            if doc.get('deleted_at'):
+                raise WarehouseError('Документ удалён', 409)
+            if not doc['scans']:
+                raise WarehouseError('В накладной нет отсканированных КМ', 409)
+            rows = [['InvoiceId', 'КМ']]
+            for scan in doc['scans']:
+                parsed = parse(scan['full_code'])
+                if not parsed.structure_valid or parsed.normalized_cis != scan['cis']:
+                    raise WarehouseError('Не удалось определить КМ для Flarp; повторите полное сканирование', 409)
+                rows.append([doc.get('invoice_id') or None, parsed.api_cis])
         except WarehouseError as exc:
             raise WarehouseError(f'Накладная № {doc["number"]}: {exc.message}', exc.status) from exc
         total += len(rows) - 1

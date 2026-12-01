@@ -1907,12 +1907,14 @@ def test_bulk_flarp_exports_selected_only_without_api_and_deduplicates(clients, 
     response=admin.post(path,headers=headers,json={'document_ids':selection})
     assert response.status_code==200,response.text
     book=openpyxl.load_workbook(io.BytesIO(response.content))
-    assert [r[3] for r in list(book.active.values)]==['InvoiceId','8370883','8356430']
+    assert [r[0] for r in list(book.active.values)]==['InvoiceId','8370883','8356430']
+    assert book.active.max_column==2
+    assert book.active['B1'].value=='КМ'
     response=admin.post(path,headers=headers,json={'document_ids':selection,'file_format':'zip'})
     assert response.status_code==200
     archive=zipfile.ZipFile(io.BytesIO(response.content))
     assert len(archive.namelist())==len(set(archive.namelist()))==2
-    assert [openpyxl.load_workbook(io.BytesIO(archive.read(name))).active['D2'].value
+    assert [openpyxl.load_workbook(io.BytesIO(archive.read(name))).active['A2'].value
             for name in archive.namelist()]==['8370883','8356430']
     assert all(store.get(key)['status']=='active' for key in ids)
 
@@ -1923,8 +1925,18 @@ def test_bulk_flarp_rejects_invalid_selection_or_incomplete_data(clients, store)
     for body in [{'document_ids':[]},{'document_ids':['x']*201},{'document_ids':['x'],'file_format':'csv'}]:
         assert admin.post(path,headers=headers,json=body).status_code==422
     assert admin.post(path,headers=headers,json={'document_ids':['missing']}).status_code==404
-    d=document(store);add(store,d)
+    d=document(store)
     response=admin.post(path,headers=headers,json={'document_ids':[d['id']]})
     assert response.status_code==409
     assert d['number'] in response.json()['message']
-    assert 'нет сохранённого количества' in response.json()['message']
+    assert 'нет отсканированных КМ' in response.json()['message']
+
+
+def test_bulk_flarp_does_not_require_quantity_pn_or_completed_status(clients, store):
+    admin,_=clients
+    d=document(store,rows=[['',GTIN,100]]);add(store,d)
+    response=admin.post('/api/admin/warehouse/flarp-export',headers={'X-Admin-Key':'test-admin'},
+                        json={'document_ids':[d['id']]})
+    assert response.status_code==200
+    book=openpyxl.load_workbook(io.BytesIO(response.content))
+    assert list(book.active.values)==[('InvoiceId','КМ'),(None,'01'+GTIN+'21INTRODUCEDQ100')]
