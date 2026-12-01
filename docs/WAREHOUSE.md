@@ -819,11 +819,13 @@ EMITTED, блокировка сохраняется, даже если отчё
 ```bash
 sudo systemctl disable --now km-split.service &&
 sudo systemctl stop gis-trueapi.service &&
+sudo -u kmsplit git -C /opt/km-split pull --ff-only origin main &&
 sudo -u gisapp git -C /opt/gis-trueapi pull --ff-only origin main &&
 sudo -u gisapp /opt/gis-trueapi/.venv/bin/python -m pip install -r /opt/gis-trueapi/requirements-lock.txt &&
 sudo /opt/gis-trueapi/.venv/bin/python /opt/gis-trueapi/tools/import_km_split.py &&
 sudo systemctl start gis-trueapi.service &&
-systemctl is-active gis-trueapi.service
+sudo systemctl enable --now km-split.service &&
+systemctl is-active gis-trueapi.service km-split.service
 ```
 
 Импортёр определяет пути по `.env` обоих приложений и читает исходную базу
@@ -839,7 +841,10 @@ systemctl is-active gis-trueapi.service
 токенов не печатаются; владельцы файлов базы сохраняются.
 
 Для других каталогов доступны `--km-root` и `--gis-root`. Импортёр требует,
-чтобы оба Linux-сервиса были остановлены. Не запускайте прежний KM Split с
-перенесённой базой: она сохранена как исходное состояние, а дальнейший прогресс
-теперь находится только в GIS. После переноса в Windows-подписанте достаточно
-адресов GIS и Marking-BM; старый дополнительный адрес KM Split можно убрать.
+чтобы оба Linux-сервиса были остановлены на время импорта. После обновления
+независимый KM Split можно запустить с прежней базой: складские автоматические
+пакеты в нём по умолчанию отключены, включая очередь подписи и старые аренды.
+Ручные разделения KM Split сохраняются. Не включайте в KM Split
+`SPLIT_WAREHOUSE_AUTOMATION_ENABLED=1` после переноса операций в GIS.
+В Windows-подписанте сохраняйте адрес KM Split, если используете его для
+ручных разделений. GIS не обращается к этому адресу.
