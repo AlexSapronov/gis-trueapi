@@ -326,7 +326,7 @@ def export_shipment(doc):
                      [[pns[s.get('document_gtin') or s['gtin']], s['gtin'], s['raw_code']] for s in doc['scans']]})
 
 
-def export_flarp(doc):
+def flarp_rows(doc):
     """One invoice, one row per scan using saved quantities only; no API calls."""
     if doc.get('deleted_at'):
         raise WarehouseError('Документ удалён', 409)
@@ -360,5 +360,43 @@ def export_flarp(doc):
         rows.append([pn, quantity, parsed.api_cis, doc.get('invoice_id') or None])
     if len(rows) == 1:
         raise WarehouseError('В накладной нет отсканированных КМ', 409)
-    return make_xlsx({'Для перегрузки в Flarp': rows})
+    return rows
 
+
+
+def export_flarp(doc):
+    return make_xlsx({'Для перегрузки в Flarp': flarp_rows(doc)})
+
+
+def export_flarp_many(documents, file_format='xlsx'):
+    tables = []
+    total = 0
+    for doc in documents:
+        try:
+            if doc.get('deleted_at'):
+                raise WarehouseError('Документ удалён', 409)
+            if not doc['scans']:
+                raise WarehouseError('В накладной нет отсканированных КМ', 409)
+            rows = [['InvoiceId', 'КМ']]
+            for scan in doc['scans']:
+                parsed = parse(scan['full_code'])
+                if not parsed.structure_valid or parsed.normalized_cis != scan['cis']:
+                    raise WarehouseError('Не удалось определить КМ для Flarp; повторите полное сканирование', 409)
+                rows.append([doc.get('invoice_id') or None, parsed.api_cis])
+        except WarehouseError as exc:
+            raise WarehouseError(f'Накладная № {doc["number"]}: {exc.message}', exc.status) from exc
+        total += len(rows) - 1
+        if total > MAX_ROWS:
+            raise WarehouseError('В выбранных накладных больше 50000 КМ; уменьшите выборку')
+        tables.append((doc, rows))
+    if not tables:
+        raise WarehouseError('Выберите накладные для выгрузки')
+    if file_format == 'xlsx':
+        rows = tables[0][1][:1] + [row for _, table in tables for row in table[1:]]
+        return make_xlsx({'Для перегрузки в Flarp': rows})
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for index, (doc, rows) in enumerate(tables, 1):
+            number = re.sub(r'[^\w.-]', '_', doc['number'])[:100]
+            archive.writestr(f'{index:03d}_Flarp_{number}.xlsx', make_xlsx({'Для перегрузки в Flarp': rows}))
+    return stream.getvalue()

@@ -5,6 +5,7 @@
   GisTheme.bind($('theme-btn'));
   let authenticated = false;
   let listedDocuments = [];
+  const flarpSelected = new Set();
   const viewKey = 'warehouse-document-view-' + (admin ? 'admin' : 'worker');
   const sortKey = 'warehouse-document-sort-' + (admin ? 'admin' : 'worker');
   let documentView = 'list';
@@ -76,8 +77,8 @@
       busy--; $('busy-state').hidden=!busy; maybeReload();
     }
   }
-  async function download(path, fallback) {
-    const r = await request(path), blob = await r.blob();
+  async function download(path, fallback, options) {
+    const r = await request(path, options), blob = await r.blob();
     let filename = fallback;
     const m = /filename\*=UTF-8''(.+)/.exec(r.headers.get('Content-Disposition') || '');
     if (m) filename = decodeURIComponent(m[1]);
@@ -220,6 +221,7 @@
     $('gtd-panel').hidden = !gtd;
     $('gtd-tab').classList.toggle('primary', gtd);
     $('document-list').hidden = other || !!current;
+    $('flarp-selection').hidden = other || !!current;
     $('document').hidden = other || !current;
     $('import-box').hidden = other || !!current || $('filter-trash').value !== 'false';
     $('list-refresh').hidden = other;
@@ -276,6 +278,7 @@
     if (admin) $('import-box').hidden = $('filter-trash').value !== 'false';
     document.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('primary', b.dataset.kind === kind));
     listedDocuments = data.documents;
+    if (admin) for (const d of listedDocuments) if (d.deleted_at || !d.scan_count) flarpSelected.delete(d.id);
     renderDocumentList();
   }
   function renderDocumentList() {
@@ -295,25 +298,39 @@
       return Number(a.scan_count > 0) - Number(b.scan_count > 0);
     });
     const header = '<div class="wh-list-columns" aria-hidden="true"><span>Накладная / дата</span><span>Организация / получатель</span><span>Статус</span><span>Считано</span><span></span></div>';
+    if (admin) updateFlarpSelection();
     const html = documents.length ? header + documents.map(d => {
       const badge = d.deleted_at ? 'В корзине' : status(d);
       const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? d.date.split('-').reverse().join('.') : d.date;
-      return `<button type="button" class="wh-doc ${d.open_issues ? 'wh-problem' : ''} ${d.pending_returns ? 'wh-returned' : ''}" data-doc="${esc(d.id)}">
+      const select = admin ? `<label class="wh-export-select"><input type="checkbox" data-export-select="${esc(d.id)}" aria-label="Выбрать накладную ${esc(d.number)} для Flarp" ${flarpSelected.has(d.id) ? 'checked' : ''} ${!d.scan_count || d.deleted_at ? 'disabled' : ''}></label>` : '';
+      return `${admin ? '<div class="wh-doc-row">'+select : ''}<button type="button" class="wh-doc ${d.open_issues ? 'wh-problem' : ''} ${d.pending_returns ? 'wh-returned' : ''}" data-doc="${esc(d.id)}">
         <span class="wh-doc-identity"><b>№ ${esc(d.number)}</b><span class="wh-muted">${esc(date)}</span></span>
         <span class="wh-doc-parties"><span>${esc(d.org_name)}</span>${d.recipient_name || d.recipient_inn ? `<span class="wh-muted">→ ${esc(d.recipient_name || 'ИНН ' + d.recipient_inn)}</span>` : ''}</span>
         <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.warehouse_state || d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}</span>
         <span class="wh-doc-scans"><strong>${esc(d.scan_count)} КМ</strong><span class="wh-muted">${d.scan_count ? 'Есть сканы' : 'Ещё не начато'}</span></span>
         <span class="wh-doc-arrow" aria-hidden="true">→</span>
         <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}${d.marking_policy ? `<br><span class="${d.marking_policy.warning ? 'wh-stale' : ''}">${esc(d.marking_policy.warning || 'Действие по умолчанию: ' + d.marking_policy.label)}</span>` : ''}</span>
-      </button>`;
+      </button>${admin ? '</div>' : ''}`;
     }).join('') : '<div class="wh-card wh-list-empty"><h3>Документы не найдены</h3><p class="wh-muted">Проверьте выбранный раздел и условия поиска.</p><button class="btn" type="button" data-reset-filters>Сбросить фильтры</button></div>';
     // Polling must not replace unchanged buttons and interrupt keyboard navigation.
     if (container._renderedHTML !== html) {
+      const focusedSelect = document.activeElement?.dataset?.exportSelect;
       const focusedId = document.activeElement?.closest('[data-doc]')?.dataset.doc;
       container.innerHTML = html;
       container._renderedHTML = html;
+      if (focusedSelect) [...container.querySelectorAll('[data-export-select]')].find(b => b.dataset.exportSelect === focusedSelect)?.focus({preventScroll:true});
       if (focusedId) [...container.querySelectorAll('[data-doc]')].find(b => b.dataset.doc === focusedId)?.focus({preventScroll:true});
     }
+  }
+
+  function updateFlarpSelection() {
+    const eligible = listedDocuments.filter(d => d.scan_count && !d.deleted_at);
+    const selected = eligible.filter(d => flarpSelected.has(d.id)).length;
+    $('flarp-select-all').checked = !!eligible.length && selected === eligible.length;
+    $('flarp-select-all').indeterminate = selected > 0 && selected < eligible.length;
+    $('flarp-select-all').disabled = !eligible.length;
+    $('flarp-selected-count').textContent = 'Выбрано накладных: ' + flarpSelected.size;
+    $('flarp-export-selected').disabled = $('flarp-export-zip').disabled = !flarpSelected.size;
   }
 
   async function returnToDocuments(text) {
@@ -703,6 +720,7 @@
   };
   $('document-list').onclick = e => {
     if (e.target.closest('[data-reset-filters]')) { $('document-filters').reset(); return; }
+    if (e.target.closest('[data-export-select],.wh-export-select')) return;
     const button = e.target.closest('[data-doc]');
     if (button) action(() => open(button.dataset.doc));
   };
@@ -1061,6 +1079,23 @@
     $('start').onclick = () => action(async () => { await json(apiBase + '/documents/' + current.id + '/start', {method:'POST'}); await refresh(); });
     $('reopen').onclick = () => { if (confirm('Возобновить документ? Итоговый состав станет доступен для изменений и потребуется повторная проверка.')) action(async () => { await json(apiBase + '/documents/' + current.id + '/reopen', {method:'POST'}); await refresh(); }); };
     $('export').onclick = () => action(() => download(apiBase + '/documents/' + current.id + '/export', 'shipment.xlsx'));
+    $('document-list').addEventListener('change', e => {
+      const id = e.target.dataset.exportSelect;
+      if (!id) return;
+      if (e.target.checked) flarpSelected.add(id); else flarpSelected.delete(id);
+      updateFlarpSelection();
+    });
+    $('flarp-select-all').onchange = e => {
+      for (const d of listedDocuments) if (d.scan_count && !d.deleted_at) {
+        if (e.target.checked) flarpSelected.add(d.id); else flarpSelected.delete(d.id);
+      }
+      renderDocumentList();
+    };
+    $('flarp-clear-selection').onclick = () => { flarpSelected.clear(); renderDocumentList(); };
+    for (const [id, file_format] of [['flarp-export-selected','xlsx'],['flarp-export-zip','zip']]) {
+      $(id).onclick = () => action(() => download(apiBase+'/flarp-export', 'Flarp.'+file_format,
+        {method:'POST',body:{document_ids:[...flarpSelected],file_format}}));
+    }
     $('export-flarp').onclick = () => action(() => download(apiBase + '/documents/' + current.id + '/export-flarp', 'Flarp.xlsx'));
     $('missing-labels').onclick = () => action(() => download(apiBase + '/documents/' + current.id + '/missing-labels', 'missing-labels.pdf'));
     $('cancel-edit').onclick = () => { dirty = false; render(); message('Несохранённые изменения отменены'); maybeReload(); };
