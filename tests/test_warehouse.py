@@ -16,7 +16,7 @@ from mockclient import MockTrueApiClient
 from service import Service
 from tokens import FileTokenStore
 from trueapi import PRODUCT_INFO_PATH, TrueApiClient
-from warehouse_excel import (canonical_full, decode_excel_string, export_shipment, export_flarp,
+from warehouse_excel import (canonical_full, decode_excel_string, export_shipment,
                              import_xlsx, make_xlsx, read_excel_strings, scan_data, template)
 from warehouse_service import check_document, resolve_pns
 from warehouse_store import WarehouseError, WarehouseStore
@@ -1723,90 +1723,3 @@ def test_worker_number_and_date_filters_combine_without_exposing_hidden_document
     assert worker.get(path, params={'date_from':'2026-10-22','date_to':'2026-10-21'}).status_code == 422
     assert worker.get(path, params={'date_from':'invalid'}).status_code == 422
 
-
-
-def test_flarp_export_verified_quantity_gs1_and_literal_pn(store, svc):
-    d = document(store, rows=[['=PN-FLARP', GTIN, 100]])
-    for serial in ['INTRODUCEDQ40', 'INTRODUCEDQ60']:
-        add(store, d, ']d2' + code(serial))
-    asyncio.run(check_document(store, svc, d['id']))
-    d = store.complete(d['id'])
-    # Simulate the confirmed PN override used when the physical GTIN differs.
-    d['lines'][0]['gtin'] = '04630750320507'
-    for scan in d['scans']:
-        scan['document_gtin'] = d['lines'][0]['gtin']
-    content = export_flarp(d, {s['id']: q for s, q in zip(d['scans'], [40, 60])})
-    book = openpyxl.load_workbook(io.BytesIO(content))
-    assert book.sheetnames == ['Для перегрузки в Flarp']
-    assert list(book.active.values) == [
-        ('PN', 'Кол-во', 'КМ'),
-        ('=PN-FLARP', 40, '01' + GTIN + '21INTRODUCEDQ40'),
-        ('=PN-FLARP', 60, '01' + GTIN + '21INTRODUCEDQ60'),
-    ]
-    assert book.active['A2'].data_type == 's'
-    assert book.active['B2'].data_type == 'n'
-    assert book.active['C2'].data_type == 's'
-
-
-@pytest.mark.parametrize('change', [
-    {'status':'active'}, {'kind':'receipt'}, {'check_current':False},
-    {'split_locked':True}, {'checking':True}, {'open_issues':1},
-    {'pending_returns':1}, {'gtd_required':True, 'gtd_state':'pending'},
-    {'result':{'ok':False}},
-])
-def test_flarp_export_available_regardless_of_workflow_state(store, svc, change):
-    d = document(store); add(store, d)
-    asyncio.run(check_document(store, svc, d['id']))
-    d = store.complete(d['id'])
-    d.update(change)
-    assert export_flarp(d, {scan['id']: 100 for scan in d['scans']})
-
-
-def test_flarp_export_http_is_admin_only_and_named_per_invoice(clients, store, svc):
-    admin, worker = clients
-    d = document(store); add(store, d)
-    path = '/api/admin/warehouse/documents/' + d['id'] + '/export-flarp'
-    assert worker.get(path).status_code in (401, 403)
-    headers = {'X-Admin-Key':'test-admin'}
-    response = admin.get(path, headers=headers)
-    assert store.get(d['id'])['status'] == 'active'
-    assert store.get(d['id'])['result'] is None
-    assert response.status_code == 200
-    assert 'Flarp_' in response.headers['Content-Disposition']
-    book = openpyxl.load_workbook(io.BytesIO(response.content))
-    assert book.active.max_column == 3
-    assert book.active.max_row == 2
-
-
-def test_flarp_export_missing_quantity_or_pn_is_not_silently_omitted(store):
-    d = document(store); add(store, d)
-    d = store.get(d['id'])
-    with pytest.raises(WarehouseError, match='количество'):
-        export_flarp(d, {})
-    d['lines'][0]['pn'] = ''
-    with pytest.raises(WarehouseError, match='PN'):
-        export_flarp(d, {d['scans'][0]['id']: 100})
-
-
-def test_flarp_export_preserves_twenty_character_serial_and_leading_zero():
-    serial = '54kF:ojJpjDecZDAsjFe'
-    full = '010464063834953721' + serial + '\x1d91EE12\x1d92crypto'
-    scan = dict(scan_data(full), id=1)
-    doc = {'lines':[{'gtin':scan['gtin'], 'pn':'PN-1'}], 'scans':[scan]}
-    book = openpyxl.load_workbook(io.BytesIO(export_flarp(doc, {1:25})))
-    assert book.active['C2'].value == '010464063834953721' + serial
-
-
-def test_flarp_export_empty_and_api_failure(clients, store, monkeypatch):
-    admin, _ = clients
-    d = document(store)
-    path = '/api/admin/warehouse/documents/' + d['id'] + '/export-flarp'
-    headers = {'X-Admin-Key':'test-admin'}
-    assert admin.get(path, headers=headers).status_code == 409
-    add(store, d)
-    async def unavailable(*args):
-        return []
-    monkeypatch.setattr(main.svc, 'scan_batch', unavailable)
-    response = admin.get(path, headers=headers)
-    assert response.status_code == 409
-    assert 'количество' in response.json()['message']

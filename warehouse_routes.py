@@ -17,7 +17,7 @@ from models import AppError, ErrorCategory
 from buildinfo import get_build_id, get_static_version
 from config import settings
 from organizations import registry
-from warehouse_excel import MAX_FILE_SIZE, export_shipment, export_flarp, scan_data, template, import_xlsx
+from warehouse_excel import MAX_FILE_SIZE, export_shipment, scan_data, template, import_xlsx
 from warehouse_labels import missing_receipt_pdf
 from warehouse_service import check_document, import_document, split_needs_refresh, select_split_source, add_warehouse_scan
 from warehouse_store import WarehouseError
@@ -495,25 +495,6 @@ def install_warehouse(app, service_getter, store_getter, templates):
         d = store_getter().get(document_id)
         number = re.sub(r'[^\w.-]', '_', d['number'])[:100]
         return xlsx_response(export_shipment(d), 'Отгрузка_' + number + '_КМ.xlsx')
-
-    @admin.get('/documents/{document_id}/export-flarp')
-    async def flarp_export(document_id: str):
-        store = store_getter()
-        d = store.get(document_id)
-        if not d['scans']:
-            raise WarehouseError('В накладной нет отсканированных КМ', 409)
-        results = await service_getter().scan_batch([s['raw_code'] for s in d['scans']], d['org_inn'])
-        quantities = {}
-        for scan, result in zip(d['scans'], results):
-            if not result.api_checked or result.error_category or (result.raw_api or {}).get('gtin') != scan['gtin']:
-                raise WarehouseError('Не удалось получить количество КМ через API ЧЗ; повторите выгрузку', 409)
-            quantities[scan['id']] = result.quantity_in_pack
-        content = export_flarp(d, quantities)
-        latest = store.get(document_id)
-        if (latest['version'], latest['revision']) != (d['version'], d['revision']):
-            raise WarehouseError('Накладная изменилась во время выгрузки; повторите скачивание', 409)
-        number = re.sub(r'[^\w.-]', '_', d['number'])[:100]
-        return xlsx_response(content, 'Flarp_' + number + '.xlsx')
 
     @admin.get('/documents/{document_id}/missing-labels')
     def missing_labels(document_id: str):

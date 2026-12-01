@@ -1,7 +1,5 @@
 """Automatic warehouse stages, ready-card retention and Moscow midnight."""
 import json
-import io
-import openpyxl
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -77,19 +75,6 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(page.locator('[data-doc]')).to_have_count(2)
             page.locator('#filter-warehouse-state').select_option('')
             assert context.request.post(base+'/api/admin/session',data={'key':'stage-browser-admin'}).ok
-            assert page.locator('#export-flarp').count() == 0
-            admin=context.new_page()
-            admin.goto(base+'/admin?kind=shipment&doc='+ids[0])
-            expect(admin.locator('#export-flarp')).to_be_visible()
-            with admin.expect_download() as downloaded:
-                admin.locator('#export-flarp').click()
-            download=downloaded.value
-            assert download.suggested_filename == 'Flarp_STAGE1.xlsx'
-            book=openpyxl.load_workbook(io.BytesIO(Path(download.path()).read_bytes()))
-            assert list(book.active.values) == [('PN','Кол-во','КМ'),('PN-1',100,'01'+GTIN+'21INTRODUCEDQ100A')]
-            unchanged=context.request.get(base+'/api/admin/warehouse/documents/'+ids[0]).json()
-            assert unchanged['status']=='active' and unchanged['gtd_state']=='pending'
-            admin.close()
             response=context.request.post(base+'/api/admin/warehouse/shipment-invoices',
                 headers={'X-Admin-Request':'1'},multipart={
                     'file':{'name':'goods.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':goods},
