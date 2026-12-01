@@ -1739,9 +1739,9 @@ def test_flarp_export_verified_quantity_gs1_and_literal_pn(store, svc):
     book = openpyxl.load_workbook(io.BytesIO(content))
     assert book.sheetnames == ['Для перегрузки в Flarp']
     assert list(book.active.values) == [
-        ('PN', 'Кол-во', 'КМ'),
-        ('=PN-FLARP', 40, '01' + GTIN + '21INTRODUCEDQ40'),
-        ('=PN-FLARP', 60, '01' + GTIN + '21INTRODUCEDQ60'),
+        ('PN', 'Кол-во', 'КМ', 'InvoiceId'),
+        ('=PN-FLARP', 40, '01' + GTIN + '21INTRODUCEDQ40', None),
+        ('=PN-FLARP', 60, '01' + GTIN + '21INTRODUCEDQ60', None),
     ]
     assert book.active['A2'].data_type == 's'
     assert book.active['B2'].data_type == 'n'
@@ -1780,7 +1780,7 @@ def test_flarp_export_http_is_admin_only_and_named_per_invoice(clients, store, s
     assert response.status_code == 200
     assert 'Flarp_' in response.headers['Content-Disposition']
     book = openpyxl.load_workbook(io.BytesIO(response.content))
-    assert book.active.max_column == 3
+    assert book.active.max_column == 4
     assert book.active.max_row == 2
 
 
@@ -1865,3 +1865,22 @@ def test_flarp_export_uses_persisted_scan_time_verification(clients, store, monk
     book = openpyxl.load_workbook(io.BytesIO(response.content))
     assert book.active['B2'].value == 100
     assert store.get(d['id'])['result'] is None
+
+
+def test_flarp_invoice_id_from_original_import_repeats_per_code(store, svc):
+    from shipment_bulk import import_bulk
+    from test_shipment_bulk import excel, row
+    imported = import_bulk(store, excel(row(invoice=8356430, quantity=100, number='CODE1')))
+    doc_id = imported['results'][0]['document_id']
+    d = store.get(doc_id)
+    assert d['invoice_id'] == '8356430'
+    for serial in ['INTRODUCEDQ40', 'INTRODUCEDQ60']:
+        scan = scan_data(code(serial))
+        quantity = 40 if serial.endswith('40') else 60
+        store.add_scan(doc_id, scan, verification={'cis':scan['cis'], 'quantity':quantity})
+    d = store.get(doc_id)
+    content = export_flarp(d)
+    book = openpyxl.load_workbook(io.BytesIO(content))
+    assert [r[3] for r in list(book.active.values)] == ['InvoiceId','8356430','8356430']
+    assert book.active['D2'].data_type == 's'
+    assert WarehouseStore(store.path).get(doc_id)['invoice_id'] == '8356430'
