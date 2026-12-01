@@ -572,6 +572,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
 
     def _snapshot(self, c, document_id, include_deleted=False):
         d = self._doc(c, document_id, include_deleted)
+        invoice = c.execute('SELECT invoice_id FROM warehouse_shipment_sources WHERE document_id=?', (document_id,)).fetchone()
+        d['invoice_id'] = invoice['invoice_id'] if invoice else None
         d['awaiting_invoice_inn'] = self._awaiting_invoice_inn(d)
         d['marking_policy'] = self._marking_policy(c, d)
         d.pop('recipient_choice_key', None)

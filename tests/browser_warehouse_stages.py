@@ -86,7 +86,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             download=downloaded.value
             assert download.suggested_filename == 'Flarp_STAGE1.xlsx'
             book=openpyxl.load_workbook(io.BytesIO(Path(download.path()).read_bytes()))
-            assert list(book.active.values) == [('PN','Кол-во','КМ'),('PN-1',100,'01'+GTIN+'21INTRODUCEDQ100A')]
+            assert list(book.active.values) == [('PN','Кол-во','КМ','InvoiceId'),('PN-1',100,'01'+GTIN+'21INTRODUCEDQ100A','1')]
             unchanged=context.request.get(base+'/api/admin/warehouse/documents/'+ids[0]).json()
             assert unchanged['status']=='active' and unchanged['gtd_state']=='pending'
             admin.close()

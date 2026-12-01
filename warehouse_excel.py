@@ -336,7 +336,7 @@ def export_flarp(doc):
     for split in doc.get('splits', []):
         if split['state'] in ('ready_to_rescan', 'done'):
             expected.update({item['cis']: item.get('quantity') for item in split.get('expected_codes', [])})
-    rows = [['PN', 'Кол-во', 'КМ']]
+    rows = [['PN', 'Кол-во', 'КМ', 'InvoiceId']]
     for scan in doc['scans']:
         pn = pns.get(scan.get('document_gtin') or scan['gtin'])
         if not pn:
@@ -357,7 +357,7 @@ def export_flarp(doc):
         except ValueError as exc:
             raise WarehouseError(f'Для PN {pn}, КМ …{scan["cis"][-8:]} нет сохранённого количества. '
                                  'Выполните проверку накладной, затем повторите выгрузку.', 409) from exc
-        rows.append([pn, quantity, parsed.api_cis])
+        rows.append([pn, quantity, parsed.api_cis, doc.get('invoice_id') or None])
     if len(rows) == 1:
         raise WarehouseError('В накладной нет отсканированных КМ', 409)
     return make_xlsx({'Для перегрузки в Flarp': rows})
