@@ -384,6 +384,9 @@ async def check_document(store, service, document_id):
                 if policy['auto_pn']:
                     store.fill_pns(document_id, {**pns, **resolved})
                 result['warnings'] = warnings
+            elif doc.get('receipt_mode')=='pn':
+                from warehouse_pn_receipt import check_pn_receipt
+                result = await check_pn_receipt(service, doc)
             else:
                 result = receipt_results(doc)
             result['checked_at'] = datetime.now(timezone.utc).isoformat()
@@ -427,9 +430,12 @@ async def select_split_source(store, service, document_id, raw_code, selection_i
     return store.get(document_id)
 
 
-async def add_warehouse_scan(store, service, document_id, raw_code, document_gtin=None, pn_confirmed=False):
+async def add_warehouse_scan(store, service, document_id, raw_code, document_gtin=None, pn_confirmed=False, pn_line_id=None):
     for attempt in range(2):
         doc=store.get(document_id)
+        if doc.get('receipt_mode')=='pn':
+            from warehouse_pn_receipt import add_pn_receipt_scan
+            return await add_pn_receipt_scan(store,service,doc,raw_code,pn_line_id)
         if doc.get('scan_rejection'):
             raise warehouse_store.WarehouseError('Подтвердите изъятие ошибочной позиции для проверки.',409,code='isolation_required')
         if not doc['check_on_scan']:

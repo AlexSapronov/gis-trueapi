@@ -144,6 +144,7 @@
       <p id="import-unmarked-hint" class="wh-muted">Позиции без маркировки показываются справочно и не проверяются по КМ.</p>
       <button type="button" id="template" class="btn">Скачать шаблон</button>
       <form id="import-form">
+        <label id="receipt-mode-label" hidden>Тип приёмки<select id="receipt-mode"><option value="codes">По заранее известным КМ</option><option value="pn">От РФ-поставщика — PN / Кол-во</option></select></label>
         <label>Наша организация <select id="import-org"><option value="">Из файла</option></select></label>
         <div id="import-datamatrix-meta" hidden>
           <p class="wh-muted">Для однолистного файла DataMatrix без реквизитов укажите номер и дату накладной здесь и выберите организацию. Для стандартных шаблонов поля не нужны.</p>
@@ -262,8 +263,8 @@
 <div class="wh-toolbar"><button class="btn wh-danger" id="delete-confirm" disabled>Удалить документ</button><button class="btn" id="delete-cancel" type="button">Отмена</button></div></form></dialog>
 {% endif %}
 {% if not admin %}<dialog id="report-dialog"><h2>Сообщить ответственному</h2><p>Результат проверки и коды будут доступны ответственному в админке.</p><form id="report-form"><label>Комментарий <textarea id="report-message" rows="3" maxlength="2000" placeholder="Что нужно уточнить? Необязательно"></textarea></label><div class="wh-toolbar"><button class="btn primary">Отправить</button><button id="report-cancel" class="btn" type="button">Отмена</button></div></form></dialog>{% endif %}
-{% if not admin %}<dialog id="pn-confirm-dialog"><h2>GTIN отсутствует в документе</h2>
-<p id="pn-confirm-message"></p><p>Проверьте маркировку и выберите PN фактического товара из состава отгрузки.</p>
+{% if not admin %}<dialog id="pn-confirm-dialog"><h2 id="pn-confirm-title">GTIN отсутствует в документе</h2>
+<p id="pn-confirm-message"></p><p>Проверьте товар и выберите его PN из состава задания.</p>
 <label>Позиция документа <select id="pn-confirm-line"></select></label>
 <div class="wh-toolbar"><button class="btn primary" type="button" id="pn-confirm-accept">Всё равно добавить скан — соответствие PN подтверждаю</button><button class="btn" type="button" id="pn-confirm-cancel">Не добавлять</button></div></dialog>{% endif %}
 {% if not admin %}<dialog id="isolation-dialog"><h2>КМ не добавлен</h2><p id="isolation-message"></p><p>Изымите ошибочную позицию из сборки для проверки.</p><label><input id="isolation-confirm" type="checkbox"> Подтверждаю: позиция изъята для проверки</label><button id="isolation-acknowledge" class="btn primary" type="button" disabled>Подтвердить и продолжить</button></dialog>{% endif %}

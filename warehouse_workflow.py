@@ -35,7 +35,10 @@ class WarehouseWorkflow:
             raise WarehouseError('Подтвердите, что ошибочная позиция изъята для проверки.',409,code='isolation_required')
 
     def set_check_on_scan(self, document_id, enabled):
+        from warehouse_store import WarehouseError
         with self.connection(True) as c:
+            if self._doc(c,document_id).get('receipt_mode')=='pn' and not enabled:
+                raise WarehouseError('Для приёмки по PN проверка каждого КМ обязательна',409)
             self._active(self._doc(c,document_id))
             self._require_isolation_ack(c,document_id)
             self._assert_split_unlocked(c,document_id)
