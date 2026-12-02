@@ -180,6 +180,18 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             admin_docs=context.request.get(base+'/api/admin/warehouse/documents?kind=shipment').json()['documents']
             assert ids[0] in [doc['id'] for doc in admin_docs]
             assert context.request.get(base+'/api/warehouse/documents/'+ids[0]).status==404
+            original=openpyxl.load_workbook(io.BytesIO(customs))
+            customs_rows=list(original.active.values)
+            shifted=make_xlsx({'Обновлённая выгрузка':[list(customs_rows[0]),['UNRELATED',999,1,'OTHER-DT',ORG,BUYER],*customs_rows[1:]]})
+            response=context.request.post(base+'/api/admin/warehouse/shipment-invoices',headers={'X-Admin-Request':'1'},
+                multipart={'file':{'name':'goods-again.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':goods},
+                           'gtd_file':{'name':'customs-again.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':shifted}})
+            assert response.ok,response.text()
+            same=context.request.get(base+'/api/admin/warehouse/documents/'+ids[0]).json()
+            for field in ['status','version','revision','worker_hidden_at','completed_at','result_at','result','scans']:
+                assert same[field]==saved[field],field
+            page.wait_for_timeout(2500)
+            expect(first).to_have_count(0)
             assert not errors,errors
             browser.close()
         print('Warehouse status browser regression passed')

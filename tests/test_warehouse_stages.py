@@ -283,3 +283,52 @@ async def test_packing_handoff_requires_selected_customer_scenario(store,svc,mon
     choose_action(store,action=action)
     assert client.post(path,json=body).status_code==200
     assert store.get(doc['id'])['worker_hidden_at']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('variation',['shift','sheet','order','message','without_gtd'])
+async def test_equivalent_reimport_keeps_packing_handoff_and_checked_result(store,svc,variation):
+    choose_action(store)
+    value=row(quantity=100)
+    initial=[gtd_row(value,40,'D1'),gtd_row(value,60,'D2')] if variation=='order' else [gtd_row(value)]
+    doc_id,_=bulk(store,gtd=initial)
+    for serial in (['INTRODUCEDQ40A','INTRODUCEDQ60B'] if variation=='order' else ['INTRODUCEDQ100']):
+        store.add_scan(doc_id,scan_data(code(serial)))
+    await coordinator(store,svc).process(doc_id)
+    ready=store.get(doc_id)
+    store.hide_packed_from_worker(doc_id,ready['version'],ready['revision'])
+    before=store.get(doc_id)
+    header=['Number','GoodId','Amount','Declaration','FromINN','ToINN']
+    customs=gtd_book(gtd_row(value))
+    if variation=='shift':
+        unrelated=gtd_row(row(invoice=99,good=99))
+        customs=gtd_book(unrelated,gtd_row(value))
+    elif variation=='sheet':
+        customs=make_xlsx({'Новая выгрузка ГТД':[header,gtd_row(value)]})
+    elif variation=='order':
+        customs=gtd_book(*reversed(initial))
+    elif variation=='message':
+        with store.connection(True) as c:
+            c.execute('UPDATE warehouse_documents SET gtd_message=? WHERE id=?',('ГТД загружены',doc_id))
+    report=import_bulk(store,excel(value),None if variation=='without_gtd' else customs)
+    assert report['results'][0]['status']=='unchanged'
+    after=store.get(doc_id)
+    for key in ['status','worker_hidden_at','completed_at','version','revision','updated_at','result','result_at','scans','gtd_rows']:
+        assert after[key]==before[key],key
+    assert not store.list() and store.list(admin=True)[0]['id']==doc_id
+
+
+@pytest.mark.asyncio
+async def test_real_gtd_change_after_handoff_still_reopens_task(store,svc):
+    choose_action(store)
+    value=row(quantity=100)
+    doc_id,_=bulk(store,gtd=[gtd_row(value)])
+    store.add_scan(doc_id,scan_data(code()))
+    await coordinator(store,svc).process(doc_id)
+    ready=store.get(doc_id)
+    store.hide_packed_from_worker(doc_id,ready['version'],ready['revision'])
+    report=import_bulk(store,excel(value),gtd_book(gtd_row(value,60,'NEW-DT1'),gtd_row(value,40,'NEW-DT2')))
+    assert report['results'][0]['status']=='updated'
+    after=store.get(doc_id)
+    assert after['status']=='active' and not after['worker_hidden_at']
+    assert after['scans']==ready['scans'] and store.list()[0]['id']==doc_id
