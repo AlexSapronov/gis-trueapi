@@ -480,13 +480,22 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                     str(x.get('source_sheet') or ''), int(x.get('source_row') or 0)) for x in (gtd_rows or [])]
             current = c.execute('SELECT gtd_required,gtd_state,gtd_message FROM warehouse_documents WHERE id=?',
                                 (document_id,)).fetchone()
-            if old != new or not current['gtd_required'] or current['gtd_state'] != gtd_state or current['gtd_message'] != (gtd_message or ''):
+            def breakdown(rows):
+                return sorted((good_id, gtin, quantity, declaration)
+                              for good_id, gtin, quantity, declaration, *_trace in rows)
+            # Sheet names/row numbers and row ordering are import trace data,
+            # not a reason to invalidate checked scans or packing handoff.
+            if breakdown(old) != breakdown(new) or not current['gtd_required'] or current['gtd_state'] != gtd_state:
                 c.execute('DELETE FROM warehouse_gtd_rows WHERE document_id=?', (document_id,))
                 c.executemany('INSERT INTO warehouse_gtd_rows VALUES (?,?,?,?,?,?,?,?)',
                               [(document_id, index, *item) for index, item in enumerate(new, 1)])
                 c.execute('UPDATE warehouse_documents SET gtd_required=1,gtd_state=?,gtd_message=? WHERE id=?',
                           (gtd_state, gtd_message or '', document_id))
                 changed = True
+            elif current['gtd_message'] != (gtd_message or ''):
+                # Preserve the originally checked ordering and source references.
+                c.execute('UPDATE warehouse_documents SET gtd_message=? WHERE id=?',
+                          (gtd_message or '', document_id))
         return changed
 
     def sync_shipment_invoice(self, invoice_id, header, lines, *, source_items=None, gtd_rows=None, gtd_state=None, gtd_message=None):
