@@ -183,10 +183,11 @@
 <label>Порядок <select id="document-sort"><option value="priority">Сначала ответы и обращения</option><option value="number">По номеру накладной</option><option value="date">Сначала новые по дате</option><option value="unscanned">Сначала без сканов</option></select></label></div>
 {% if admin %}
 <div id="flarp-selection" class="wh-toolbar wh-flarp-selection">
-<label><input id="flarp-select-all" type="checkbox"> Выбрать все со сканами в списке</label>
+<label><input id="flarp-select-all" type="checkbox"> Выбрать все в списке</label>
 <span id="flarp-selected-count" role="status">Выбрано накладных: 0</span>
 <button id="flarp-export-selected" type="button" class="btn primary" disabled>Для перегрузки в Flarp — общий Excel</button>
 <button id="flarp-export-zip" type="button" class="btn" disabled>Отдельные файлы ZIP</button>
+<button id="mark-selected-shipped" type="button" class="btn" disabled>Отметить выбранные отгруженными</button>
 <button id="flarp-clear-selection" type="button" class="btn">Снять выбор</button>
 </div>
 {% endif %}

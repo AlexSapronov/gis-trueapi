@@ -77,6 +77,14 @@ class ShipmentBody(DocumentVersion):
     shipped: bool
 
 
+class ShippedDocument(DocumentVersion):
+    document_id: str = Field(min_length=1, max_length=100)
+
+
+class BulkShipmentBody(BaseModel):
+    documents: list[ShippedDocument] = Field(min_length=1, max_length=200)
+
+
 class ArchiveBody(DocumentVersion):
     confirmation: str = Field(min_length=1, max_length=300)
 
@@ -334,6 +342,10 @@ def install_warehouse(app, service_getter, store_getter, templates):
         if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
             raise WarehouseError('Начало периода позже окончания')
         return {'documents': store_getter().list(admin=True, **filters.model_dump())}
+
+    @admin.post('/documents/shipped')
+    def mark_selected_shipped(body: BulkShipmentBody):
+        return store_getter().set_shipped_many([item.model_dump() for item in body.documents])
 
     @admin.post('/flarp-export')
     def bulk_flarp_export(body: FlarpExportBody):

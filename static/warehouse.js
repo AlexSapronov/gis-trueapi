@@ -278,7 +278,7 @@
     if (admin) $('import-box').hidden = $('filter-trash').value !== 'false';
     document.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('primary', b.dataset.kind === kind));
     listedDocuments = data.documents;
-    if (admin) for (const d of listedDocuments) if (d.deleted_at || !d.scan_count) flarpSelected.delete(d.id);
+    if (admin) for (const d of listedDocuments) if (d.deleted_at || (d.kind !== 'shipment' && !d.scan_count)) flarpSelected.delete(d.id);
     renderDocumentList();
   }
   function renderDocumentList() {
@@ -302,7 +302,7 @@
     const html = documents.length ? header + documents.map(d => {
       const badge = d.deleted_at ? 'В корзине' : status(d);
       const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? d.date.split('-').reverse().join('.') : d.date;
-      const select = admin ? `<label class="wh-export-select"><input type="checkbox" data-export-select="${esc(d.id)}" aria-label="Выбрать накладную ${esc(d.number)} для Flarp" ${flarpSelected.has(d.id) ? 'checked' : ''} ${!d.scan_count || d.deleted_at ? 'disabled' : ''}></label>` : '';
+      const select = admin ? `<label class="wh-export-select"><input type="checkbox" data-export-select="${esc(d.id)}" aria-label="Выбрать накладную ${esc(d.number)}" ${flarpSelected.has(d.id) ? 'checked' : ''} ${d.deleted_at || (d.kind !== 'shipment' && !d.scan_count) ? 'disabled' : ''}></label>` : '';
       return `${admin ? '<div class="wh-doc-row">'+select : ''}<button type="button" class="wh-doc ${d.open_issues ? 'wh-problem' : ''} ${d.pending_returns ? 'wh-returned' : ''}" data-doc="${esc(d.id)}">
         <span class="wh-doc-identity"><b>№ ${esc(d.number)}</b><span class="wh-muted">${esc(date)}</span></span>
         <span class="wh-doc-parties"><span>${esc(d.org_name)}</span>${d.recipient_name || d.recipient_inn ? `<span class="wh-muted">→ ${esc(d.recipient_name || 'ИНН ' + d.recipient_inn)}</span>` : ''}</span>
@@ -324,13 +324,15 @@
   }
 
   function updateFlarpSelection() {
-    const eligible = listedDocuments.filter(d => d.scan_count && !d.deleted_at);
+    const eligible = listedDocuments.filter(d => !d.deleted_at && (d.kind === 'shipment' || d.scan_count));
     const selected = eligible.filter(d => flarpSelected.has(d.id)).length;
     $('flarp-select-all').checked = !!eligible.length && selected === eligible.length;
     $('flarp-select-all').indeterminate = selected > 0 && selected < eligible.length;
     $('flarp-select-all').disabled = !eligible.length;
     $('flarp-selected-count').textContent = 'Выбрано накладных: ' + flarpSelected.size;
     $('flarp-export-selected').disabled = $('flarp-export-zip').disabled = !flarpSelected.size;
+    $('mark-selected-shipped').hidden = kind !== 'shipment' || $('filter-trash').value === 'shipped';
+    $('mark-selected-shipped').disabled = !flarpSelected.size;
   }
 
   async function returnToDocuments(text) {
@@ -1097,11 +1099,20 @@
       updateFlarpSelection();
     });
     $('flarp-select-all').onchange = e => {
-      for (const d of listedDocuments) if (d.scan_count && !d.deleted_at) {
+      for (const d of listedDocuments) if (!d.deleted_at && (d.kind === 'shipment' || d.scan_count)) {
         if (e.target.checked) flarpSelected.add(d.id); else flarpSelected.delete(d.id);
       }
       renderDocumentList();
     };
+    $('mark-selected-shipped').onclick = () => action(async () => {
+      const ids=[...flarpSelected];
+      if (!ids.length || !confirm('Отметить отгруженными и скрыть выбранные накладные: '+ids.length+'?')) return;
+      if (ids.length>200) throw new Error('Выберите не более 200 накладных за один раз.');
+      const documents=await Promise.all(ids.map(id=>json(apiBase+'/documents/'+id)));
+      const result=await json(apiBase+'/documents/shipped',{method:'POST',body:{documents:documents.map(d=>({document_id:d.id,version:d.version,revision:d.revision}))}});
+      ids.forEach(id=>flarpSelected.delete(id));
+      await list(); message('Отмечено отгруженными: '+result.marked+'. Накладные доступны в разделе «Отгруженные».');
+    });
     $('flarp-clear-selection').onclick = () => { flarpSelected.clear(); renderDocumentList(); };
     for (const [id, file_format] of [['flarp-export-selected','xlsx'],['flarp-export-zip','zip']]) {
       $(id).onclick = () => action(() => download(apiBase+'/flarp-export', 'Flarp.'+file_format,
