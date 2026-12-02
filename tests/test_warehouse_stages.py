@@ -11,10 +11,14 @@ from shipment_bulk import import_bulk
 from test_shipment_bulk import row, excel, gtd_book, gtd_row
 from test_warehouse import store, svc, document, code
 from test_split_document_lock import reserved
-from warehouse_excel import scan_data
+from warehouse_excel import scan_data, make_xlsx
 from warehouse_coordinator import WarehouseCoordinator
 from warehouse_service import check_document
 from warehouse_store import WarehouseStore, WarehouseError
+
+
+def choose_action(store, inn='1234567890', action='Передача КМ'):
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[inn,action]]}),'policies.xlsx')
 
 
 def bulk(store, quantity=100, invoice=1, gtd=None):
@@ -117,6 +121,7 @@ async def test_ready_status_survives_moscow_midnight_until_worker_dismisses(stor
 
 @pytest.mark.asyncio
 async def test_unchanged_reimport_does_not_reset_explicit_worker_dismissal(store,svc,monkeypatch):
+    choose_action(store)
     doc_id,value=bulk(store,gtd=[gtd_row(row())])
     store.add_scan(doc_id,scan_data(code()))
     await check_document(store,svc,doc_id)
@@ -205,6 +210,7 @@ async def test_worker_api_exposes_and_filters_stages(store,svc,monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hiding_ready_shipment_from_tsd_does_not_remove_it_from_accounting_queue(store,svc,monkeypatch):
+    choose_action(store)
     from shipment_report import current_report, report_sheets
     doc_id,_=bulk(store,gtd=[gtd_row(row())])
     store.add_scan(doc_id,scan_data(code()))
@@ -224,6 +230,7 @@ async def test_hiding_ready_shipment_from_tsd_does_not_remove_it_from_accounting
 
 @pytest.mark.asyncio
 async def test_worker_hides_ready_invoice_without_admin_status_or_data_changes(store,svc,monkeypatch):
+    choose_action(store)
     doc=document(store);store.add_scan(doc['id'],scan_data(code()))
     await coordinator(store,svc).process(doc['id'])
     before=store.get(doc['id'])
@@ -255,3 +262,24 @@ def test_worker_cannot_hide_unready_invoice_or_receipt(store,svc):
         with pytest.raises(WarehouseError):
             store.hide_packed_from_worker(doc['id'],doc['version'],doc['revision'])
         assert not store.get(doc['id'])['worker_hidden_at']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action',['Передача КМ','Вывод из оборота'])
+async def test_packing_handoff_requires_selected_customer_scenario(store,svc,monkeypatch,action):
+    doc=document(store);store.add_scan(doc['id'],scan_data(code()))
+    await coordinator(store,svc).process(doc['id'])
+    ready=store.get(doc['id'])
+    monkeypatch.setattr(main,'warehouse',store)
+    client=TestClient(main.app);path='/api/warehouse/documents/'+doc['id']+'/hide-packed'
+    body={'version':ready['version'],'revision':ready['revision']}
+    response=client.post(path,json=body)
+    assert response.status_code==409 and response.json()['code']=='marking_action_required'
+    assert not store.get(doc['id'])['worker_hidden_at'] and store.list()
+    choose_action(store,action='Уточнить')
+    assert client.post(path,json=body).status_code==409
+    choose_action(store,inn='9876543210',action=action)
+    assert client.post(path,json=body).status_code==409
+    choose_action(store,action=action)
+    assert client.post(path,json=body).status_code==200
+    assert store.get(doc['id'])['worker_hidden_at']
