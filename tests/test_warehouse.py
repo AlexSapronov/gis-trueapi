@@ -2003,3 +2003,37 @@ def test_shipped_completed_document_keeps_exports_and_original_result(store,svc)
     assert export_flarp(shipped) and export_shipment(shipped)
     from upd_xml import check_document as check_xml
     check_xml(shipped)
+
+
+def test_mass_shipped_admin_only_and_atomic_when_one_document_is_locked(clients,store):
+    admin,worker=clients
+    docs=[document(store) for _ in range(2)]
+    path='/api/admin/warehouse/documents/shipped'
+    body={'documents':[{'document_id':d['id'],'version':d['version'],'revision':d['revision']} for d in docs]}
+    assert worker.post(path,json=body).status_code==403
+    headers={'X-Admin-Key':'test-admin'}
+    with store.connection(True) as c:
+        c.execute('UPDATE warehouse_documents SET check_id=?,check_until=? WHERE id=?',('lease',9999999999,docs[1]['id']))
+    response=admin.post(path,headers=headers,json=body)
+    assert response.status_code==409
+    assert 'Ни одна накладная не изменена' in response.json()['message']
+    assert store.get(docs[0]['id'])==docs[0]
+    with store.connection(True) as c:
+        assert c.execute("SELECT count(*) FROM warehouse_events WHERE action='shipped'").fetchone()[0]==0
+        c.execute('UPDATE warehouse_documents SET check_id=NULL,check_until=NULL WHERE id=?',(docs[1]['id'],))
+    response=admin.post(path,headers=headers,json=body)
+    assert response.status_code==200 and response.json()['marked']==2
+    assert not store.list() and not store.list(admin=True)
+    assert len(store.list(admin=True,shipped=True))==2
+
+
+def test_mass_shipped_rejects_stale_receipt_or_duplicate_targets_without_partial_update(clients,store):
+    admin,_=clients;headers={'X-Admin-Key':'test-admin'};path='/api/admin/warehouse/documents/shipped'
+    a=document(store);b=document(store,'receipt')
+    def item(d):return {'document_id':d['id'],'version':d['version'],'revision':d['revision']}
+    for targets in [[item(a),item(b)],[item(a),item(a)],[item(a),{**item(a),'document_id':'missing'}]]:
+        assert admin.post(path,headers=headers,json={'documents':targets}).status_code>=400
+        assert store.get(a['id'])==a
+    assert admin.post(path,headers=headers,json={'documents':[]}).status_code==422
+    assert admin.post(path,headers=headers,json={'documents':[item(a)]*201}).status_code==422
+    assert admin.post(path,headers=headers,json={'documents':[{**item(a),'revision':a['revision']+1}]}).status_code==409

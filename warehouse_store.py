@@ -1018,23 +1018,39 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             self._event(c, document_id, 'completed', {'automatic':True} if automatic else {}, actor='system' if automatic else 'warehouse')
         return self.get(document_id)
 
+    def _set_shipped(self, c, document_id, version, revision, shipped):
+        self._assert_split_unlocked(c, document_id)
+        d = self._snapshot(c, document_id)
+        if d['kind'] != 'shipment':
+            raise WarehouseError('Признак отгрузки доступен только для отгрузок', 409)
+        if (d['version'], d['revision']) != (version, revision):
+            raise WarehouseError('Документ изменён. Обновите карточку.', 409)
+        if d['checking']:
+            raise WarehouseError('Дождитесь завершения проверки КМ', 409)
+        if bool(d['shipped_at']) == shipped:
+            return
+        ts = now()
+        c.execute('UPDATE warehouse_documents SET shipped_at=?,updated_at=?,revision=revision+1 WHERE id=?',
+                  (ts if shipped else None, ts, document_id))
+        self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled', actor='admin')
+
     def set_shipped(self, document_id, version, revision, shipped):
         with self.connection(True) as c:
-            self._assert_split_unlocked(c, document_id)
-            d = self._snapshot(c, document_id)
-            if d['kind'] != 'shipment':
-                raise WarehouseError('Признак отгрузки доступен только для отгрузок', 409)
-            if (d['version'], d['revision']) != (version, revision):
-                raise WarehouseError('Документ изменён. Обновите карточку.', 409)
-            if d['checking']:
-                raise WarehouseError('Дождитесь завершения проверки КМ', 409)
-            if bool(d['shipped_at']) == shipped:
-                return d
-            ts = now()
-            c.execute('UPDATE warehouse_documents SET shipped_at=?,updated_at=?,revision=revision+1 WHERE id=?',
-                      (ts if shipped else None, ts, document_id))
-            self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled', actor='admin')
+            self._set_shipped(c, document_id, version, revision, shipped)
         return self.get(document_id)
+
+    def set_shipped_many(self, documents):
+        if len({item['document_id'] for item in documents}) != len(documents):
+            raise WarehouseError('В списке есть повторные накладные')
+        with self.connection(True) as c:
+            for item in documents:
+                try:
+                    self._set_shipped(c, item['document_id'], item['version'], item['revision'], True)
+                except WarehouseError as exc:
+                    d = c.execute('SELECT number FROM warehouse_documents WHERE id=?',(item['document_id'],)).fetchone()
+                    number = d['number'] if d else item['document_id']
+                    raise WarehouseError(f'Накладная № {number}: {exc.message}. Ни одна накладная не изменена.', exc.status) from exc
+        return {'marked':len(documents)}
 
     def archive(self, document_id, version, revision, confirmation):
         """Archive a completed, error-free document without external GIS MT changes."""
