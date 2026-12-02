@@ -1,4 +1,4 @@
-"""Warehouse states are quantity-based, refresh after GTD import and expire in Moscow."""
+"""Warehouse states are quantity-based; ready shipments require explicit warehouse dismissal."""
 import asyncio
 from datetime import datetime, timezone
 
@@ -14,6 +14,7 @@ from test_split_document_lock import reserved
 from warehouse_excel import scan_data
 from warehouse_coordinator import WarehouseCoordinator
 from warehouse_service import check_document
+from warehouse_store import WarehouseStore, WarehouseError
 
 
 def bulk(store, quantity=100, invoice=1, gtd=None):
@@ -41,7 +42,7 @@ async def test_full_scans_wait_for_invoice_then_become_packing_ready_automatical
     await worker.process(doc_id)
     ready=store.get(doc_id)
     assert ready['status']=='completed' and ready['warehouse_state']=='packing_ready'
-    assert ready['warehouse_status']=='Можно паковать, коды сверены'
+    assert ready['warehouse_status']=='Можно паковать'
     assert [d['id'] for d in store.list(warehouse_state='packing_ready')]==[doc_id]
     assert not store.list(warehouse_state='waiting_invoice')
 
@@ -99,7 +100,7 @@ async def test_coordinator_refreshes_pending_split_even_with_no_active_scans(sto
 
 
 @pytest.mark.asyncio
-async def test_ready_status_disappears_exactly_at_moscow_midnight_but_history_is_retained(store,svc,monkeypatch):
+async def test_ready_status_survives_moscow_midnight_until_worker_dismisses(store,svc,monkeypatch):
     doc=document(store);store.add_scan(doc['id'],scan_data(code()))
     await check_document(store,svc,doc['id'])
     store.complete(doc['id'],ready_at='2026-12-01T20:59:00+00:00',automatic=True)
@@ -107,15 +108,15 @@ async def test_ready_status_disappears_exactly_at_moscow_midnight_but_history_is
     assert [d['id'] for d in store.list()]==[doc['id']]
     assert store.get(doc['id'])['warehouse_visible']
     monkeypatch.setattr(warehouse_status,'utc_now',lambda:datetime(2026,12,1,21,0,0,tzinfo=timezone.utc))
-    assert not store.list()
-    assert not store.get(doc['id'])['warehouse_visible']
+    assert [d['id'] for d in store.list()]==[doc['id']]
+    assert store.get(doc['id'])['warehouse_visible']
     historical=store.list(admin=True,status='completed')[0]
     assert historical['id']==doc['id'] and not historical['archived_at']
     assert historical['scan_count']==1
 
 
 @pytest.mark.asyncio
-async def test_unchanged_reimport_does_not_restart_the_ready_day(store,svc,monkeypatch):
+async def test_unchanged_reimport_does_not_reset_explicit_worker_dismissal(store,svc,monkeypatch):
     doc_id,value=bulk(store,gtd=[gtd_row(row())])
     store.add_scan(doc_id,scan_data(code()))
     await check_document(store,svc,doc_id)
@@ -123,6 +124,9 @@ async def test_unchanged_reimport_does_not_restart_the_ready_day(store,svc,monke
     result=import_bulk(store,excel(value),gtd_book(gtd_row(value)))
     assert result['counts']['unchanged']==1
     assert store.get(doc_id)['completed_at']==ready['completed_at']
+    store.hide_packed_from_worker(doc_id,ready['version'],ready['revision'])
+    import_bulk(store,excel(value),gtd_book(gtd_row(value)))
+    assert store.get(doc_id)['worker_hidden_at']
     monkeypatch.setattr(warehouse_status,'utc_now',lambda:datetime(2026,12,1,10,tzinfo=timezone.utc))
     assert not store.list()
 
@@ -172,7 +176,7 @@ async def test_old_successful_check_is_completed_with_original_ready_time_withou
     await coordinator(store,svc).process(doc['id'])
     assert store.get(doc['id'])['completed_at']=='2026-11-30T09:00:00+00:00'
     monkeypatch.setattr(warehouse_status,'utc_now',lambda:datetime(2026,12,1,10,tzinfo=timezone.utc))
-    assert not store.list()
+    assert [d['id'] for d in store.list()]==[doc['id']]
 
 
 @pytest.mark.asyncio
@@ -212,5 +216,42 @@ async def test_hiding_ready_shipment_from_tsd_does_not_remove_it_from_accounting
     with store.connection(True) as connection:
         connection.execute('UPDATE warehouse_documents SET completed_at=? WHERE id=?',('2026-12-01T10:00:00+00:00',doc_id))
     monkeypatch.setattr(warehouse_status,'utc_now',lambda:datetime(2026,12,2,10,tzinfo=timezone.utc))
+    ready=store.get(doc_id)
+    store.hide_packed_from_worker(doc_id,ready['version'],ready['revision'])
     assert not store.list()
     assert len(report_sheets(current_report(store,report_id))['Готовы к XML УПД'])==2
+
+
+@pytest.mark.asyncio
+async def test_worker_hides_ready_invoice_without_admin_status_or_data_changes(store,svc,monkeypatch):
+    doc=document(store);store.add_scan(doc['id'],scan_data(code()))
+    await coordinator(store,svc).process(doc['id'])
+    before=store.get(doc['id'])
+    monkeypatch.setattr(main,'warehouse',store)
+    client=TestClient(main.app)
+    path='/api/warehouse/documents/'+doc['id']
+    assert before['warehouse_status']=='Можно паковать'
+    assert client.post(path+'/hide-packed',json={'version':before['version'],'revision':before['revision']}).status_code==200
+    after=store.get(doc['id'])
+    assert after['worker_hidden_at'] and not after['warehouse_visible']
+    for key in ['status','version','revision','updated_at','completed_at','shipped_at','archived_at','deleted_at','scans','result']:
+        assert after[key]==before[key]
+    assert client.get(path).status_code==404
+    assert not store.list()
+    assert store.list(admin=True)[0]['id']==doc['id']
+    assert store.list(admin=True)[0]['status']==before['status']
+    assert WarehouseStore(store.path).get(doc['id'])['worker_hidden_at']
+    edited=store.edit(doc['id'],after['version'],pns={after['lines'][0]['gtin']:'PN-UPDATED'})
+    assert not edited['worker_hidden_at'] and store.list()[0]['id']==doc['id']
+    store.hide_packed_from_worker(doc['id'],edited['version'],edited['revision'])
+    store.start(doc['id'],reopen=True)
+    assert not store.get(doc['id'])['worker_hidden_at']
+    assert store.list()[0]['id']==doc['id']
+
+
+def test_worker_cannot_hide_unready_invoice_or_receipt(store,svc):
+    for kind in ['shipment','receipt']:
+        doc=document(store,kind)
+        with pytest.raises(WarehouseError):
+            store.hide_packed_from_worker(doc['id'],doc['version'],doc['revision'])
+        assert not store.get(doc['id'])['worker_hidden_at']

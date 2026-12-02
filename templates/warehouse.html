@@ -166,7 +166,7 @@
 <form id="document-filters" class="wh-card wh-filters">
 <label>Наша организация <select id="filter-org"><option value="">Все организации</option></select></label>
 <label>Сканирование <select id="filter-scans"><option value="all">Все документы</option><option value="unscanned">Ещё не начато</option><option value="scanned">Есть сканы</option></select></label>
-<label id="warehouse-status-filter">Статус отгрузки <select id="filter-warehouse-state"><option value="">Все статусы</option><option value="collecting">В сборке</option><option value="checking">Проверка КМ</option><option value="waiting_invoice">Ожидает бух. накладной</option><option value="split_required">Требуется разбивка кодов</option><option value="waiting_codes">Ожидайте КМ</option><option value="rescan_codes">Напечатайте и отсканируйте новые КМ</option><option value="packing_ready">Можно паковать, коды сверены</option><option value="needs_check">Требуется проверка КМ</option></select></label>
+<label id="warehouse-status-filter">Статус отгрузки <select id="filter-warehouse-state"><option value="">Все статусы</option><option value="collecting">В сборке</option><option value="checking">Проверка КМ</option><option value="waiting_invoice">Ожидает бух. накладной</option><option value="split_required">Требуется разбивка кодов</option><option value="waiting_codes">Ожидайте КМ</option><option value="rescan_codes">Напечатайте и отсканируйте новые КМ</option><option value="packing_ready">Можно паковать</option><option value="needs_check">Требуется проверка КМ</option></select></label>
 {% if admin %}
 <label>Поиск <input id="filter-query" type="search" placeholder="Номер, контрагент, ИНН"></label>
 <label>Статус <select id="filter-status"><option value="">Все статусы</option><option value="draft">Ожидает запуска</option><option value="active">Операция запущена</option><option value="completed">Завершён</option></select></label>
@@ -238,7 +238,7 @@
 <div id="split-panel" class="wh-split-panel" hidden aria-live="polite"></div>
 <form id="scan-form" class="wh-scan"><label for="wh-scan">Сканируйте КМ</label><input inputmode="none" id="wh-scan" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Код появится здесь"></form>
 <p id="scan-feedback" role="status" aria-live="polite"></p><p id="pending"></p><p id="check-state" class="wh-check-state" role="status"></p>
-<div class="wh-toolbar wh-worker-actions"><button id="check" class="btn primary">Проверить</button><button id="complete" class="btn" disabled hidden>Завершить</button><button id="report-issue" class="btn" hidden>Сообщить ответственному</button></div>
+<div class="wh-toolbar wh-worker-actions"><button id="hide-packed-document" type="button" class="btn primary" hidden>Передано в упаковку</button><button id="check" class="btn primary">Проверить</button><button id="complete" class="btn" disabled hidden>Завершить</button><button id="report-issue" class="btn" hidden>Сообщить ответственному</button></div>
 <details id="worker-result" class="wh-disclosure" hidden><summary id="worker-result-label">Результат проверки</summary><div id="check-errors"></div></details>
 <details id="composition-details" class="wh-disclosure"><summary>Состав документа <span id="product-count"></span></summary>
 {% endif %}

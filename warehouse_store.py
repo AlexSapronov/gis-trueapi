@@ -162,6 +162,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN deleted_at TEXT')
             if 'receipt_mode' not in columns:
                 c.execute("ALTER TABLE warehouse_documents ADD COLUMN receipt_mode TEXT NOT NULL DEFAULT 'codes'")
+            if 'worker_hidden_at' not in columns:
+                c.execute('ALTER TABLE warehouse_documents ADD COLUMN worker_hidden_at TEXT')
             if 'shipped_at' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN shipped_at TEXT')
             if 'archived_at' not in columns:
@@ -268,7 +270,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
 
     @staticmethod
     def _bump(c, document_id):
-        c.execute('UPDATE warehouse_documents SET version=version+1, revision=revision+1, updated_at=? WHERE id=?',
+        c.execute('UPDATE warehouse_documents SET version=version+1, revision=revision+1, worker_hidden_at=NULL, updated_at=? WHERE id=?',
                   (now(), document_id))
 
 
@@ -775,7 +777,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         if self._awaiting_invoice_inn(d):
             raise WarehouseError('Повторно загрузите накладную из выгрузки с ИНН получателя', 409)
         c.execute('''UPDATE warehouse_documents SET status='active',started_at=?,
-            completed_at=NULL, version=version+1, revision=revision+1, updated_at=? WHERE id=?''',
+            completed_at=NULL, worker_hidden_at=NULL, version=version+1, revision=revision+1, updated_at=? WHERE id=?''',
             (now(), now(), document_id))
         self._event(c, document_id, 'reopened' if reopen else 'started', actor=actor)
 
@@ -982,6 +984,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                                  (pn.strip(), 'manual', document_id, gtin)).rowcount:
                     raise WarehouseError('GTIN отсутствует в документе')
             c.execute('UPDATE warehouse_documents SET revision=revision+1,updated_at=? WHERE id=?', (now(), document_id))
+            c.execute('UPDATE warehouse_documents SET worker_hidden_at=NULL WHERE id=?',(document_id,))
             self._event(c, document_id, 'edited', {'pns':pns,'quantities':quantities,'strict_owner':strict_owner}, actor='admin')
         return self.get(document_id)
 
@@ -1042,6 +1045,20 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                       (finished, now(), document_id))
             self._event(c, document_id, 'completed', {'automatic':True} if automatic else {}, actor='system' if automatic else 'warehouse')
         return self.get(document_id)
+
+    def hide_packed_from_worker(self, document_id, version, revision):
+        with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
+            d = self._snapshot(c, document_id)
+            if (d['version'], d['revision']) != (version, revision):
+                raise WarehouseError('Накладная изменилась. Обновите её и повторите действие.',409)
+            if (d['kind']!='shipment' or d['warehouse_state']!='packing_ready'
+                    or d['checking'] or d['shipped_at'] or d['archived_at']):
+                raise WarehouseError('Скрыть можно только накладную в статусе «Можно паковать»',409)
+            if not d['worker_hidden_at']:
+                c.execute('UPDATE warehouse_documents SET worker_hidden_at=? WHERE id=?',(now(),document_id))
+                self._event(c,document_id,'hidden_from_warehouse',actor='warehouse')
+        return {'hidden':True}
 
     def _set_shipped(self, c, document_id, version, revision, shipped):
         self._assert_split_unlocked(c, document_id)

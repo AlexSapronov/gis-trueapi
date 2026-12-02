@@ -130,6 +130,7 @@ class WarehouseIssues:
                 c.execute('UPDATE warehouse_issues SET resolved_at=?,resolution=? WHERE id=?',(ts,message,issue_id))
                 self._event(c,document_id,'issue_resolved',{'issue_id':issue_id,'resolution':message},actor='admin')
             c.execute('UPDATE warehouse_documents SET revision=revision+1,updated_at=? WHERE id=?',(ts,document_id))
+            c.execute('UPDATE warehouse_documents SET worker_hidden_at=NULL WHERE id=?',(document_id,))
             self._event(c,document_id,'returned_to_warehouse',{'issue_id':issue_id,'reply_id':reply_id,'message':message},actor='admin')
             return {'id':reply_id,'duplicate':False}
 
