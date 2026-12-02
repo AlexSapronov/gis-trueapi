@@ -175,7 +175,7 @@
 <label>Дата с <input id="filter-from" type="date"></label><label>Дата по <input id="filter-to" type="date"></label>
 {% if admin %}
 <label>Обращения склада <select id="filter-issues"><option value="all">Все</option><option value="open">Проблемные</option><option value="closed">Разобраны</option><option value="none">Без обращений</option></select></label>
-<label>Раздел <select id="filter-trash"><option value="false">Документы</option><option value="archive">Архив</option><option value="true">Корзина</option></select></label>
+<label>Раздел <select id="filter-trash"><option value="false">Документы</option><option value="archive">Архив</option><option value="shipped">Отгруженные</option><option value="true">Корзина</option></select></label>
 {% endif %}
 <button class="btn" type="reset">Сбросить фильтры</button>
 </form>
@@ -204,7 +204,7 @@
 <p id="issue-state" class="wh-stale" role="status"></p>
 {% if admin %}
 <p id="legacy-recipient-hint" class="wh-stale" hidden>Повторно загрузите эту накладную из обновлённой выгрузки с ИНН получателя для отправки задания на склад.</p>
-<div class="wh-toolbar"><button id="start" class="btn primary">Начать операцию</button><button id="reopen" class="btn">Возобновить операцию</button><button id="export" class="btn primary">Скачать файл КМ</button><button id="export-flarp" class="btn" hidden>Для перегрузки в Flarp</button><button id="missing-labels" class="btn" hidden>Сгенерировать недостающие PDF</button><button id="archive-document" class="btn">В архив</button><button id="unarchive-document" class="btn primary" hidden>Вернуть из архива</button><button id="delete-document" class="btn wh-danger">Удалить документ</button><button id="restore-document" class="btn primary" hidden>Восстановить из корзины</button><button id="show-issues" class="btn" hidden>Разобрать обращения</button></div>
+<div class="wh-toolbar"><button id="start" class="btn primary">Начать операцию</button><button id="reopen" class="btn">Возобновить операцию</button><button id="export" class="btn primary">Скачать файл КМ</button><button id="export-flarp" class="btn" hidden>Для перегрузки в Flarp</button><button id="missing-labels" class="btn" hidden>Сгенерировать недостающие PDF</button><button id="mark-shipped" type="button" class="btn" hidden>Отметить отгруженной</button><button id="archive-document" class="btn">В архив</button><button id="unarchive-document" class="btn primary" hidden>Вернуть из архива</button><button id="delete-document" class="btn wh-danger">Удалить документ</button><button id="restore-document" class="btn primary" hidden>Восстановить из корзины</button><button id="show-issues" class="btn" hidden>Разобрать обращения</button></div>
 <details id="append-codes-panel" class="wh-settings" hidden><summary>Дозагрузить КМ</summary>
 <p>Добавляются только новые КМ. Существующие сканы сохраняются. Завершённое задание при добавлении новых КМ возобновляется. Для отгрузки новые КМ увеличивают план, но не считаются сканами.</p>
 <form id="append-codes-form"><label>Excel (шаблон приёмки или DataMatrix) <input id="append-codes-file" type="file" accept=".xlsx" required></label><button class="btn primary" type="submit">Добавить КМ</button></form></details>

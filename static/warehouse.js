@@ -35,7 +35,7 @@
   const apiBase = admin ? '/api/admin/warehouse' : '/api/warehouse';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const stamp = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
-  const status = d => d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.warehouse_status || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
+  const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.warehouse_status || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
   function message(s, error = false) {
     clearTimeout(noticeTimer);
     const target = !admin && current ? $('scan-feedback') : $('notice');
@@ -117,7 +117,7 @@
     [['query','filter-query'],['date_from','filter-from'],['date_to','filter-to']].forEach(([field,id]) => { if ($(id).value) values[field] = $(id).value; });
     if (admin) {
       if ($('filter-status').value) values.status = $('filter-status').value;
-      values.issue_state = $('filter-issues').value; values.trash = $('filter-trash').value === 'true'; values.archived = $('filter-trash').value === 'archive';
+      values.issue_state = $('filter-issues').value; values.trash = $('filter-trash').value === 'true'; values.archived = $('filter-trash').value === 'archive'; values.shipped = $('filter-trash').value === 'shipped';
     }
     return values;
   }
@@ -128,7 +128,7 @@
     let saved; try { saved = JSON.parse(sessionStorage.getItem(filterKey()) || '{}'); } catch (_) { saved = {}; }
     const ids = {org_inn:'filter-org',scan_state:'filter-scans',query:'filter-query',status:'filter-status',warehouse_state:'filter-warehouse-state',date_from:'filter-from',date_to:'filter-to',issue_state:'filter-issues',trash:'filter-trash'};
     Object.entries(ids).forEach(([field,id]) => { if ($(id) && saved[field] != null) $(id).value = saved[field]; });
-    if (admin) $('filter-trash').value = saved.archived === true || saved.archived === 'true' ? 'archive' : saved.trash === true || saved.trash === 'true' ? 'true' : 'false';
+    if (admin) $('filter-trash').value = saved.shipped === true || saved.shipped === 'true' ? 'shipped' : saved.archived === true || saved.archived === 'true' ? 'archive' : saved.trash === true || saved.trash === 'true' ? 'true' : 'false';
     if (!$('filter-scans').value) $('filter-scans').value = 'all';
     loadingFilters=false;
   }
@@ -163,7 +163,7 @@
     const id=current.id, issue=selectedIssue.id;
     const data=await json(apiBase + '/documents/' + id + '/issues/' + issue + '/events' + (append && eventsBefore ? '?before=' + eventsBefore : ''));
     if (current?.id !== id || selectedIssue?.id !== issue) return;
-    const labels={policy_changed:'Правила отгрузки изменены',created:'Документ создан',started:'Операция запущена',reopened:'Возобновлена',codes_appended:'КМ дозагружены',scan_added:'КМ добавлен',scan_removed:'КМ удалён',edited:'Реквизиты изменены',check_started:'Проверка запущена',checked:'Проверка завершена',completed:'Документ завершён',deleted:'Документ удалён',restored:'Документ восстановлен',archived:'Документ отправлен в архив',unarchived:'Документ возвращён из архива',issue_reported:'Обращение отправлено',issue_resolved:'Обращение разобрано',invoice_synced:'Накладная обновлена из Excel',recipient_selected:'Выбран ИНН получателя',returned_to_warehouse:'Возвращён на склад',warehouse_return_acknowledged:'Склад прочитал ответ'};
+    const labels={shipped:'Отмечена отгруженной',shipment_cancelled:'Признак отгрузки снят',policy_changed:'Правила отгрузки изменены',created:'Документ создан',started:'Операция запущена',reopened:'Возобновлена',codes_appended:'КМ дозагружены',scan_added:'КМ добавлен',scan_removed:'КМ удалён',edited:'Реквизиты изменены',check_started:'Проверка запущена',checked:'Проверка завершена',completed:'Документ завершён',deleted:'Документ удалён',restored:'Документ восстановлен',archived:'Документ отправлен в архив',unarchived:'Документ возвращён из архива',issue_reported:'Обращение отправлено',issue_resolved:'Обращение разобрано',invoice_synced:'Накладная обновлена из Excel',recipient_selected:'Выбран ИНН получателя',returned_to_warehouse:'Возвращён на склад',warehouse_return_acknowledged:'Склад прочитал ответ'};
     const html=data.events.map(e => `<details class="wh-code"><summary>${esc(stamp(e.created_at))} · ${e.actor === 'admin' ? 'Администратор' : e.actor === 'sales' ? 'Менеджер ОП' : e.actor === 'system' ? 'Система' : 'Склад'} · ${esc(labels[e.action] || e.action)}</summary><pre>${esc(JSON.stringify(e.details,null,2))}</pre></details>`).join('');
     if (append) $('issue-events').insertAdjacentHTML('beforeend',html); else $('issue-events').innerHTML=html;
     eventsBefore=data.next_before; $('events-more').hidden=!eventsBefore; $('events-title').hidden=false;
@@ -193,7 +193,7 @@
   }
   function listPrefix() {
     if (!admin) return '';
-    return $('filter-trash').value === 'archive' ? 'Архив · ' : $('filter-trash').value === 'true' ? 'Корзина · ' : '';
+    return $('filter-trash').value === 'shipped' ? 'Отгруженные · ' : $('filter-trash').value === 'archive' ? 'Архив · ' : $('filter-trash').value === 'true' ? 'Корзина · ' : '';
   }
   function showSection() {
     updEditor?.setDocument(current);
@@ -475,21 +475,24 @@
     }
     if (admin) {
       updEditor.setDocument(d);
-      $('append-codes-panel').hidden = !!(d.deleted_at || d.archived_at || d.receipt_source);
+      $('append-codes-panel').hidden = !!(d.shipped_at || d.deleted_at || d.archived_at || d.receipt_source);
       $('append-codes-form').querySelector('button').disabled = !!d.checking || dirty;
-      $('start').hidden = d.status !== 'draft' || d.awaiting_invoice_inn; $('reopen').hidden = d.status !== 'completed' || !!d.archived_at;
+      $('mark-shipped').hidden = d.kind !== 'shipment' || !!d.deleted_at;
+      $('mark-shipped').textContent = d.shipped_at ? 'Снять признак отгрузки' : 'Отметить отгруженной';
+      $('mark-shipped').disabled = !!d.checking || !!d.split_locked;
+      $('start').hidden = !!d.shipped_at || d.status !== 'draft' || d.awaiting_invoice_inn; $('reopen').hidden = !!d.shipped_at || d.status !== 'completed' || !!d.archived_at;
       $('legacy-recipient-hint').hidden = !d.awaiting_invoice_inn || !!d.deleted_at || !!d.archived_at;
       $('export').hidden = d.status !== 'completed' || d.kind !== 'shipment';
       $('export-flarp').hidden = !d.scans.length || !!d.deleted_at;
       const scanned = new Set(d.scans.map(scan => scan.cis));
       $('missing-labels').hidden = !(d.kind === 'receipt' && d.status === 'active' && !d.deleted_at
         && !d.archived_at && d.check_current && !d.checking && result?.missing.some(code => !scanned.has(code.cis)));
-      $('archive-document').hidden = !!d.deleted_at || !!d.archived_at || d.status !== 'completed' || !d.check_current || !result?.ok || !!d.open_issues || !!d.pending_returns;
+      $('archive-document').hidden = !!d.shipped_at || !!d.deleted_at || !!d.archived_at || d.status !== 'completed' || !d.check_current || !result?.ok || !!d.open_issues || !!d.pending_returns;
       $('unarchive-document').hidden = !d.archived_at || !!d.deleted_at;
-      $('restore-document').hidden=!d.deleted_at; $('delete-document').hidden=!!d.deleted_at || !!d.archived_at;
+      $('restore-document').hidden=!d.deleted_at; $('delete-document').hidden=!!d.shipped_at || !!d.deleted_at || !!d.archived_at;
       $('show-issues').hidden=!d.issue_count;
       if (d.deleted_at) { $('start').hidden=true; $('reopen').hidden=true; $('export').hidden=true; }
-      $('save').disabled=!!d.deleted_at || !!d.archived_at || !!d.split_locked; $('strict-label').hidden = d.kind !== 'shipment'; $('strict').disabled = !!d.deleted_at || !!d.archived_at || !!d.split_locked || d.status === 'completed';
+      $('save').disabled=!!d.shipped_at || !!d.deleted_at || !!d.archived_at || !!d.split_locked; $('strict-label').hidden = d.kind !== 'shipment'; $('strict').disabled = !!d.shipped_at || !!d.deleted_at || !!d.archived_at || !!d.split_locked || d.status === 'completed';
       for (const id of ['start','reopen','archive-document','unarchive-document','delete-document','restore-document']) $(id).disabled = !!d.split_locked;
       $('append-codes-form').querySelector('button').disabled = !!d.split_locked || !!d.checking || dirty;
       if (!dirty) {
@@ -541,7 +544,7 @@
       else if (current) {
         const id = current.id, next = await json(apiBase + '/documents/' + id);
         if (current?.id === id) {
-          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision,d.splits,d.warehouse_state,d.warehouse_status,d.warehouse_visible]);
+          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.shipped_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision,d.splits,d.warehouse_state,d.warehouse_status,d.warehouse_visible]);
           const changed = signature(current) !== signature(next);
           current = next;
           if (!admin && next.status === 'completed' && (next.kind === 'receipt' || next.warehouse_visible === false)) {
@@ -976,6 +979,14 @@
       $('archive-number').value = ''; $('archive-confirm').disabled = true;
       $('archive-dialog').showModal();
     }
+    $('mark-shipped').onclick = () => action(async () => {
+      const target=current, shipped=!target.shipped_at;
+      if (!confirm((shipped ? 'Отметить отгруженной и скрыть накладную № ' : 'Снять признак отгрузки с накладной № ')+target.number+'?')) return;
+      await json(apiBase+'/documents/'+target.id+'/shipped', {method:'POST',
+        body:{version:target.version,revision:target.revision,shipped}});
+      if (!shipped) { $('filter-trash').value='false'; saveFilters(); }
+      await returnToDocuments(shipped ? 'Накладная отмечена отгруженной и скрыта. Она доступна в разделе «Отгруженные».' : 'Признак отгрузки снят.');
+    });
     $('archive-document').onclick = () => prepareArchive('archive');
     $('unarchive-document').onclick = () => prepareArchive('unarchive');
     $('archive-number').oninput = () => { $('archive-confirm').disabled = $('archive-number').value !== archiveTarget?.number; };

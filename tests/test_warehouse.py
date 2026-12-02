@@ -1940,3 +1940,66 @@ def test_bulk_flarp_does_not_require_quantity_pn_or_completed_status(clients, st
     assert response.status_code==200
     book=openpyxl.load_workbook(io.BytesIO(response.content))
     assert list(book.active.values)==[('InvoiceId','КМ'),(None,'01'+GTIN+'21INTRODUCEDQ100')]
+
+
+def test_admin_shipped_flag_hides_preserves_and_can_be_cleared(clients, store):
+    admin,worker=clients
+    d=document(store);add(store,d);d=store.get(d['id'])
+    path='/api/admin/warehouse/documents/'+d['id']+'/shipped'
+    body={'version':d['version'],'revision':d['revision'],'shipped':True}
+    assert worker.post(path,json=body).status_code==403
+    headers={'X-Admin-Key':'test-admin'}
+    response=admin.post(path,headers=headers,json=body)
+    assert response.status_code==200
+    shipped=response.json()
+    assert shipped['shipped_at'] and shipped['status']=='active'
+    assert shipped['scans']==d['scans'] and not shipped['deleted_at'] and not shipped['archived_at']
+    assert not shipped['warehouse_visible'] and not shipped['can_complete']
+    assert not store.list() and not store.list(admin=True)
+    assert [item['id'] for item in store.list(admin=True,shipped=True)]==[d['id']]
+    assert worker.get('/api/warehouse/documents/'+d['id']).status_code==404
+    assert worker.post('/api/warehouse/documents/'+d['id']+'/check').status_code==404
+    assert admin.get('/api/admin/warehouse/documents',headers=headers,params={'shipped':'true'}).json()['documents'][0]['id']==d['id']
+    assert WarehouseStore(store.path).get(d['id'])['shipped_at']==shipped['shipped_at']
+    with pytest.raises(WarehouseError):add(store,d,code('INTRODUCEDQ200'))
+    assert admin.post(path,headers=headers,json={**body,'shipped':False}).status_code==409
+    response=admin.post(path,headers=headers,json={'version':shipped['version'],'revision':shipped['revision'],'shipped':False})
+    assert response.status_code==200 and response.json()['shipped_at'] is None
+    assert store.list()[0]['id']==d['id']
+
+
+def test_shipped_invoice_reimport_cannot_reopen_or_change_scans(store):
+    from shipment_bulk import import_bulk
+    from test_shipment_bulk import excel,row
+    report=import_bulk(store,excel(row(invoice=8356430)))
+    key=report['results'][0]['document_id'];d=store.get(key)
+    add(store,d);d=store.get(key)
+    shipped=store.set_shipped(key,d['version'],d['revision'],True)
+    report=import_bulk(store,excel(row(invoice=8356430,quantity=200)))
+    assert report['results'][0]['status']=='skipped'
+    assert store.get(key)==shipped
+    from warehouse_coordinator import WarehouseCoordinator
+    coordinator=WarehouseCoordinator(lambda:store,lambda:None,quiet_seconds=0)
+    asyncio.run(coordinator.process(key))
+    assert store.get(key)==shipped
+
+
+def test_shipped_flag_rejects_receipts_and_check_in_progress(store):
+    d=document(store,'receipt')
+    with pytest.raises(WarehouseError):store.set_shipped(d['id'],d['version'],d['revision'],True)
+    d=document(store)
+    with store.connection(True) as c:
+        c.execute('UPDATE warehouse_documents SET check_id=?,check_until=? WHERE id=?',('lease',9999999999,d['id']))
+    with pytest.raises(WarehouseError,match='завершения проверки'):
+        store.set_shipped(d['id'],d['version'],d['revision'],True)
+
+
+def test_shipped_completed_document_keeps_exports_and_original_result(store,svc):
+    d=document(store);add(store,d)
+    asyncio.run(check_document(store,svc,d['id']));d=store.complete(d['id'])
+    shipped=store.set_shipped(d['id'],d['version'],d['revision'],True)
+    assert shipped['status']=='completed' and shipped['check_current']
+    assert shipped['result']==d['result'] and shipped['completed_at']==d['completed_at']
+    assert export_flarp(shipped) and export_shipment(shipped)
+    from upd_xml import check_document as check_xml
+    check_xml(shipped)

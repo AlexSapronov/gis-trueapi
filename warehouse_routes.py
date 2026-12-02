@@ -73,6 +73,10 @@ class DocumentVersion(BaseModel):
     revision: int = Field(ge=0)
 
 
+class ShipmentBody(DocumentVersion):
+    shipped: bool
+
+
 class ArchiveBody(DocumentVersion):
     confirmation: str = Field(min_length=1, max_length=300)
 
@@ -98,6 +102,7 @@ class AdminFilters(WarehouseFilters):
     issue_state: Literal['all','open','closed','none'] = 'all'
     trash: bool = False
     archived: bool = False
+    shipped: bool = False
 
 
 class ReportBody(BaseModel):
@@ -123,7 +128,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     def visible(document_id):
         d = store_getter().get(document_id)
-        if d['status'] == 'draft' or d['archived_at']:
+        if d['status'] == 'draft' or d['archived_at'] or d['shipped_at']:
             raise WarehouseError('Документ недоступен складу', 404)
         return d
 
@@ -403,6 +408,10 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @admin.post('/documents/{document_id}/restore')
     def restore_document(document_id: str, body: DocumentVersion):
         return store_getter().restore(document_id,body.version,body.revision)
+
+    @admin.post('/documents/{document_id}/shipped')
+    def mark_shipped(document_id: str, body: ShipmentBody):
+        return store_getter().set_shipped(document_id, body.version, body.revision, body.shipped)
 
     @admin.post('/documents/{document_id}/archive')
     def archive_document(document_id: str, body: ArchiveBody):
