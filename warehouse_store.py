@@ -154,6 +154,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
             if 'deleted_at' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN deleted_at TEXT')
+            if 'shipped_at' not in columns:
+                c.execute('ALTER TABLE warehouse_documents ADD COLUMN shipped_at TEXT')
             if 'archived_at' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN archived_at TEXT')
             if 'gtd_required' not in columns:
@@ -210,6 +212,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
 
     @staticmethod
     def _active(d):
+        if d.get('shipped_at'):
+            raise WarehouseError('Накладная отмечена отгруженной', 409)
         if d['archived_at']:
             raise WarehouseError('Документ находится в архиве', 409)
         if d['status'] != 'active':
@@ -367,6 +371,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         with self.connection(True) as c:
             self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
+            if d.get('shipped_at'):
+                raise WarehouseError('Сначала снимите признак отгрузки', 409)
             if d['archived_at']:
                 raise WarehouseError('Сначала верните документ из архива', 409)
             if d['check_id'] and (d['check_until'] or 0) > time.time():
@@ -484,6 +490,10 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 self._assert_split_unlocked(c, document_id)
             if d and d['deleted_at']:
                 raise WarehouseError('Задание удалено; сначала восстановите его вручную', 409)
+
+            if d and d.get('shipped_at'):
+                return dict(status='skipped', document_id=document_id, gtd_state=d['gtd_state'],
+                            message='Накладная отмечена отгруженной; снимите признак перед обновлением')
 
             recipient_inn = header['recipient_inn']
 
@@ -633,7 +643,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                                      and not any(item['state'] == 'failed' for item in locked_splits))
         gtd_ok = (not d['gtd_required'] or
                   (d['gtd_state'] == 'ready' and d['result'] and (d['result'].get('gtd') or {}).get('ok')))
-        d['can_complete'] = (not d['scan_rejection'] and d['status'] == 'active' and not d['deleted_at'] and not d['archived_at'] and not d['checking'] and
+        d['can_complete'] = (not d['scan_rejection'] and d['status'] == 'active' and not d['deleted_at'] and not d['archived_at'] and not d['shipped_at'] and not d['checking'] and
                              d['check_current'] and d['result']['ok'] and gtd_ok and not split_blocked)
         d.pop('check_id', None)
         d.pop('check_until', None)
@@ -644,15 +654,17 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             return self._snapshot(c, document_id, include_deleted)
 
     def list(self, admin=False, kind=None, org_inn=None, scan_state='all', status=None,
-             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False, warehouse_state=None):
+             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False, warehouse_state=None, shipped=False):
         with self.connection() as c:
             c.create_function('casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
             if admin and trash:
                 section = 'deleted_at IS NOT NULL'
+            elif admin and shipped:
+                section = 'deleted_at IS NULL AND shipped_at IS NOT NULL'
             elif admin and archived:
                 section = 'deleted_at IS NULL AND archived_at IS NOT NULL'
             else:
-                section = 'deleted_at IS NULL AND archived_at IS NULL'
+                section = 'deleted_at IS NULL AND archived_at IS NULL AND shipped_at IS NULL'
             clauses, args = [section], []
             if not admin:
                 clauses.append("(status = 'active' OR (kind='shipment' AND status='completed'))")
@@ -708,6 +720,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         with self.connection(True) as c:
             self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
+            if d.get('shipped_at'):
+                raise WarehouseError('Сначала снимите признак отгрузки', 409)
             if d['archived_at']:
                 raise WarehouseError('Сначала верните документ из архива', 409)
             if d['version'] != version or d['revision'] != revision:
@@ -731,6 +745,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
     def _start(self, c, document_id, reopen=False, actor='admin'):
         d = self._doc(c, document_id)
         self._assert_split_unlocked(c, document_id)
+        if d.get('shipped_at'):
+            raise WarehouseError('Сначала снимите признак отгрузки', 409)
         if d['archived_at']:
             raise WarehouseError('Сначала верните документ из архива', 409)
         if d['status'] != ('completed' if reopen else 'draft'):
@@ -914,6 +930,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         with self.connection(True) as c:
             self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
+            if d.get('shipped_at'):
+                raise WarehouseError('Сначала снимите признак отгрузки', 409)
             if d['archived_at']:
                 raise WarehouseError('Сначала верните документ из архива', 409)
             if d['version'] != version or (revision is not None and d['revision'] != revision):
@@ -975,6 +993,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
     def fill_pns(self, document_id, pns):
         with self.connection(True) as c:
             d = self._doc(c, document_id)
+            if d.get('shipped_at'):
+                raise WarehouseError('Сначала снимите признак отгрузки', 409)
             if d['archived_at']:
                 raise WarehouseError('Документ находится в архиве', 409)
             changed = 0
@@ -998,6 +1018,24 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             self._event(c, document_id, 'completed', {'automatic':True} if automatic else {}, actor='system' if automatic else 'warehouse')
         return self.get(document_id)
 
+    def set_shipped(self, document_id, version, revision, shipped):
+        with self.connection(True) as c:
+            self._assert_split_unlocked(c, document_id)
+            d = self._snapshot(c, document_id)
+            if d['kind'] != 'shipment':
+                raise WarehouseError('Признак отгрузки доступен только для отгрузок', 409)
+            if (d['version'], d['revision']) != (version, revision):
+                raise WarehouseError('Документ изменён. Обновите карточку.', 409)
+            if d['checking']:
+                raise WarehouseError('Дождитесь завершения проверки КМ', 409)
+            if bool(d['shipped_at']) == shipped:
+                return d
+            ts = now()
+            c.execute('UPDATE warehouse_documents SET shipped_at=?,updated_at=?,revision=revision+1 WHERE id=?',
+                      (ts if shipped else None, ts, document_id))
+            self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled', actor='admin')
+        return self.get(document_id)
+
     def archive(self, document_id, version, revision, confirmation):
         """Archive a completed, error-free document without external GIS MT changes."""
         with self.connection(True) as c:
@@ -1007,6 +1045,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 raise WarehouseError('Для подтверждения введите точный номер накладной')
             if d['version'] != version or d['revision'] != revision:
                 raise WarehouseError('Документ изменён. Обновите карточку.', 409)
+            if d.get('shipped_at'):
+                raise WarehouseError('Сначала снимите признак отгрузки', 409)
             if d['archived_at']:
                 raise WarehouseError('Документ уже находится в архиве', 409)
             result = d['result']

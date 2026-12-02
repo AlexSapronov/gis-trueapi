@@ -79,7 +79,7 @@ def attach_stage(document):
 
 
 def visible_to_worker(document, at=None):
-    if document.get('deleted_at') or document.get('archived_at') or document['status'] == 'draft':
+    if document.get('shipped_at') or document.get('deleted_at') or document.get('archived_at') or document['status'] == 'draft':
         return False
     if document['kind'] == 'receipt':
         return document['status'] == 'active'

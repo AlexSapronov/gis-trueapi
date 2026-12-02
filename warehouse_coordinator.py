@@ -35,7 +35,7 @@ class WarehouseCoordinator:
         store,service=self.store_getter(),self.service_getter()
         try:
             doc=store.get(document_id)
-            if doc['status']!='active' or doc['checking'] or doc.get('scan_rejection'):
+            if doc['status']!='active' or doc.get('shipped_at') or doc['checking'] or doc.get('scan_rejection'):
                 return
             if doc['can_complete'] and not doc.get('open_issues') and not doc.get('pending_returns'):
                 store.complete(document_id,ready_at=doc.get('result_at'),automatic=True)
@@ -64,7 +64,7 @@ class WarehouseCoordinator:
         store=self.store_getter()
         with store.connection() as connection:
             rows=connection.execute("""SELECT id,updated_at FROM warehouse_documents d
-                WHERE kind='shipment' AND status='active' AND deleted_at IS NULL AND archived_at IS NULL
+                WHERE kind='shipment' AND status='active' AND deleted_at IS NULL AND archived_at IS NULL AND shipped_at IS NULL
                   AND (EXISTS(SELECT 1 FROM warehouse_scans s WHERE s.document_id=d.id)
                        OR EXISTS(SELECT 1 FROM warehouse_splits s WHERE s.document_id=d.id))
                   AND NOT EXISTS(SELECT 1 FROM warehouse_scan_rejections r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL)
