@@ -57,6 +57,7 @@ jobs:
           python tests/browser_pn_receipt.py
           python tests/browser_admin.py
           python tests/browser_scan_labels.py
+          python tests/browser_upd_batch.py
         env:
           GIS_MODE: mock
 

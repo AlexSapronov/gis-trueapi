@@ -1,0 +1,21 @@
+<section id="upd-batch-panel" class="wh-card" hidden>
+<span class="wh-eyebrow">Бухгалтерия · XML УПД</span><h2>Пакет XML</h2>
+<p class="wh-muted">Добавьте неподписанные XML УПД 5.03. Отгрузки подбираются по номеру бухнакладной и ИНН сторон, затем по составу и количеству. Неоднозначные совпадения можно уточнить здесь.</p>
+<fieldset id="upd-batch-fields">
+<form id="upd-batch-upload"><div id="upd-batch-drop" class="wh-upload-drop"><p>Перетащите XML-файлы сюда или выберите их ниже.</p><label>XML-файлы <input id="upd-batch-files" type="file" accept=".xml" multiple required></label></div>
+<p class="wh-muted">До 100 файлов, 10 МБ на файл, всего до 50 МБ.</p>
+<div class="wh-toolbar"><button class="btn" type="submit">Загрузить и подобрать отгрузки</button><button class="btn" type="reset">Очистить выбор файлов</button></div></form>
+<div class="wh-toolbar"><label><input id="upd-batch-gtd" type="checkbox"> Получать и подставлять ГТД из ЧЗ</label>
+<label><input id="upd-batch-save-links" type="checkbox" checked> Запоминать сопоставления, включая «Без маркировки»</label></div>
+<div class="wh-toolbar"><button id="upd-batch-prepare" class="btn primary" type="button" disabled>Заполнить XML пакета</button>
+<button id="upd-batch-download" class="btn" type="button" disabled>Скачать готовые XML · ZIP</button>
+<button id="upd-batch-reload" class="btn" type="button">Загрузить сохранённое состояние</button></div>
+<p id="upd-batch-status" role="status" aria-live="polite"></p>
+<div id="upd-batch-results"></div>
+</fieldset>
+</section>
+<dialog id="upd-batch-shipped-dialog"><h2>Отметить отгруженными?</h2>
+<p>Заполненные XML переданы браузеру для скачивания. Отметить отгруженными накладные, все коды которых вошли в эти файлы?</p>
+<div id="upd-batch-shipped-list"></div><p id="upd-batch-partial" class="wh-stale"></p><p id="upd-batch-ship-error" class="wh-bad" role="alert"></p>
+<div class="wh-toolbar"><button id="upd-batch-ship" class="btn primary" type="button">Да, отметить отгруженными</button><button id="upd-batch-ship-later" class="btn" type="button">Не сейчас</button></div>
+</dialog>

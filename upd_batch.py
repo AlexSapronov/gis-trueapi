@@ -1,0 +1,275 @@
+"""Match accounting XMLs to checked warehouse codes and deliver exact manifests."""
+import asyncio
+from collections import Counter, defaultdict
+import io
+import json
+from pathlib import PurePosixPath
+import uuid
+import zipfile
+
+from upd_xml import parse_xml, parties, inspect_xml, decimal, check_document
+from upd_prepare import prepare_output
+from warehouse_store import WarehouseError
+
+
+def check_source(doc):
+    check_document(doc)
+    if (doc.get('archived_at') or doc.get('shipped_at') or doc.get('checking') or doc.get('split_locked')
+            or doc.get('scan_rejection') or doc.get('open_issues') or doc.get('pending_returns') or not doc['scans']
+            or (doc.get('gtd_required') and (doc.get('gtd_state')!='ready' or not (doc['result'].get('gtd') or {}).get('ok')))):
+        raise WarehouseError('Отгрузка № '+doc['number']+' пока не готова к XML либо уже отгружена/архивирована',409)
+
+
+def validate_sources(store,c,selection):
+    documents=[]
+    for item in selection:
+        doc=store._snapshot(c,item['document_id'],include_deleted=True)
+        if [doc['version'],doc['revision']]!=[item['version'],item['revision']]:
+            raise WarehouseError('Отгрузка № '+doc['number']+' изменилась. Повторите загрузку пакета.',409)
+        check_source(doc)
+        if item.get('policy_action') is not None and item['policy_action']!=(doc.get('marking_policy') or {}).get('action'):
+            raise WarehouseError('Сценарий работы с КМ покупателя изменился. Повторите загрузку пакета.',409)
+        if not set(item['scan_ids']) <= {s['id'] for s in doc['scans']}:
+            raise WarehouseError('Сканы отгрузки изменились',409)
+        documents.append(doc)
+    return documents
+
+
+def selection(doc,scan_ids=None):
+    return dict(document_id=doc['id'],number=doc['number'],version=doc['version'],revision=doc['revision'],
+                policy_action=(doc.get('marking_policy') or {}).get('action'),
+                scan_ids=scan_ids if scan_ids is not None else [s['id'] for s in doc['scans']])
+
+
+def virtual_document(documents,selected):
+    sources={item['document_id']:set(item['scan_ids']) for item in selected}
+    first=documents[0]
+    lines={};scans=[];codes=[]
+    for doc in documents:
+        check_source(doc)
+        if (doc['org_inn'],doc['recipient_inn'])!=(first['org_inn'],first['recipient_inn']):
+            raise WarehouseError('У выбранных отгрузок разные ИНН сторон')
+        pns={l['gtin']:l['pn'].strip() for l in doc['lines'] if l['gtin']}
+        details={item['scan_id']:item for item in doc['result']['codes']}
+        for scan in doc['scans']:
+            if scan['id'] not in sources[doc['id']]:continue
+            key=scan.get('document_gtin') or scan['gtin'];pn=pns.get(key,'');detail=details.get(scan['id'],{})
+            qty=detail.get('quantity')
+            if not pn or detail.get('errors') or type(qty) is not int or qty<=0:
+                raise WarehouseError('Нет проверенного PN/количества для скана из отгрузки № '+doc['number'])
+            if key in lines and lines[key]['pn']!=pn:
+                raise WarehouseError('Один GTIN имеет разные PN в выбранных отгрузках')
+            line=lines.setdefault(key,dict(gtin=key,pn=pn,quantity=0));line['quantity']+=qty
+            scans.append({**scan,'source_document_id':doc['id']});codes.append(detail)
+    if not scans:raise WarehouseError('Нет проверенных КМ для XML')
+    return {**first,'id':'batch','lines':list(lines.values()),'scans':scans,'result':dict(ok=True,codes=codes)}
+
+
+def accounting_parts(doc,links):
+    """Replay the already checked FIFO order, retaining the accounting Number."""
+    rows=doc['gtd_rows']
+    if Counter((str(r['good_id']),r['declaration'],r['quantity']) for r in rows)!=Counter(
+            (str(r['good_id']),r['declaration'],r['quantity']) for r in links):
+        return None
+    from warehouse_service import split_scan_identity
+    pending=list(links);targets=defaultdict(list)
+    for row in rows:
+        match=next((i for i,l in enumerate(pending) if (str(l['good_id']),l['declaration'],l['quantity'])==
+                    (str(row['good_id']),row['declaration'],row['quantity'])),None)
+        if match is None:return None
+        link=pending.pop(match)
+        if not link.get('number'):return None
+        targets[row['gtin']].append([link['number'],row['quantity']])
+    ordering={}
+    for split in doc['splits']:
+        for index,item in enumerate(split.get('expected_codes') or []):
+            ordering[split_scan_identity(item['cis'])]=(split.get('source_scanned_at') or split['created_at'],split['created_at'],index)
+    details={r['scan_id']:r for r in (doc['result'] or {}).get('codes',[])}
+    scans=defaultdict(list)
+    for scan in doc['scans']:scans[scan.get('document_gtin') or scan['gtin']].append(scan)
+    result=defaultdict(list)
+    for gtin,items in scans.items():
+        groups=targets.get(gtin,[]);index=0
+        items.sort(key=lambda s:ordering.get(s['cis'],(s['scanned_at'],'',-1)))
+        for scan in items:
+            qty=details.get(scan['id'],{}).get('quantity')
+            if index>=len(groups) or type(qty) is not int or qty<=0 or qty>groups[index][1]:return None
+            result[groups[index][0]].append(scan['id']);groups[index][1]-=qty
+            if groups[index][1]==0:index+=1
+        if index!=len(groups):return None
+    if any(gtin not in scans for gtin in targets):return None
+    return result
+
+
+def inspection(content,doc,aliases,documents):
+    info=inspect_xml(content,doc,aliases)
+    unmarked={l['pn'].strip() for d in documents for l in d['lines'] if not l['gtin']}
+    for row in info['rows']:
+        if not row['source'] and row['pn'] in unmarked:
+            row.update(unmarked=True,source='composition-unmarked')
+    return info
+
+
+def default_mapping(info,overrides=None):
+    mapping={}
+    for row in info['rows']:
+        if row['unmarked']:mapping[row['id']]=None
+        elif row['target_pn']:mapping[row['id']]=row['target_pn']
+    mapping.update(overrides or {})
+    return mapping
+
+
+def composition_matches(info):
+    totals=Counter()
+    mapping=default_mapping(info)
+    if len(mapping)!=len(info['rows']):return False
+    for row in info['rows']:
+        if mapping[row['id']] is not None:
+            value=decimal(row['quantity'],'Количество XML')
+            if value<=0 or value!=int(value):return False
+            totals[mapping[row['id']]]+=int(value)
+    return totals==Counter({item['pn']:item['quantity'] for item in info['choices']})
+
+
+def analyse(store,content,manual_ids=None):
+    root=parse_xml(content);seller,buyer=parties(root);number=root.find('Документ/СвСчФакт').get('НомерДок')
+    aliases=store.upd_aliases(seller)
+    with store.connection() as c:
+        documents=[store._snapshot(c,row['id'],include_deleted=True) for row in c.execute(
+            "SELECT id FROM warehouse_documents WHERE kind='shipment' AND org_inn=? AND recipient_inn=? ORDER BY created_at,id",(seller,buyer))]
+        # Keep the newest nonempty link set matching the current parties/breakdown.
+        reports=[json.loads(r['report']) for r in c.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC')]
+    linked=defaultdict(list)
+    for report in reports:
+        for item in report['results']:
+            if (item.get('status') in ('created','updated','unchanged') and item.get('accounting_links')
+                    and (item.get('org_inn'),item.get('recipient_inn'))==(seller,buyer)):
+                linked[item.get('document_id')].append(item)
+    ready=[]
+    for doc in documents:
+        try:check_source(doc);ready.append(doc)
+        except WarehouseError:pass
+    candidates=[dict(id=d['id'],number=d['number'],date=d['date'],codes=len(d['scans'])) for d in ready]
+    base=dict(number=number,seller_inn=seller,buyer_inn=buyer,candidates=candidates,selection=[],info=None)
+    selected=[];method=''
+    if manual_ids is not None:
+        if not manual_ids or len(set(manual_ids))!=len(manual_ids):raise WarehouseError('Выберите отгрузки без повторов')
+        by_id={d['id']:d for d in ready}
+        if any(i not in by_id for i in manual_ids):raise WarehouseError('Выбранная отгрузка недоступна или ИНН сторон не совпадают',409)
+        selected=[selection(by_id[i]) for i in manual_ids];method='Выбрано вручную'
+    else:
+        parts={};blocked=set()
+        for doc in documents:
+            for item in linked.get(doc['id'],[]):
+                if (number in {l.get('number') for l in item['accounting_links']} and doc not in ready
+                        and Counter((str(r['good_id']),r['declaration'],r['quantity']) for r in doc['gtd_rows'])==Counter(
+                            (str(l['good_id']),l['declaration'],l['quantity']) for l in item['accounting_links'])):
+                    blocked.add(doc['number']);break
+                mapped=accounting_parts(doc,item['accounting_links'])
+                if mapped is None:continue
+                if number in mapped:
+                    if doc not in ready:blocked.add(doc['number'])
+                    else:parts[doc['id']]=mapped[number]
+                break
+        if blocked:
+            return {**base,'message':'Связанные отгрузки ещё не готовы: '+', '.join(sorted(blocked))}
+        if parts:
+            selected=[selection(d,parts[d['id']]) for d in ready if d['id'] in parts];method='Номер бух. накладной и ИНН'
+        else:
+            matches=[]
+            for doc in ready:
+                try:
+                    chosen=[selection(doc)];virtual=virtual_document([doc],chosen)
+                    info=inspection(content,virtual,aliases,[doc])
+                    if composition_matches(info):matches.append(chosen)
+                except WarehouseError:continue
+            if len(matches)==1:selected=matches[0];method='Состав, количество и ИНН'
+            elif len(matches)>1:return {**base,'message':'Несколько отгрузок с одинаковым составом. Выберите нужную.'}
+            else:return {**base,'message':'Автоматическое совпадение не найдено. Выберите отгрузки и сопоставьте строки.'}
+    docs=[d for d in ready if d['id'] in {item['document_id'] for item in selected}]
+    virtual=virtual_document(docs,selected);info=inspection(content,virtual,aliases,docs)
+    reason=info['withdrawal_reason'];policy=virtual.get('marking_policy') or {}
+    if policy.get('action')=='transfer':reason=''
+    elif policy.get('action')=='withdraw' and reason not in ('1','2','3','4'):reason='choose'
+    elif reason is None:reason='keep'
+    return {**base,'selection':selected,'info':info,'method':method,'reason':reason,'policy':policy,'message':''}
+
+
+async def prepare_file(store,service,batch_id,file_id,mapping,fill_gtd,save_links,reason):
+    lease=store.upd_batch_begin(batch_id,file_id)
+    if lease is None:return
+    try:
+        item=store.upd_batch_file(batch_id,file_id)
+        meta=item['meta']
+        if not meta.get('selection'):
+            meta=await asyncio.to_thread(analyse,store,item['source'])
+            store.upd_batch_draft(file_id,lease,meta)
+            if not meta.get('selection'):raise WarehouseError(meta.get('message') or 'Выберите отгрузки для XML')
+        with store.connection() as c:docs=validate_sources(store,c,meta['selection'])
+        virtual=virtual_document(docs,meta['selection'])
+        info=inspection(item['source'],virtual,store.upd_aliases(virtual['org_inn']),docs)
+        meta['info']=info
+        selected=default_mapping(info,mapping)
+        meta['mapping']=selected
+        store.upd_batch_draft(file_id,lease,meta)
+        if set(selected)!={r['id'] for r in info['rows']}:
+            store.upd_batch_finish(batch_id,file_id,lease,meta,None,None,[],{},'Сопоставьте все строки XML, включая немаркируемые')
+            return
+        if reason=='auto':reason=meta['reason']
+        if reason=='choose':raise WarehouseError('Выберите причину вывода из оборота')
+        result,output,filename,aliases,used=await prepare_output(service,item['source'],virtual,selected,fill_gtd,save_links,None if reason=='keep' else reason)
+        meta['result']=result
+        claims=[dict(document_id=s['source_document_id'],scan_id=s['id'],cis=s['cis']) for s in used]
+        store.upd_batch_finish(batch_id,file_id,lease,meta,output,filename,claims,aliases,
+                              '' if output is not None else result.get('message','Требуется проверка границ КМ/ГТД'))
+    except WarehouseError as exc:
+        store.upd_batch_fail(file_id,lease,exc.message)
+    except BaseException:
+        store.upd_batch_fail(file_id,lease,'Подготовка XML прервана. Повторите попытку.')
+        raise
+
+
+def download_batch(store,batch_id):
+    job=store.upd_batch_get(batch_id,files=True)
+    ready=[f for f in job['files'] if f['status']=='ready']
+    if not ready:raise WarehouseError('В пакете нет заполненных XML',409)
+    documents={};used=defaultdict(set)
+    for item in ready:
+        for source in item['meta']['selection']:
+            if source['document_id'] in documents and [documents[source['document_id']][key] for key in ('version','revision')]!=[source[key] for key in ('version','revision')]:
+                raise WarehouseError('Версии исходной отгрузки различаются',409)
+            documents[source['document_id']]=dict(source)
+        for claim in item['claims']:used[claim['document_id']].add(claim['scan_id'])
+    for key,item in documents.items():item['scan_ids']=sorted(used[key])
+    with store.connection(True) as c:
+        proofs=defaultdict(list)
+        for row in c.execute('SELECT manifest FROM upd_batch_downloads WHERE batch_id=? AND shipped_at IS NOT NULL',(batch_id,)):
+            old=json.loads(row['manifest']);file_ids={f['id'] for f in old['files']}
+            for item in old['eligible']:proofs[item['document_id']].append((item,file_ids))
+        active=[];already=[]
+        for item in documents.values():
+            doc=store._snapshot(c,item['document_id'],include_deleted=True)
+            referring={f['id'] for f in ready if any(claim['document_id']==doc['id'] for claim in f['claims'])}
+            delivered=any((prior['version'],prior['revision'])==(item['version'],item['revision'])
+                          and referring<=file_ids for prior,file_ids in proofs[doc['id']])
+            if (delivered and doc.get('shipped_at') and doc['version']==item['version']
+                    and doc['revision']==item['revision']+1 and not doc.get('deleted_at') and not doc.get('archived_at')):
+                already.append(item)
+            else:active.append(item)
+        docs=validate_sources(store,c,active)
+        eligible=[];partial=[]
+        for doc in docs:
+            item=documents[doc['id']]
+            (eligible if used[doc['id']]=={s['id'] for s in doc['scans']} else partial).append(item)
+        manifest=dict(documents=active,eligible=eligible,partial=partial,already_shipped=already,
+                      files=[dict(id=f['id'],name=f['filename']) for f in ready])
+        download_id=uuid.uuid4().hex
+        c.execute('INSERT INTO upd_batch_downloads(id,batch_id,manifest) VALUES (?,?,?)',
+                  (download_id,batch_id,json.dumps(manifest,ensure_ascii=False)))
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as archive:
+        for item in ready:
+            archive.writestr(PurePosixPath(item['filename'].replace('\\','/')).name,item['output'])
+        report='\n'.join(f"{f['name']}: {'Готово' if f['status']=='ready' else f['message'] or f['status']}" for f in job['files'])
+        archive.writestr('Отчёт.txt',report.encode('utf-8'))
+    return buf.getvalue(),download_id

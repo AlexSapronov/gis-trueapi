@@ -15,7 +15,7 @@
     if ([...$('document-sort').options].some(o => o.value === savedSort)) $('document-sort').value = savedSort;
   } catch (_) { /* Preferences are optional on restricted TSD browsers. */ }
   const requestedSection = new URLSearchParams(location.search).get('section');
-  let section = admin && ['token','settings','gtd','gtd-excel','import','policies'].includes(requestedSection) ? requestedSection : 'documents';
+  let section = admin && ['token','settings','gtd','gtd-excel','import','policies','upd-batch'].includes(requestedSection) ? requestedSection : 'documents';
   let returnRequestId = null;
   let listSerial = 0, loadingFilters = false, filterTimer, reportSnapshot = null, selectedIssue = null, eventsBefore = null;
   let tokenOrganizations = [], defaultReceiptOrg = '', deletion = null, archiveTarget = null;
@@ -43,7 +43,7 @@
   function navigationDraft() {
     return dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty()
       || (admin && $('division-organizations').value !== $('division-organizations').defaultValue)
-      || scanLabels?.hasDraft() || gtdBusy || kmReport?.uploading || gtdExcel?.uploading || gtdExcel?.catalogBusy || updEditor?.hasDraft()
+      || batchUpd?.hasDraft() || scanLabels?.hasDraft() || gtdBusy || kmReport?.uploading || gtdExcel?.uploading || gtdExcel?.catalogBusy || updEditor?.hasDraft()
       || (admin && ['import-file','import-number','import-date','bulk-shipment-file','bulk-gtd-file','marking-policy-file','append-codes-file','gtd-code','km-report-file','gtd-excel-file','gtd-catalog-file']
         .some(id => !!$(id)?.value));
   }
@@ -99,10 +99,12 @@
     if (m) filename = decodeURIComponent(m[1]);
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return {downloadId:r.headers.get('X-Upd-Download-Id')};
   }
   const updEditor = admin ? new UpdEditor({request, json, download}) : null;
   const kmReport = admin ? new KmReport({json, download}) : null;
   const gtdExcel = admin ? new GtdExcel({json, download}) : null;
+  const batchUpd = admin ? new BatchUpd({json,download}) : null;
   const scanLabels = admin ? new ScanLabels({json, download, action, message, getDocument:() => current}) : null;
   function pendingKey() { return current ? 'warehouse-unsent-' + current.id : ''; }
   function savePending() {
@@ -241,7 +243,7 @@
       : 'Для товара без маркировки оставьте GTIN пустым и заполните PN и количество. Такие позиции показываются справочно и не проверяются по КМ.';
     updateReceiptImport();
     const panels = {token:'token-panel',settings:'application-settings',gtd:'gtd-panel',
-      'gtd-excel':'gtd-excel-panel',import:'import-box',policies:'policies-panel'};
+      'gtd-excel':'gtd-excel-panel',import:'import-box',policies:'policies-panel','upd-batch':'upd-batch-panel'};
     Object.entries(panels).forEach(([name,id]) => { $(id).hidden = section !== name; });
     const documents = section === 'documents';
     $('document-list').hidden = !documents || !!current;
@@ -285,6 +287,7 @@
     if (next === 'settings') await settingsEditor.load();
     if (next === 'policies') await policyStatus();
     if (next === 'gtd') $('gtd-code').focus();
+    if (next === 'upd-batch') await batchUpd.resume(true);
   }
 
   async function tokenStatus() {
@@ -324,6 +327,7 @@
     else if (section === 'token') await tokenStatus();
     else if (section === 'policies') await policyStatus();
     $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';
+    if (section === 'upd-batch') await batchUpd.resume(true);
     gtdExcel.resume();
     kmReport.resume();
     showSection();
