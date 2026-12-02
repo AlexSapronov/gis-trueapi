@@ -17,8 +17,10 @@ from models import AppError, ErrorCategory
 from buildinfo import get_build_id, get_static_version
 from config import settings
 from organizations import registry
+from datamatrix import parse as parse_km
 from warehouse_excel import MAX_FILE_SIZE, export_shipment, export_flarp, export_flarp_many, scan_data, template, import_xlsx
 from warehouse_labels import missing_receipt_pdf
+from warehouse_scan_labels import scan_history, public_entry, find_scan_label, scan_label_pdf
 from warehouse_service import check_document, import_document, split_needs_refresh, select_split_source, add_warehouse_scan
 from warehouse_store import WarehouseError
 from warehouse_division.errors import DivisionError
@@ -40,6 +42,11 @@ class FlarpExportBody(BaseModel):
 
 class ScanSettingsBody(BaseModel):
     enabled: bool
+
+
+class ScanLabelBody(BaseModel):
+    pn: str | None = Field(default=None, max_length=1000)
+    quantity: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
 
 
 class IsolationBody(BaseModel):
@@ -566,6 +573,38 @@ def install_warehouse(app, service_getter, store_getter, templates):
             raise WarehouseError('Накладная изменилась во время выгрузки; повторите скачивание', 409)
         number = re.sub(r'[^\w.-]', '_', d['number'])[:100]
         return xlsx_response(content, 'Flarp_' + number + '.xlsx')
+
+    @admin.get('/documents/{document_id}/scan-history')
+    def document_scan_history(document_id: str, query: str = Query('', max_length=4096),
+                              errors_only: bool = False, offset: int = Query(0, ge=0),
+                              limit: int = Query(100, ge=1, le=200)):
+        _, entries = scan_history(store_getter(), document_id)
+        query = query.strip().casefold()
+        parsed = parse_km(query)
+        needles = {query}
+        if parsed.structure_valid:
+            needles.update((parsed.normalized_cis.casefold(), parsed.api_cis.casefold()))
+        entries = [entry for entry in entries if (not errors_only or entry['errors']) and
+                   (not query or any(needle in ' '.join(str(entry[key]) for key in ('cis','gtin','pn')).casefold()
+                                     for needle in needles))]
+        page = entries[offset:offset + limit]
+        return dict(scans=[public_entry(entry) for entry in page], total=len(entries),
+                    next_offset=offset + len(page) if offset + len(page) < len(entries) else None)
+
+    @admin.get('/documents/{document_id}/scan-labels/{scan_id}')
+    def scan_label_info(document_id: str, scan_id: str):
+        _, entry = find_scan_label(store_getter(), document_id, scan_id)
+        return public_entry(entry)
+
+    @admin.post('/documents/{document_id}/scan-labels/{scan_id}/pdf')
+    def restore_scan_label(document_id: str, scan_id: str, body: ScanLabelBody):
+        doc, entry = find_scan_label(store_getter(), document_id, scan_id)
+        pdf = scan_label_pdf(entry, body.pn, body.quantity)
+        number = re.sub(r'[^\w.-]', '_', doc['number'])[:100]
+        filename = quote(f'Этикетка_{number}_{scan_id}.pdf')
+        return Response(pdf, media_type='application/pdf', headers={
+            'Content-Disposition': "attachment; filename*=UTF-8''" + filename,
+            'Cache-Control': 'no-store'})
 
     @admin.get('/documents/{document_id}/missing-labels')
     def missing_labels(document_id: str):

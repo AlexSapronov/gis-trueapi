@@ -43,7 +43,7 @@
   function navigationDraft() {
     return dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty()
       || (admin && $('division-organizations').value !== $('division-organizations').defaultValue)
-      || gtdBusy || kmReport?.uploading || gtdExcel?.uploading || gtdExcel?.catalogBusy || updEditor?.hasDraft()
+      || scanLabels?.hasDraft() || gtdBusy || kmReport?.uploading || gtdExcel?.uploading || gtdExcel?.catalogBusy || updEditor?.hasDraft()
       || (admin && ['import-file','import-number','import-date','bulk-shipment-file','bulk-gtd-file','marking-policy-file','append-codes-file','gtd-code','km-report-file','gtd-excel-file','gtd-catalog-file']
         .some(id => !!$(id)?.value));
   }
@@ -103,6 +103,7 @@
   const updEditor = admin ? new UpdEditor({request, json, download}) : null;
   const kmReport = admin ? new KmReport({json, download}) : null;
   const gtdExcel = admin ? new GtdExcel({json, download}) : null;
+  const scanLabels = admin ? new ScanLabels({json, download, action, message, getDocument:() => current}) : null;
   function pendingKey() { return current ? 'warehouse-unsent-' + current.id : ''; }
   function savePending() {
     if (!current || admin) return;
@@ -159,12 +160,13 @@
   }
   function renderScans() {
     if (!current) return;
+    if (scanLabels?.renderHistory()) return;
     const details = new Map((current.result?.codes || []).map(c => [c.scan_id,c]));
     const query = $('scan-query').value.trim().toLowerCase(), errorsOnly = $('scan-errors-only').checked;
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${admin ? `<button class="btn wh-small" type="button" data-label-scan="${esc(s.id)}">Восстановить PDF</button>` : ''}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -412,6 +414,7 @@
     if (!admin && d.status === 'completed' && (d.kind==='receipt' || d.warehouse_visible===false)) { await returnToDocuments('Документ уже завершён. Выберите следующий документ.'); return; }
     current = d; dirty = false; queue = []; section = 'documents'; selectedIssue=null; eventsBefore=null;
     if (!admin) { workerResultSeen = null; $('composition-details').open = false; $('document-meta').open = false; $('scan-details').open = false; }
+    scanLabels?.reset();
     $('scan-query').value=''; $('scan-errors-only').checked=false;
     $('hide-completed').checked = false; $('show-unmarked').checked = false;
     if (admin) { $('doc-lifecycle').open=false; $('doc-downloads').open=true; $('issues-panel').hidden=true; $('events-title').hidden=true; $('events-more').hidden=true; $('issue-detail').innerHTML=''; $('issue-events').innerHTML=''; $('issue-resolution').value=''; $('resolve-form').hidden=true; }
@@ -830,6 +833,7 @@
   $('document-filters').addEventListener('input',e=>{ if(e.target.type!=='search')return; clearTimeout(filterTimer); filterTimer=setTimeout(applyListFilters,300); });
   $('document-filters').addEventListener('reset',()=>{ if(loadingFilters)return; clearTimeout(filterTimer); setTimeout(applyListFilters,0); });
   $('hide-completed').onchange = renderLines; $('show-unmarked').onchange = renderLines;
+  if (admin) $('scan-history-mode').onchange=renderScans;
   $('scan-query').oninput=renderScans; $('scan-errors-only').onchange=renderScans;
   $('check-errors').onclick = e => { if (e.target.closest('[data-show-errors]')) { $('scan-query').value = ''; $('scan-errors-only').checked = true; $('scan-details').open = true; renderScans(); $('scan-details').scrollIntoView({block:'nearest'}); } };
   $('lines').onclick=e=>{const b=e.target.closest('[data-product]');if(b){$('scan-query').value=b.dataset.product;$('scan-details').open=true;renderScans();}};

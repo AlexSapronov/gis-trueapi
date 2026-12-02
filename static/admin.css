@@ -101,3 +101,7 @@ body[data-admin="true"] #document .wh-settings > summary { min-height:44px; padd
   .wh-heading-actions .wh-view-switch { width:100%; }
   .wh-heading-actions .wh-view-switch .btn { flex:1; }
 }
+
+.wh-label-code { overflow-wrap:anywhere; font-family:monospace; }
+#scan-label-fields { min-width:0; padding:0; border:0; }
+#scan-label-fields input[readonly] { background:var(--surface-2); }

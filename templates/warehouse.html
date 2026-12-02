@@ -223,7 +223,7 @@
 {% endif %}
 <h3>Состав документа</h3><p class="wh-muted wh-table-hint">Нажмите GTIN, чтобы посмотреть связанные КМ.</p><div class="wh-toolbar wh-line-filters" aria-label="Отбор строк состава"><label><input type="checkbox" id="hide-completed"> Скрыть завершённые</label><label id="unmarked-filter" hidden><input type="checkbox" id="show-unmarked"> Показывать без маркировки</label><span id="line-count" role="status"></span></div><p id="unmarked-hint" class="wh-muted" hidden>Позиции без маркировки — справочно. Их количество не подтверждается сканированием и не влияет на завершение проверки КМ.</p><div class="wh-table" tabindex="0" aria-label="Состав документа"><table><thead><tr><th>PN</th><th>GTIN</th><th>Требуется</th><th id="actual-label">Собрано</th><th>Осталось</th></tr></thead><tbody id="lines"></tbody></table></div>
 {% if not admin %}</details>{% else %}<div id="check-errors"></div>{% endif %}
-<details id="scan-details" class="wh-disclosure"><summary>Список КМ <span id="scan-total"></span></summary><div class="wh-toolbar"><label>Поиск КМ / GTIN <input id="scan-query" type="search" autocomplete="off"></label><label><input id="scan-errors-only" type="checkbox"> Только ошибки</label><span id="scan-found"></span></div><div id="scans"></div></details>
+<details id="scan-details" class="wh-disclosure"><summary>Список КМ <span id="scan-total"></span></summary><div class="wh-toolbar"><label>Поиск КМ / GTIN <input id="scan-query" type="search" autocomplete="off"></label><label><input id="scan-errors-only" type="checkbox"> Только ошибки</label>{% if admin %}<label><input id="scan-history-mode" type="checkbox"> Включая удалённые сканы</label>{% endif %}<span id="scan-found"></span></div><div id="scans"></div>{% if admin %}<button id="scan-history-more" type="button" class="btn" hidden>Показать ещё 100 сканов</button>{% endif %}</details>
 {% if not admin %}<details id="document-meta" class="wh-disclosure"><summary>О документе</summary><p><span id="doc-badge" class="wh-badge"></span></p><p id="doc-parties" class="wh-muted"></p><p id="doc-status" class="wh-muted"></p></details>{% endif %}
 {% if admin %}
 <details id="append-codes-panel" class="wh-settings" hidden><summary>Дозагрузить КМ</summary>
@@ -259,6 +259,15 @@
 </div>
 </main>
 {% if admin %}
+<dialog id="scan-label-dialog"><h2>Восстановить этикетку</h2>
+<p id="scan-label-code" class="wh-label-code"></p><p id="scan-label-note"></p>
+<p id="scan-label-missing" class="wh-stale" hidden>PN или количество не сохранились. Укажите недостающие данные по исходной этикетке.</p>
+<form id="scan-label-form"><fieldset id="scan-label-fields">
+<label>PN / артикул <input id="scan-label-pn" type="text" maxlength="1000" required></label>
+<label>Количество, шт. <input id="scan-label-quantity" type="number" min="1" max="2147483647" step="1" required></label>
+<p id="scan-label-error" class="wh-bad" role="alert"></p>
+<div class="wh-toolbar"><button class="btn primary" type="submit">Скачать PDF</button><button id="scan-label-cancel" class="btn" type="button">Отмена</button></div>
+</fieldset></form></dialog>
 <dialog id="archive-dialog"><h2 id="archive-title">Отправить накладную в архив?</h2><p id="archive-description"></p>
 <p>Архив сохраняет КМ, результаты проверки и историю. Накладная исчезнет из обычного реестра, а все изменения будут запрещены до возврата администратором.</p>
 <form id="archive-form"><label>Для подтверждения введите номер накладной <input id="archive-number" type="text" autocomplete="off" required></label>
@@ -276,6 +285,6 @@
 {% if not admin %}<dialog id="isolation-dialog"><h2>КМ не добавлен</h2><p id="isolation-message"></p><p>Изымите ошибочную позицию из сборки для проверки.</p><label><input id="isolation-confirm" type="checkbox"> Подтверждаю: позиция изъята для проверки</label><button id="isolation-acknowledge" class="btn primary" type="button" disabled>Подтвердить и продолжить</button></dialog>{% endif %}
 <dialog id="duplicate"><h2>Этот код уже отсканирован</h2><p id="duplicate-info"></p><p>Если считали код случайно, продолжайте работу. Если хотите изъять его из документа, нажмите «Удалить код из документа».</p><p id="duplicate-error" class="wh-bad" role="alert"></p><div class="wh-toolbar"><button class="btn primary" id="duplicate-keep" autofocus>ОК, продолжить</button><button class="btn wh-danger" id="duplicate-remove">Удалить код из документа</button></div></dialog>
 {% if not admin %}<dialog id="complete-dialog"><h2>Всё совпадает</h2><p id="complete-description"></p><p id="complete-error" class="wh-bad" role="alert"></p><div class="wh-toolbar"><button class="btn primary" id="complete-confirm">Завершить документ</button><button class="btn" id="complete-later" autofocus>Продолжить работу</button></div></dialog>{% endif %}
-<script src="/static/scanner-focus.js?v={{ build_id }}"></script>{% if admin %}<script src="/static/admin-settings.js?v={{ build_id }}"></script><script src="/static/upd.js?v={{ build_id }}"></script><script src="/static/km-report.js?v={{ build_id }}"></script><script src="/static/gtd-excel.js?v={{ build_id }}"></script>{% endif %}<script src="/static/warehouse.js?v={{ warehouse_js_version }}"></script>
+<script src="/static/scanner-focus.js?v={{ build_id }}"></script>{% if admin %}<script src="/static/scan-labels.js?v={{ build_id }}"></script><script src="/static/admin-settings.js?v={{ build_id }}"></script><script src="/static/upd.js?v={{ build_id }}"></script><script src="/static/km-report.js?v={{ build_id }}"></script><script src="/static/gtd-excel.js?v={{ build_id }}"></script>{% endif %}<script src="/static/warehouse.js?v={{ warehouse_js_version }}"></script>
 </body></html>
 
