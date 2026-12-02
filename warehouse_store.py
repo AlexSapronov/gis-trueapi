@@ -1055,6 +1055,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             if (d['kind']!='shipment' or d['warehouse_state']!='packing_ready'
                     or d['checking'] or d['shipped_at'] or d['archived_at']):
                 raise WarehouseError('Скрыть можно только накладную в статусе «Можно паковать»',409)
+            if (d.get('marking_policy') or {}).get('action') not in ('transfer','withdraw'):
+                raise WarehouseError('Для покупателя не выбран сценарий работы с КМ: передача или вывод из оборота. Уточните у менеджера.',409,code='marking_action_required')
             if not d['worker_hidden_at']:
                 c.execute('UPDATE warehouse_documents SET worker_hidden_at=? WHERE id=?',(now(),document_id))
                 self._event(c,document_id,'hidden_from_warehouse',actor='warehouse')
