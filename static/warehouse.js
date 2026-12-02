@@ -382,7 +382,7 @@
     if(d.receipt_mode==='pn') {
       const checked=new Map((d.check_current ? result?.rows || [] : []).map(row=>[row.pn_line_id,row]));
       $('unmarked-filter').hidden=$('unmarked-hint').hidden=true;
-      $('product-count').textContent=' ('+d.lines.length+')';
+      if ($('product-count')) $('product-count').textContent=' ('+d.lines.length+')';
       $('line-count').textContent='Позиции PN: '+d.lines.length;
       $('lines').innerHTML=d.lines.map(line=>{
         const actual=checked.get(line.pn_line_id)?.actual ?? d.scans.filter(scan=>scan.document_gtin===line.pn_line_id).reduce((sum,scan)=>sum+(scan.validation?.quantity || 0),0);
