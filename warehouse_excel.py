@@ -338,7 +338,7 @@ def flarp_rows(doc):
             expected.update({item['cis']: item.get('quantity') for item in split.get('expected_codes', [])})
     rows = [['PN', 'Кол-во', 'КМ', 'InvoiceId']]
     for scan in doc['scans']:
-        pn = pns.get(scan.get('document_gtin') or scan['gtin'])
+        pn = (scan.get('confirmed_pn') if doc.get('receipt_mode')=='pn' else None) or pns.get(scan.get('document_gtin') or scan['gtin'])
         if not pn:
             raise WarehouseError('Заполните PN для всех отсканированных позиций перед выгрузкой')
         parsed = parse(scan['full_code'])

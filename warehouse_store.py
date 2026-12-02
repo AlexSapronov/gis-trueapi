@@ -105,6 +105,12 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
               gtin TEXT NOT NULL, pn TEXT NOT NULL, pn_source TEXT NOT NULL,
               quantity INTEGER NOT NULL CHECK(quantity > 0),
               PRIMARY KEY(document_id, gtin));
+            CREATE TABLE IF NOT EXISTS warehouse_receipt_pn_lines (
+              id TEXT PRIMARY KEY,document_id TEXT NOT NULL REFERENCES warehouse_documents(id),
+              pn TEXT NOT NULL,quantity INTEGER NOT NULL CHECK(quantity>0),UNIQUE(document_id,pn));
+            CREATE TABLE IF NOT EXISTS warehouse_receipt_pn_bindings (
+              document_id TEXT NOT NULL,gtin TEXT NOT NULL,line_id TEXT NOT NULL,
+              PRIMARY KEY(document_id,gtin));
             CREATE TABLE IF NOT EXISTS warehouse_expected (
               document_id TEXT NOT NULL REFERENCES warehouse_documents(id),
               cis TEXT NOT NULL, raw_code TEXT NOT NULL, full_code TEXT NOT NULL,
@@ -154,6 +160,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
             if 'deleted_at' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN deleted_at TEXT')
+            if 'receipt_mode' not in columns:
+                c.execute("ALTER TABLE warehouse_documents ADD COLUMN receipt_mode TEXT NOT NULL DEFAULT 'codes'")
             if 'shipped_at' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN shipped_at TEXT')
             if 'archived_at' not in columns:
@@ -346,7 +354,15 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 (document_id, header['kind'], header['number'], header['date'],
                  header['org_inn'], header['org_name'], header.get('recipient_name', ''),
                  header.get('recipient_inn', ''), int(header['strict_owner']), ts, ts, sales_username))
+            if header.get('receipt_mode') == 'pn':
+                if header['kind'] != 'receipt' or not lines:
+                    raise WarehouseError('Приёмка по PN должна содержать позиции')
+                c.execute("UPDATE warehouse_documents SET receipt_mode='pn',check_on_scan=1 WHERE id=?",(document_id,))
             for line in lines:
+                if header.get('receipt_mode') == 'pn':
+                    c.execute('INSERT INTO warehouse_receipt_pn_lines VALUES (?,?,?,?)',
+                              (uuid.uuid4().hex,document_id,line['pn'],line['quantity']))
+                    continue
                 if not line['gtin']:
                     c.execute('INSERT INTO warehouse_unmarked_lines VALUES (?,?,?,?)',
                               (uuid.uuid4().hex, document_id, line['pn'], line['quantity']))
@@ -371,6 +387,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         with self.connection(True) as c:
             self._assert_split_unlocked(c, document_id)
             d = self._doc(c, document_id)
+            if d.get('receipt_mode')=='pn':
+                raise WarehouseError('Состав приёмки по PN задаётся при создании задания',409)
             if d.get('shipped_at'):
                 raise WarehouseError('Сначала снимите признак отгрузки', 409)
             if d['archived_at']:
@@ -592,6 +610,9 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         d['receipt_source'] = {**json.loads(source['metadata']), 'revision': source['revision']} if source else None
         d['lines'] = [dict(r) for r in c.execute(
             'SELECT gtin,pn,pn_source,quantity FROM warehouse_lines WHERE document_id=? ORDER BY gtin', (document_id,))]
+        if d['receipt_mode'] == 'pn':
+            d['lines'] = [dict(row) for row in c.execute("SELECT id AS pn_line_id,'' AS gtin,pn,quantity,'excel' AS pn_source FROM warehouse_receipt_pn_lines WHERE document_id=? ORDER BY rowid",(document_id,))]
+        d['pn_bindings'] = [dict(row) for row in c.execute('SELECT gtin,line_id FROM warehouse_receipt_pn_bindings WHERE document_id=?',(document_id,))]
         d['gtd_required'] = bool(d.get('gtd_required'))
         d['gtd_rows'] = [dict(r) for r in c.execute(
             'SELECT good_id,gtin,quantity,declaration,source_sheet,source_row FROM warehouse_gtd_rows WHERE document_id=? ORDER BY position',
@@ -786,6 +807,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 raise WarehouseError('Скан должен пройти немедленную проверку',409,code='scan_requires_check')
             if checked_version is not None and doc['version'] != checked_version:
                 raise WarehouseError('Документ изменился во время проверки скана',409,code='scan_version_changed')
+            if doc['receipt_mode']=='pn':
+                raise WarehouseError('Для приёмки по PN требуется проверка скана через API',409)
             prior_result = json.loads(doc['result']) if doc['result'] else {}
             if _check_current({**doc,'result':prior_result}) and (prior_result.get('gtd') or {}).get('selection'):
                 raise WarehouseError('Считайте исходный КМ, выбранный для разделения',409,code='split_source_required')
@@ -839,6 +862,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             changed = c.execute('DELETE FROM warehouse_scans WHERE document_id=? AND id=?',
                                 (document_id, scan_id)).rowcount
             if changed:
+                if not c.execute('SELECT 1 FROM warehouse_scans WHERE document_id=? AND gtin=?',(document_id,prior['gtin'])).fetchone():
+                    c.execute('DELETE FROM warehouse_receipt_pn_bindings WHERE document_id=? AND gtin=?',(document_id,prior['gtin']))
                 self._bump(c, document_id)
                 self._event(c, document_id, 'scan_removed', dict(prior))
         return self.get(document_id)

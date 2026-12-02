@@ -54,6 +54,7 @@ jobs:
       - run: |
           python tests/browser_division.py
           python tests/browser_warehouse_stages.py
+          python tests/browser_pn_receipt.py
         env:
           GIS_MODE: mock
 

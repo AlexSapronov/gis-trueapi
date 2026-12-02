@@ -149,7 +149,7 @@
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)} · GTIN документа ${esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -195,6 +195,16 @@
     if (!admin) return '';
     return $('filter-trash').value === 'shipped' ? 'Отгруженные · ' : $('filter-trash').value === 'archive' ? 'Архив · ' : $('filter-trash').value === 'true' ? 'Корзина · ' : '';
   }
+  function updateReceiptImport() {
+    const pn = kind==='receipt' && $('receipt-mode').value==='pn';
+    $('receipt-mode-label').hidden=kind!=='receipt';
+    $('import-number').required=$('import-date').required=pn;
+    if(pn) {
+      $('import-format-hint').textContent='Приёмка от РФ-поставщика: один лист PN / Кол-во. Номер, дату и нашу организацию укажите в форме. КМ и GTIN заранее не нужны.';
+      $('import-unmarked-hint').textContent='Каждый новый КМ проверяется по API. Для первого GTIN склад выбирает PN, следующие КМ этого GTIN привязываются автоматически в этом задании.';
+    }
+  }
+
   function showSection() {
     updEditor?.setDocument(current);
     document.body.classList.toggle('wh-worker-document', !admin && !!current);
@@ -212,6 +222,7 @@
     $('import-unmarked-hint').textContent = kind === 'receipt'
       ? 'Для товара без маркировки оставьте КМ пустым и заполните PN и количество. Такие позиции показываются справочно и не проверяются по КМ.'
       : 'Для товара без маркировки оставьте GTIN пустым и заполните PN и количество. Такие позиции показываются справочно и не проверяются по КМ.';
+    updateReceiptImport();
     const token = section === 'token', settings = section === 'settings', gtd = section === 'gtd', excel = section === 'gtd-excel', other = token || settings || gtd || excel;
     $('gtd-excel-panel').hidden = !excel;
     $('gtd-excel-tab').classList.toggle('primary', excel);
@@ -368,6 +379,17 @@
   function renderLines() {
     if (!current) return;
     const d = current, result = d.result;
+    if(d.receipt_mode==='pn') {
+      const checked=new Map((d.check_current ? result?.rows || [] : []).map(row=>[row.pn_line_id,row]));
+      $('unmarked-filter').hidden=$('unmarked-hint').hidden=true;
+      $('product-count').textContent=' ('+d.lines.length+')';
+      $('line-count').textContent='Позиции PN: '+d.lines.length;
+      $('lines').innerHTML=d.lines.map(line=>{
+        const actual=checked.get(line.pn_line_id)?.actual ?? d.scans.filter(scan=>scan.document_gtin===line.pn_line_id).reduce((sum,scan)=>sum+(scan.validation?.quantity || 0),0);
+        return `<tr><td>${esc(line.pn)}</td><td>Определяется сканированием</td><td>${line.quantity}</td><td>${actual}</td><td>${line.quantity-actual}</td></tr>`;
+      }).join('');
+      return;
+    }
     const actual = new Map((result?.rows || []).map(r => [r.gtin, r]));
     const errors = new Set((result?.codes || []).filter(c => c.errors.length).map(c => c.gtin));
     const missing = new Set((result?.missing || []).map(c => c.gtin));
@@ -390,7 +412,7 @@
   function render() {
     if (!current) return;
     const d = current, result = d.result;
-    const incompleteReceipt = d.kind === 'receipt' && result?.missing.length > 0 && !result.codes.some(c => c.errors.length);
+    const incompleteReceipt = d.kind === 'receipt' && (result?.missing.length > 0 || (d.receipt_mode==='pn' && result?.rows.some(row=>row.remaining>0))) && !result.codes.some(c => c.errors.length);
     $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':(d.warehouse_state || d.status);
     if(!admin) { $('warehouse-stage').textContent=d.warehouse_status || ''; $('warehouse-stage').dataset.status=d.warehouse_state || ''; $('warehouse-stage').hidden=!d.warehouse_status; }
     if(!admin && d.status==='completed' && $('complete-dialog').open) $('complete-dialog').close();
@@ -400,15 +422,16 @@
     $('doc-marking-policy').hidden = !policy;
     $('doc-marking-policy').textContent = policy ? (policy.warning || 'Действие по умолчанию: ' + policy.label) : '';
     $('doc-marking-policy').className = policy?.warning ? 'wh-stale' : 'wh-good';
+    if(d.receipt_mode==='pn') $('doc-parties').textContent+=' · Приёмка от РФ-поставщика по PN';
     if (d.receipt_source) $('doc-parties').textContent += ` · Поставщик: ${d.receipt_source.supplier} · АТК: ${d.receipt_source.atks.join(', ')} · marking-bm, версия ${d.receipt_source.revision}`;
     $('doc-status').textContent = `${d.deleted_at ? 'В корзине · ' : ''}${status(d)}${d.archived_at ? ' · Архивирован ' + stamp(d.archived_at) : ''} · Изменён ${stamp(d.updated_at)}` + (d.kind === 'shipment' ? ` · ${d.strict_owner ? 'Строгое соответствие юридическому лицу' : 'Допустимы КМ наших организаций'}` : '');
     if (d.sales_username) $('doc-status').textContent += ' · Задание ОП: ' + d.sales_username;
-    $('doc-count').textContent = admin ? `Накоплено: ${d.scans.length} уникальных КМ` + (d.kind === 'receipt' ? ` · Ожидается: ${d.expected.length} · Проверено: ${result?.checked_count ?? 0} · Подтверждено: ${result?.accepted_count ?? 0}/${d.expected.length}` : '') : `Считано: ${d.scans.length} КМ`;
+    $('doc-count').textContent = d.receipt_mode==='pn' ? `Считано: ${d.scans.length} КМ · План: ${d.lines.reduce((sum,line)=>sum+line.quantity,0)} шт.` : admin ? `Накоплено: ${d.scans.length} уникальных КМ` + (d.kind === 'receipt' ? ` · Ожидается: ${d.expected.length} · Проверено: ${result?.checked_count ?? 0} · Подтверждено: ${result?.accepted_count ?? 0}/${d.expected.length}` : '') : `Считано: ${d.scans.length} КМ`;
     let state = d.checking ? 'Проверка выполняется…' : !result ? 'КМ накапливаются. Проверка не выполнялась.' : !d.check_current ? 'Данные предыдущей проверки. Состав или правила изменены, требуется повторная проверка.' : result.ok ? 'Проверено. Документ полностью совпадает.' : incompleteReceipt ? 'Приёмка ещё не заполнена. Продолжайте сканирование.' : 'Проверено. Есть расхождения.';
     if (!admin) {
       state = d.checking ? 'Проверяем КМ…' : !result ? '' : !d.check_current ? 'Есть изменения. Проверьте ещё раз.' : result.ok ? 'Всё совпадает.' : incompleteReceipt ? 'Продолжайте сканирование.' : 'Есть ошибки в КМ. Проверьте результат ниже.';
       $('worker-org').textContent = d.org_name;
-      $('worker-plan').textContent = d.kind === 'receipt' ? `По документу: ${d.expected.length} КМ` : `Товаров: ${d.lines.length}`;
+      $('worker-plan').textContent = d.receipt_mode==='pn' ? `Позиций PN: ${d.lines.length}` : d.kind === 'receipt' ? `По документу: ${d.expected.length} КМ` : `Товаров: ${d.lines.length}`;
       $('product-count').textContent = `(${d.lines.length})`;
       $('doc-status').textContent = `Дата: ${d.date} · ${$('doc-status').textContent}`;
       $('complete').hidden = !d.can_complete;
@@ -508,7 +531,7 @@
       input.disabled = d.status !== 'active' || d.warehouse_state==='packing_ready' || (d.split_locked && !d.split_rescan_allowed);
       input.disabled = input.disabled || !!d.scan_rejection || selectingSplit || scanSettingsSaving;
       $('check-on-scan').checked = !!d.check_on_scan;
-      $('check-on-scan').disabled = d.status!=='active' || d.split_locked || !!d.scan_rejection || scanSettingsSaving;
+      $('check-on-scan').disabled = d.receipt_mode==='pn' || d.status!=='active' || d.split_locked || !!d.scan_rejection || scanSettingsSaving;
       const scanLabel=$('scan-form').querySelector('label');
       if (scanLabel) scanLabel.textContent=d.split_selection ? 'Считайте выбранный исходный КМ' : 'Сканируйте КМ';
       if (d.scan_rejection) {
@@ -590,9 +613,12 @@
   }
   function confirmScanPn(text, lines) {
     const dialog = $('pn-confirm-dialog');
+    const pnReceipt=current.receipt_mode==='pn';
+    $('pn-confirm-title').textContent=pnReceipt ? 'Выберите PN принимаемого товара' : 'GTIN отсутствует в документе';
+    $('pn-confirm-accept').textContent=pnReceipt ? 'Подтверждаю PN — проверить и добавить КМ' : 'Всё равно добавить скан — соответствие PN подтверждаю';
     $('pn-confirm-message').textContent = text;
     $('pn-confirm-line').innerHTML = '<option value="">Выберите PN…</option>' + lines.map(l =>
-      `<option value="${esc(l.gtin)}">${esc(l.pn)} · GTIN ${esc(l.gtin)}</option>`).join('');
+      `<option value="${esc(l.pn_line_id || l.gtin)}">${esc(l.pn)}${pnReceipt ? ' · '+l.quantity+' шт.' : ' · GTIN '+esc(l.gtin)}</option>`).join('');
     $('pn-confirm-accept').disabled = true;
     return new Promise(resolve => {
       let selected = null;
@@ -617,14 +643,14 @@
             queue.shift(); savePending(); pendingState(); message(e.message + ' Скан не добавлен.', true);
             await refresh(); continue;
           }
-          if (e.status !== 422 || e.code !== 'gtin_not_in_document') throw e;
+          if (e.status !== 422 || !['gtin_not_in_document','pn_selection_required'].includes(e.code)) throw e;
           if (current?.id !== documentId || queue !== pendingQueue) break;
-          const lines = current.kind === 'shipment' ? current.lines.filter(l => l.gtin && l.pn) : [];
+          const lines = current.receipt_mode==='pn' ? current.lines : current.kind === 'shipment' ? current.lines.filter(l => l.gtin && l.pn) : [];
           const target = lines.length ? await confirmScanPn(e.message, lines) : null;
           if (current?.id !== documentId || queue !== pendingQueue) break;
           if (target) {
             data = await json('/api/warehouse/documents/' + documentId + '/scans', {
-              method:'POST', body:{code:queue[0], document_gtin:target, pn_confirmed:true}});
+              method:'POST', body:{code:queue[0], ...(current.receipt_mode==='pn' ? {pn_line_id:target} : {document_gtin:target,pn_confirmed:true})}});
           } else {
             queue.shift(); savePending(); pendingState(); message(e.message, true); continue;
           }
@@ -1023,7 +1049,8 @@
         history.replaceState(null, '', '/admin?kind=' + kind); showSection(); await list(); message('Документ удалён');
       } catch (e) { $('delete-dialog').close(); deletion = null; await refresh(); throw e; }
     }); };
-    $('template').onclick = () => action(() => download(apiBase + '/templates/' + kind, 'template.xlsx'));
+    $('receipt-mode').onchange=showSection;
+    $('template').onclick = () => action(() => download(apiBase + '/templates/' + (kind==='receipt' && $('receipt-mode').value==='pn' ? 'receipt-pn' : kind), 'template.xlsx'));
     $('marking-policy-form').closest('details').addEventListener('toggle', e => {
       if (e.target.open) action(async () => {
         const summary = await json(apiBase + '/marking-policies');
@@ -1075,7 +1102,7 @@
         form.set('document_date', $('import-date').value);
       }
       form.set('file', $('import-file').files[0]);
-      const d = await json(apiBase + '/documents', {method:'POST',body:form});
+      const d = await json(apiBase + (kind==='receipt' && $('receipt-mode').value==='pn' ? '/pn-receipts' : '/documents'), {method:'POST',body:form});
       $('import-file').value=''; $('import-number').value=''; $('import-date').value='';
       await open(d.id); message((d.import_warnings || []).join('\n') || 'Документ загружен');
     }); };

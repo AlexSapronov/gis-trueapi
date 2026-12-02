@@ -30,6 +30,7 @@ class ScanBody(BaseModel):
     code: str = Field(min_length=1, max_length=4096)
     document_gtin: str | None = Field(default=None, pattern=r'^[0-9]{14}$')
     pn_confirmed: bool = False
+    pn_line_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
 
 
 class FlarpExportBody(BaseModel):
@@ -193,7 +194,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @router.post('/api/warehouse/documents/{document_id}/scans')
     async def add_scan(document_id: str, body: ScanBody):
         visible(document_id)
-        return await add_warehouse_scan(store_getter(),service_getter(),document_id,body.code,body.document_gtin,body.pn_confirmed)
+        return await add_warehouse_scan(store_getter(),service_getter(),document_id,body.code,body.document_gtin,body.pn_confirmed,body.pn_line_id)
 
     @router.post('/api/warehouse/documents/{document_id}/scan-settings')
     def scan_settings(document_id: str, body: ScanSettingsBody):
@@ -361,6 +362,20 @@ def install_warehouse(app, service_getter, store_getter, templates):
             return xlsx_response(content, 'Flarp_выбранные_накладные.xlsx')
         return Response(content, media_type='application/zip', headers={
             'Content-Disposition': "attachment; filename=Flarp_invoices.zip", 'Cache-Control':'no-store'})
+
+    @admin.get('/templates/receipt-pn')
+    def pn_receipt_template():
+        from warehouse_excel import make_xlsx
+        return xlsx_response(make_xlsx({'Товары':[['PN','Кол-во']]}),'Приёмка_РФ_PN.xlsx')
+
+    @admin.post('/pn-receipts')
+    async def create_pn_receipt(org_inn: str = Form(''), document_number: str = Form(''),
+                                document_date: str = Form(''), file: UploadFile = File(...)):
+        from warehouse_pn_receipt import import_pn_receipt
+        store=store_getter()
+        org=org_inn or store.application_settings()['values']['receipt_default_org']
+        data=await asyncio.to_thread(import_pn_receipt,await file.read(MAX_FILE_SIZE+1),org,document_number,document_date)
+        return await asyncio.to_thread(store.create,*data)
 
     @admin.get('/templates/{kind}')
     def download_template(kind: str):
