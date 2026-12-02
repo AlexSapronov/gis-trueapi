@@ -137,7 +137,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     def visible(document_id):
         d = store_getter().get(document_id)
-        if d['status'] == 'draft' or d['archived_at'] or d['shipped_at']:
+        if d['status'] == 'draft' or d['archived_at'] or d['shipped_at'] or d['worker_hidden_at']:
             raise WarehouseError('Документ недоступен складу', 404)
         return d
 
@@ -190,6 +190,10 @@ def install_warehouse(app, service_getter, store_getter, templates):
                     raise
             doc = visible(document_id)
         return doc
+
+    @router.post('/api/warehouse/documents/{document_id}/hide-packed')
+    def hide_packed(document_id: str, body: DocumentVersion):
+        return store_getter().hide_packed_from_worker(document_id,body.version,body.revision)
 
     @router.post('/api/warehouse/documents/{document_id}/scans')
     async def add_scan(document_id: str, body: ScanBody):

@@ -1,4 +1,4 @@
-"""Automatic warehouse stages, ready-card retention and Moscow midnight."""
+"""Automatic warehouse stages, explicit packing handoff and retention across midnight."""
 import json
 import io
 import zipfile
@@ -125,11 +125,11 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
                     'file':{'name':'goods.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':goods},
                     'gtd_file':{'name':'customs.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':customs}})
             assert response.ok,response.text()
-            expect(first).to_contain_text('Можно паковать, коды сверены',timeout=15000)
+            expect(first).to_contain_text('Можно паковать',timeout=15000)
             expect(second).to_contain_text('Требуется разбивка кодов',timeout=15000)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             first.click()
-            expect(page.locator('#warehouse-stage')).to_have_text('Можно паковать, коды сверены')
+            expect(page.locator('#warehouse-stage')).to_have_text('Можно паковать')
             expect(page.locator('#wh-scan')).to_be_disabled()
             page.wait_for_timeout(2500)
             expect(page.locator('#document')).to_be_visible()
@@ -159,11 +159,21 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             moscow=ZoneInfo('Europe/Moscow');now=datetime.now(timezone.utc)
             tomorrow=(now.astimezone(moscow)+timedelta(days=1)).replace(hour=0,minute=0,second=1,microsecond=0)
             tmp=folder/'next-clock';tmp.write_text(str((tomorrow.astimezone(timezone.utc)-now).total_seconds()));tmp.replace(clock)
+            page.wait_for_timeout(2500)
+            expect(first).to_have_count(1)
+            expect(second).to_have_count(1)
+            first.click()
+            expect(page.locator('#hide-packed-document')).to_have_text('Передано в упаковку')
+            page.locator('#hide-packed-document').click()
+            expect(page.locator('#document-list')).to_be_visible()
             expect(first).to_have_count(0,timeout=10000)
             expect(second).to_have_count(1)
-            saved=context.request.get(base+'/api/warehouse/documents/'+ids[0]).json()
+            saved=context.request.get(base+'/api/admin/warehouse/documents/'+ids[0]).json()
             assert saved['status']=='completed' and saved['warehouse_visible'] is False
-            assert not saved['archived_at'] and len(saved['scans'])==1
+            assert not saved['archived_at'] and not saved['shipped_at'] and len(saved['scans'])==1
+            admin_docs=context.request.get(base+'/api/admin/warehouse/documents?kind=shipment').json()['documents']
+            assert ids[0] in [doc['id'] for doc in admin_docs]
+            assert context.request.get(base+'/api/warehouse/documents/'+ids[0]).status==404
             assert not errors,errors
             browser.close()
         print('Warehouse status browser regression passed')

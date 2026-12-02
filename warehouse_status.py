@@ -1,4 +1,4 @@
-"""Warehouse-facing shipment stages and Moscow-day visibility."""
+"""Warehouse-facing shipment stages and explicit warehouse dismissal."""
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -10,7 +10,7 @@ LABELS = {
     'split_required':'Требуется разбивка кодов',
     'waiting_codes':'Ожидайте КМ',
     'rescan_codes':'Напечатайте и отсканируйте новые КМ',
-    'packing_ready':'Можно паковать, коды сверены',
+    'packing_ready':'Можно паковать',
     'needs_check':'Требуется проверка КМ',
 }
 
@@ -79,11 +79,10 @@ def attach_stage(document):
 
 
 def visible_to_worker(document, at=None):
-    if document.get('shipped_at') or document.get('deleted_at') or document.get('archived_at') or document['status'] == 'draft':
+    if document.get('worker_hidden_at') or document.get('shipped_at') or document.get('deleted_at') or document.get('archived_at') or document['status'] == 'draft':
         return False
     if document['kind'] == 'receipt':
         return document['status'] == 'active'
     if document.get('warehouse_state') == 'packing_ready':
-        ready = timestamp(document.get('packing_ready_at'))
-        return ready is None or ready.astimezone(MOSCOW).date() == (at or utc_now()).astimezone(MOSCOW).date()
+        return True
     return document['status'] == 'active' or bool(document.get('open_issues') or document.get('pending_returns'))
