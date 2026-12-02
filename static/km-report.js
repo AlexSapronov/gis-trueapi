@@ -11,7 +11,7 @@ class KmReport {
   lock(value) {this.busy=value;this.$('km-report-fields').disabled=value;}
   async start() {
     if(this.busy)return;
-    this.lock(true);clearTimeout(this.timer);this.$('km-report-download').hidden=true;
+    this.uploading=true;this.lock(true);clearTimeout(this.timer);this.$('km-report-download').hidden=true;
     try {
       const file=this.$('km-report-file').files[0];
       if(!file)throw new Error('Выберите файл .xlsx');
@@ -19,9 +19,11 @@ class KmReport {
       const body=new FormData();body.append('file',file);body.append('org_inn',this.$('gtd-org').value);
       this.status('Загружаем таблицу КМ…');
       const job=await this.json('/api/admin/warehouse/km-report',{method:'POST',body});
+      this.$('km-report-form').reset();this.uploading=false;
       this.jobId=job.id;try{sessionStorage.setItem('km-report-job',job.id);}catch(_){}
       await this.poll();
     } catch(e) {this.status(e.message,true);this.lock(false);}
+    finally {this.uploading=false;}
   }
   resume() {
     if(!this.jobId){try{this.jobId=sessionStorage.getItem('km-report-job');}catch(_){}}

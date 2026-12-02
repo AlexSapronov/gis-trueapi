@@ -332,3 +332,23 @@ async def test_real_gtd_change_after_handoff_still_reopens_task(store,svc):
     after=store.get(doc_id)
     assert after['status']=='active' and not after['worker_hidden_at']
     assert after['scans']==ready['scans'] and store.list()[0]['id']==doc_id
+
+
+@pytest.mark.asyncio
+async def test_gtd_reimport_cannot_modify_archived_shipment(store,svc):
+    value=row(quantity=100)
+    doc_id,_=bulk(store,gtd=[gtd_row(value)])
+    store.add_scan(doc_id,scan_data(code()))
+    await coordinator(store,svc).process(doc_id)
+    ready=store.get(doc_id)
+    archived=store.archive(doc_id,ready['version'],ready['revision'],ready['number'])
+    report=import_bulk(store,excel(value),gtd_book(gtd_row(value,declaration='CHANGED-DT')))
+    assert report['results'][0]['status']=='error'
+    assert 'архив' in report['results'][0]['message']
+    assert store.get(doc_id)==archived
+    # The same import remains idempotent, and an explicit restore permits changes.
+    same=import_bulk(store,excel(value),gtd_book(gtd_row(value)))
+    assert same['results'][0]['status']=='unchanged'
+    store.unarchive(doc_id,archived['version'],archived['revision'],archived['number'])
+    changed=import_bulk(store,excel(value),gtd_book(gtd_row(value,declaration='CHANGED-DT')))
+    assert changed['results'][0]['status']=='updated'

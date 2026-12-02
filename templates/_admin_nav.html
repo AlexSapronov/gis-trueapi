@@ -1,0 +1,39 @@
+{% macro item(label, section, id='') -%}
+{% if admin %}
+<button class="btn" type="button" {% if id %}id="{{ id }}"{% endif %} data-section="{{ section }}">{{ label }}</button>
+{% else %}
+<a class="btn" href="/admin?section={{ section }}">{{ label }}</a>
+{% endif %}
+{%- endmacro %}
+<aside class="admin-sidebar">
+<button id="admin-menu-toggle" class="btn" type="button" aria-expanded="false" aria-controls="admin-navigation">Разделы админки <span aria-hidden="true">▾</span></button>
+<nav id="admin-navigation" class="admin-nav" aria-label="Разделы администрирования">
+  <div class="admin-nav-group">
+    <span class="admin-nav-label">Документы</span>
+    {% if admin %}
+    <button class="btn" data-kind="shipment" type="button">Отгрузки</button>
+    <button class="btn" data-kind="receipt" type="button">Приёмки</button>
+    {% else %}
+    <a class="btn" href="/admin?kind=shipment">Отгрузки</a>
+    <a class="btn" href="/admin?kind=receipt">Приёмки</a>
+    {% endif %}
+    {{ item('Загрузка документов', 'import', 'import-tab') }}
+  </div>
+  <div class="admin-nav-group">
+    <span class="admin-nav-label">Инструменты</span>
+    {{ item('Проверка КМ и ГТД', 'gtd', 'gtd-tab') }}
+    {{ item('ГТД в Excel', 'gtd-excel', 'gtd-excel-tab') }}
+    <a class="btn {{ 'primary' if request.url.path == '/admin/participants' else '' }}" href="/admin/participants" {% if request.url.path == '/admin/participants' %}aria-current="page"{% endif %}>Контрагенты ЧЗ</a>
+  </div>
+  <div class="admin-nav-group">
+    <span class="admin-nav-label">Управление</span>
+    {{ item('Действия с КМ по ИНН', 'policies', 'policies-tab') }}
+    {{ item('Токен и СУЗ', 'token', 'token-tab') }}
+    {{ item('Настройки', 'settings', 'settings-tab') }}
+  </div>
+  <div class="admin-nav-actions">
+    <a class="btn" href="/">Сверка КМ</a>
+    {% if admin %}<button id="logout" class="btn" type="button">Выйти</button>{% endif %}
+  </div>
+</nav>
+</aside>

@@ -5,16 +5,20 @@
 <title>Контрагенты ЧЗ · Радиоэлектронная продукция</title>
 <link rel="stylesheet" href="/static/style.css?v={{ build_id }}">
 <link rel="stylesheet" href="/static/warehouse.css?v={{ build_id }}">
+{% if admin or request.url.path == "/admin/participants" %}<link rel="stylesheet" href="/static/admin.css?v={{ build_id }}"><script defer src="/static/admin-nav.js?v={{ build_id }}"></script>{% endif %}
 <script src="/static/theme.js?v={{ build_id }}"></script>
 <script defer src="/static/participants.js?v={{ build_id }}"></script>
 </head>
-<body class="warehouse-page">
+<body class="warehouse-page" data-admin="true">
 <header class="wh-header">
 <div><span class="wh-eyebrow">Честный ЗНАК · Администрирование</span><h1>Проверка контрагентов</h1></div>
 <div class="wh-header-actions"><button id="theme-btn" class="icon-btn" type="button" aria-label="Тема">☾</button></div>
 </header>
 <main class="wh-main">
-<nav class="admin-subnav" aria-label="Навигация администратора"><a class="btn" href="/admin">← К администрированию</a><a class="btn" href="/">Сверка КМ</a></nav>
+<div class="admin-layout">
+{% include '_admin_nav.html' %}
+<div class="admin-content" tabindex="-1" aria-label="Рабочая область администратора">
+
 <section class="wh-card">
 <h2>Регистрация в ЧЗ и подключение РЭП</h2>
 {% if mock %}<p class="wh-bad">Тестовый режим: реальные данные ЧЗ не запрашиваются.</p>{% endif %}
@@ -29,6 +33,7 @@
 <a id="participants-download" class="btn primary" hidden>Скачать проверенный Excel</a>
 <p class="wh-muted">«Не проверено» означает отсутствие достоверного ответа ЧЗ, а не отсутствие регистрации. Заблокированный участник отмечается отдельно.</p>
 </section>
+</div></div>
 </main>
 </body>
 </html>

@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='km-report-browser-') as directory:
             except OSError:
                 time.sleep(.1)
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True, args=['--no-sandbox'], executable_path=shutil.which('chromium'))
+            browser = pw.chromium.launch(headless=True, args=['--no-sandbox'], executable_path=os.getenv('PLAYWRIGHT_CHROMIUM_EXECUTABLE') or shutil.which('chromium'))
             page = browser.new_page(viewport={'width': 1280, 'height': 1000})
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix='km-report-browser-') as directory:
             page.locator('#login button').click()
             expect(page.locator('#km-report-form')).to_be_visible()
             page.locator('#km-report-file').set_input_files({'name': 'codes.xlsx', 'mimeType': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'buffer': workbook()})
-            page.locator('#km-report-form button').click()
+            page.locator('#km-report-form button:not([type=reset])').click()
             expect(page.locator('#km-report-download')).to_be_visible(timeout=10000)
             expect(page.locator('#km-report-status')).to_contain_text('с количеством из ЧЗ: 4')
             with page.expect_download() as downloaded:

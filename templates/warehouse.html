@@ -5,6 +5,7 @@
 <title>{% if admin %}Администрирование{% else %}Складские операции{% endif %} · Честный ЗНАК</title>
 <link rel="stylesheet" href="/static/style.css?v={{ build_id }}">
 <link rel="stylesheet" href="/static/warehouse.css?v={{ warehouse_css_version }}">
+{% if admin or request.url.path == "/admin/participants" %}<link rel="stylesheet" href="/static/admin.css?v={{ build_id }}"><script defer src="/static/admin-nav.js?v={{ build_id }}"></script>{% endif %}
 <script src="/static/theme.js?v={{ build_id }}"></script>
 </head>
 <body class="warehouse-page" data-admin="{{ 'true' if admin else 'false' }}" data-build="{{ build_id }}">
@@ -18,28 +19,10 @@
 {% endif %}
 <div id="workspace" {% if admin %}hidden{% endif %}>
 {% if admin %}
-<nav class="admin-nav" aria-label="Разделы администрирования">
-  <div class="admin-nav-group">
-    <span class="admin-nav-label">Склад</span>
-    <button class="btn" data-kind="shipment" type="button">Отгрузка</button>
-    <button class="btn" data-kind="receipt" type="button">Приёмка</button>
-  </div>
-  <div class="admin-nav-group">
-    <span class="admin-nav-label">Инструменты</span>
-    <button class="btn" id="token-tab" type="button">Токен</button>
-    <button class="btn" id="gtd-tab" type="button">Проверить ГТД</button>
-    <button class="btn" id="gtd-excel-tab" type="button">ГТД в Excel</button>
-    <a class="btn" href="/admin/participants">Контрагенты ЧЗ</a>
-  </div>
-  <div class="admin-nav-group admin-nav-shortcuts">
-    <button class="btn" id="settings-tab" type="button">Настройки</button>
-    <a class="btn" href="/">Сверка КМ</a>
-  </div>
-  <div class="admin-nav-actions">
-    <button id="list-refresh" class="btn" type="button">Обновить</button>
-    <button id="logout" class="btn" type="button">Выйти</button>
-  </div>
-</nav>
+<div class="admin-layout">
+{% include '_admin_nav.html' %}
+<div class="admin-content" tabindex="-1" aria-label="Рабочая область администратора">
+
 {% endif %}
 {% if admin %}
 <section id="application-settings" class="wh-card" hidden>
@@ -75,7 +58,7 @@
 <p id="division-auth-state" role="status" aria-live="polite"></p>
 <details class="wh-settings"><summary>Настройки организаций СУЗ</summary>
 <p>При переходе с KM Split настройки переносятся автоматически. Для новой установки укажите JSON-массив организаций с полями inn, name, oms_id, oms_connection, template_id (36 или 37), true_api_url и oms_url.</p>
-<form id="division-settings-form"><label>Организации СУЗ<textarea id="division-organizations" rows="8" spellcheck="false"></textarea></label><button class="btn" type="submit">Сохранить настройки СУЗ</button></form>
+<form id="division-settings-form"><label>Организации СУЗ<textarea id="division-organizations" rows="8" spellcheck="false"></textarea></label><button class="btn" type="submit">Сохранить настройки СУЗ</button><button class="btn" type="reset">Отменить изменения</button></form>
 </details>
 </section>
 <section id="gtd-panel" class="wh-card" hidden>
@@ -90,40 +73,50 @@
 <div id="gtd-result" role="status" aria-live="polite" hidden></div>
 <hr>
 <h3>Количество и ГТД по списку КМ</h3>
-<p>Загрузите .xlsx с кодами маркировки в столбце «КМ», «Код маркировки» или «DataMatrix». Одна строка — один код. Заголовок должен быть в первых 20 строках; обрабатываются все листы, до 50 000 КМ и 10 МБ на файл. Для запроса используется организация, выбранная выше.</p>
+<details class="wh-settings"><summary>Формат файла и состав отчёта</summary><p>Загрузите .xlsx с кодами маркировки в столбце «КМ», «Код маркировки» или «DataMatrix». Одна строка — один код. Заголовок должен быть в первых 20 строках; обрабатываются все листы, до 50 000 КМ и 10 МБ на файл. Для запроса используется организация, выбранная выше.</p>
 <p class="wh-muted">Количество запрашивается из поля quantityInPack в ЧЗ. Можно загружать полный КМ или КИ без криптохвоста. Если ЧЗ не вернёт количество, поле останется пустым с пояснением. Статус из ЧЗ включается в результат: строки с другими статусами сохраняются для сверки. Повторные КМ сохраняются как отдельные строки. Номер ГТД берётся из доступных сведений ЧЗ; отсутствие номера отмечается отдельно.</p>
+</details>
 <button id="km-report-template" type="button" class="btn">Скачать шаблон КМ</button>
-<form id="km-report-form"><fieldset id="km-report-fields"><label>Таблица КМ <input id="km-report-file" type="file" accept=".xlsx" required></label><button type="submit" class="btn primary">Получить количество и ГТД</button></fieldset></form>
+<form id="km-report-form"><fieldset id="km-report-fields"><label>Таблица КМ <input id="km-report-file" type="file" accept=".xlsx" required></label><button type="submit" class="btn primary">Получить количество и ГТД</button><button class="btn" type="reset">Очистить ввод</button></fieldset></form>
 <p id="km-report-status" role="status" aria-live="polite"></p>
 <button id="km-report-download" type="button" class="btn primary" hidden>Скачать КМ, количество и ГТД</button>
 </section>
 <section id="gtd-excel-panel" class="wh-card" hidden>
 <h2>Перезаполнить ГТД в Excel</h2>
 <p>Загрузите выгрузку с Number, FromINN, GoodName, Amount и Declaration. GoodId связывается с GTIN по справочнику; при отсутствии связи используется PN. Строки каждого номера БП сравниваются с полным составом одной завершённой складской отгрузки: ИНН отправителя → получателя, GTIN и суммарное количество. Номера и даты БП и склада могут отличаться. ГТД запрашиваются по этим КМ.</p>
-<div class="wh-tool-section">
-<h3>Справочник GoodID → GTIN</h3>
+<details class="wh-settings">
+<summary>Справочник GoodID → GTIN</summary>
 <p>Файл .xlsx с двумя столбцами GoodID и GTIN, заголовки в первой строке. Повторная загрузка обновляет перечисленные связи; остальные сохраняются. GTIN из 13 цифр дополняется ведущим нулём.</p>
 <button id="gtd-catalog-template" class="btn" type="button">Скачать шаблон справочника</button>
-<form id="gtd-catalog-form"><fieldset id="gtd-catalog-fields"><label>Справочник <input id="gtd-catalog-file" type="file" accept=".xlsx" required></label><button class="btn" type="submit">Загрузить связи</button></fieldset></form><p id="gtd-catalog-result" role="status"></p>
-</div>
-<form id="gtd-excel-form"><fieldset id="gtd-excel-fields"><label>Excel для проверки ГТД <input id="gtd-excel-file" type="file" accept=".xlsx" required></label><button id="gtd-excel-submit" class="btn primary" type="submit">Проверить и заполнить ГТД</button></fieldset></form>
+<form id="gtd-catalog-form"><fieldset id="gtd-catalog-fields"><label>Справочник <input id="gtd-catalog-file" type="file" accept=".xlsx" required></label><button class="btn" type="submit">Загрузить связи</button><button class="btn" type="reset">Очистить ввод</button></fieldset></form><p id="gtd-catalog-result" role="status"></p>
+</details>
+<form id="gtd-excel-form"><fieldset id="gtd-excel-fields"><label>Excel для проверки ГТД <input id="gtd-excel-file" type="file" accept=".xlsx" required></label><button id="gtd-excel-submit" class="btn primary" type="submit">Проверить и заполнить ГТД</button><button class="btn" type="reset">Очистить ввод</button></fieldset></form>
 <p class="wh-muted">Выгрузка сохраняет исходные листы и столбцы. Изменённые строки выделяются жёлтым, пояснения добавляются на отдельный лист «Проверка ГТД». Если нужны новые границы строк по целым КМ, простые строки пересобираются с сохранением количества и итоговой стоимости. Неподтверждённые группы остаются без изменений. Номер из ЧЗ может не содержать номер товара после последнего слеша — этот суффикс не переносится из старой декларации.</p>
 <p id="gtd-excel-status" role="status" aria-live="polite"></p><button id="gtd-excel-download" class="btn primary" type="button" hidden>Скачать проверенный Excel</button>
 <label><input id="gtd-excel-only-changed" type="checkbox"> Только изменённые строки</label>
 <div class="wh-table"><table><thead><tr><th>Лист / строка</th><th>Накладная / PN</th><th>Исходная ГТД</th><th>ГТД из ЧЗ</th><th>Результат</th><th>Пояснение</th></tr></thead><tbody id="gtd-excel-rows"></tbody></table></div>
 </section>
-<section id="import-box" class="wh-admin-import" aria-label="Загрузка документов">
-  <div class="wh-section-heading wh-import-heading">
-    <div><span class="wh-eyebrow">Работа с документами</span><h2>Загрузка документов</h2></div>
-    <p class="wh-muted">Создайте одну складскую задачу или загрузите сразу список отгрузок.</p>
-  </div>
-  <details class="wh-disclosure">
-    <summary>Действия с КМ по ИНН</summary>
+<section id="policies-panel" class="wh-card" hidden>
+<span class="wh-eyebrow">Справочник покупателей</span><h2>Действия с КМ по ИНН</h2>
+<p class="wh-muted">Согласованный сценарий покупателя используется при передаче в упаковку и заполнении XML УПД.</p>
+  <details class="wh-disclosure" open>
+    <summary>Загрузка справочника</summary>
     <p>Загрузите XLSX со сводным листом ALL: «ИНН ЮЛ клиента» и «ПЛ». Для однолистного файла также поддерживаются «ИНН» и «Действия с КМ».</p>
     <p>Новая загрузка полностью заменяет список. Для отсутствующих ИНН и несогласованных действий появится предупреждение: уточнить у менеджера, что делать с маркировкой. Действие общее для всех наших организаций.</p>
-    <form id="marking-policy-form"><label>Справочник действий <input id="marking-policy-file" type="file" accept=".xlsx" required></label><button class="btn" type="submit">Загрузить действия по ИНН</button></form>
+    <form id="marking-policy-form"><label>Справочник действий <input id="marking-policy-file" type="file" accept=".xlsx" required></label><button class="btn" type="submit">Загрузить действия по ИНН</button><button class="btn" type="reset">Очистить ввод</button></form>
     <p id="marking-policy-result" role="status"></p>
   </details>
+</section>
+<section id="import-box" hidden class="wh-admin-import wh-card" aria-label="Загрузка документов">
+  <div class="wh-section-heading wh-import-heading">
+    <div><span class="wh-eyebrow">Работа с документами</span><h2>Загрузка документов</h2></div><button class="btn" type="button" id="import-back">← К реестру</button>
+    <p class="wh-muted">Создайте одну складскую задачу или загрузите сразу список отгрузок.</p>
+  </div>
+
+  <div class="wh-toolbar" role="group" aria-label="Тип загружаемых документов">
+    <button class="btn" type="button" data-import-kind="shipment" aria-pressed="true">Отгрузки</button>
+    <button class="btn" type="button" data-import-kind="receipt" aria-pressed="false">Приёмки</button>
+  </div>
   <div class="wh-import-grid">
     <section id="bulk-shipment-box" class="wh-import-card">
       <span class="wh-eyebrow">Массовая загрузка</span>
@@ -134,7 +127,7 @@
         <label>Разбивка строк по ГТД <span class="wh-optional">необязательно</span><input id="bulk-gtd-file" type="file" accept=".xlsx"></label>
         <p class="wh-muted">Дополнительный файл содержит уже разделённые строки по декларациям. Он используется для контроля FIFO и распределения физических КМ по строкам отгрузки.</p>
         <button class="btn primary" type="submit">Создать / обновить задания</button>
-      </form>
+      <button class="btn" type="reset">Очистить ввод</button></form>
       <div id="bulk-shipment-report" role="status" aria-live="polite"></div>
     </section>
     <section class="wh-import-card">
@@ -153,30 +146,36 @@
         </div>
         <label>Документ Excel <input id="import-file" type="file" accept=".xlsx" required></label>
         <button class="btn primary" type="submit">Загрузить документ</button>
-      </form>
+      <button class="btn" type="reset">Очистить ввод</button></form>
     </section>
   </div>
 </section>
 {% endif %}
 <div id="list-heading" class="wh-section-heading"><div><span class="wh-eyebrow">Документы</span><h2 id="list-title">Отгрузки</h2></div>
+<div class="wh-heading-actions">
+{% if admin %}<button id="list-refresh" class="btn" type="button">Обновить</button><button id="new-document" class="btn primary" type="button">Загрузить документы</button>{% endif %}
 <div class="wh-view-switch" role="group" aria-label="Вид документов">
 <button class="btn" type="button" data-document-view="list" aria-pressed="true" aria-controls="document-list">Список</button>
 <button class="btn" type="button" data-document-view="cards" aria-pressed="false" aria-controls="document-list">Карточки</button>
-</div></div>
+</div></div></div>
 <form id="document-filters" class="wh-card wh-filters">
-<label>Наша организация <select id="filter-org"><option value="">Все организации</option></select></label>
-<label>Сканирование <select id="filter-scans"><option value="all">Все документы</option><option value="unscanned">Ещё не начато</option><option value="scanned">Есть сканы</option></select></label>
-<label id="warehouse-status-filter">Статус отгрузки <select id="filter-warehouse-state"><option value="">Все статусы</option><option value="collecting">В сборке</option><option value="checking">Проверка КМ</option><option value="waiting_invoice">Ожидает бух. накладной</option><option value="split_required">Требуется разбивка кодов</option><option value="waiting_codes">Ожидайте КМ</option><option value="rescan_codes">Напечатайте и отсканируйте новые КМ</option><option value="packing_ready">Можно паковать</option><option value="needs_check">Требуется проверка КМ</option></select></label>
 {% if admin %}
-<label>Поиск <input id="filter-query" type="search" placeholder="Номер, контрагент, ИНН"></label>
-<label>Статус <select id="filter-status"><option value="">Все статусы</option><option value="draft">Ожидает запуска</option><option value="active">Операция запущена</option><option value="completed">Завершён</option></select></label>
+<label class="wh-filter-query">Поиск <input id="filter-query" type="search" placeholder="Номер, контрагент, ИНН"></label>
 {% else %}
 <label class="wh-filter-number">Номер документа <input id="filter-query" type="search" placeholder="Номер или его часть" autocomplete="off"></label>
 {% endif %}
+<label>Наша организация <select id="filter-org"><option value="">Все организации</option></select></label>
+<label id="warehouse-status-filter">Статус отгрузки <select id="filter-warehouse-state"><option value="">Все статусы</option><option value="collecting">В сборке</option><option value="checking">Проверка КМ</option><option value="waiting_invoice">Ожидает бух. накладной</option><option value="split_required">Требуется разбивка кодов</option><option value="waiting_codes">Ожидайте КМ</option><option value="rescan_codes">Напечатайте и отсканируйте новые КМ</option><option value="packing_ready">Можно паковать</option><option value="needs_check">Требуется проверка КМ</option></select></label>
+{% if admin %}
+<label>Раздел реестра <select id="filter-trash"><option value="false">Текущие</option><option value="shipped">Отгруженные</option><option value="archive">Архив</option><option value="true">Корзина</option></select></label>
+<details id="advanced-filters" class="wh-filter-details"><summary>Дополнительные фильтры <span id="advanced-filter-count"></span></summary><div class="wh-filter-grid">
+{% endif %}
+<label>Сканирование <select id="filter-scans"><option value="all">Все документы</option><option value="unscanned">Ещё не начато</option><option value="scanned">Есть сканы</option></select></label>
 <label>Дата с <input id="filter-from" type="date"></label><label>Дата по <input id="filter-to" type="date"></label>
 {% if admin %}
+<label>Этап документа <select id="filter-status"><option value="">Все этапы</option><option value="draft">Ожидает запуска</option><option value="active">Операция запущена</option><option value="completed">Завершён</option></select></label>
 <label>Обращения склада <select id="filter-issues"><option value="all">Все</option><option value="open">Проблемные</option><option value="closed">Разобраны</option><option value="none">Без обращений</option></select></label>
-<label>Раздел <select id="filter-trash"><option value="false">Документы</option><option value="archive">Архив</option><option value="shipped">Отгруженные</option><option value="true">Корзина</option></select></label>
+</div></details>
 {% endif %}
 <button class="btn" type="reset">Сбросить фильтры</button>
 </form>
@@ -185,18 +184,19 @@
 {% if admin %}
 <div id="flarp-selection" class="wh-toolbar wh-flarp-selection">
 <label><input id="flarp-select-all" type="checkbox"> Выбрать все в списке</label>
-<span id="flarp-selected-count" role="status">Выбрано накладных: 0</span>
-<button id="flarp-export-selected" type="button" class="btn primary" disabled>Для перегрузки в Flarp — общий Excel</button>
+<span id="flarp-selected-count" role="status">Выбрано накладных: 0</span><span id="flarp-selection-scope" class="wh-stale" role="status"></span>
+<div id="selection-actions" class="wh-toolbar" hidden>
+<button id="flarp-export-selected" type="button" class="btn primary" disabled>Выгрузить в Flarp · Excel</button>
 <button id="flarp-export-zip" type="button" class="btn" disabled>Отдельные файлы ZIP</button>
-<button id="mark-selected-shipped" type="button" class="btn" disabled>Отметить выбранные отгруженными</button>
+<button id="mark-selected-shipped" type="button" class="btn" disabled>Отметить отгруженными</button>
 <button id="flarp-clear-selection" type="button" class="btn">Снять выбор</button>
-</div>
+</div></div>
 {% endif %}
 <section id="document-list" class="wh-list" data-view="list" aria-label="Список документов"></section>
 <section id="document" class="wh-card" hidden>
 <p id="doc-marking-policy" role="status" hidden></p>
 {% if admin %}<div class="wh-doc-heading"><button id="back" class="btn wh-back">← К списку</button><span id="doc-badge" class="wh-badge"></span></div><h2 id="doc-title"></h2><p id="doc-parties" class="wh-muted"></p>
-<p id="doc-status" class="wh-muted"></p><p id="doc-count" class="wh-progress"></p><p id="check-state" class="wh-check-state" role="status"></p>
+<p id="doc-status" class="wh-muted"></p><p id="doc-handoff" class="wh-good" hidden></p><p id="doc-count" class="wh-progress"></p><p id="check-state" class="wh-check-state" role="status"></p>
 {% else %}<div class="wh-worker-heading"><button id="back" class="btn wh-back" aria-label="К списку документов">← К списку</button><div><h2 id="doc-title"></h2><p id="worker-org"></p></div></div>
 <p id="warehouse-stage" class="wh-badge" role="status" hidden></p>
 <div class="wh-worker-progress"><p id="doc-count"></p><span id="worker-plan"></span></div>
@@ -206,13 +206,32 @@
 <p id="issue-state" class="wh-stale" role="status"></p>
 {% if admin %}
 <p id="legacy-recipient-hint" class="wh-stale" hidden>Повторно загрузите эту накладную из обновлённой выгрузки с ИНН получателя для отправки задания на склад.</p>
-<div class="wh-toolbar"><button id="start" class="btn primary">Начать операцию</button><button id="reopen" class="btn">Возобновить операцию</button><button id="export" class="btn primary">Скачать файл КМ</button><button id="export-flarp" class="btn" hidden>Для перегрузки в Flarp</button><button id="missing-labels" class="btn" hidden>Сгенерировать недостающие PDF</button><button id="mark-shipped" type="button" class="btn" hidden>Отметить отгруженной</button><button id="archive-document" class="btn">В архив</button><button id="unarchive-document" class="btn primary" hidden>Вернуть из архива</button><button id="delete-document" class="btn wh-danger">Удалить документ</button><button id="restore-document" class="btn primary" hidden>Восстановить из корзины</button><button id="show-issues" class="btn" hidden>Разобрать обращения</button></div>
+<div class="wh-document-actions">
+<div id="doc-primary-actions" class="wh-toolbar" role="group" aria-label="Действия по документу"><button id="start" class="btn primary">Начать операцию</button><button id="reopen" class="btn">Возобновить операцию</button><button id="mark-shipped" type="button" class="btn" hidden>Отметить отгруженной</button><button id="show-issues" class="btn" hidden>Разобрать обращения</button></div>
+<details id="doc-downloads" class="wh-action-menu" open><summary>Выгрузки и печать</summary><div class="wh-toolbar"><button id="export" class="btn">Скачать файл КМ</button><button id="export-flarp" class="btn" hidden>Для перегрузки в Flarp</button><button id="missing-labels" class="btn" hidden>Сгенерировать недостающие PDF</button></div></details>
+<details id="doc-lifecycle" class="wh-action-menu"><summary>Архив и удаление</summary><div class="wh-toolbar"><button id="archive-document" class="btn">В архив</button><button id="unarchive-document" class="btn primary" hidden>Вернуть из архива</button><button id="delete-document" class="btn wh-danger">Удалить документ</button><button id="restore-document" class="btn primary" hidden>Восстановить из корзины</button></div></details>
+</div>
+
+{% endif %}
+{% if not admin %}
+<div id="split-panel" class="wh-split-panel" hidden aria-live="polite"></div>
+<form id="scan-form" class="wh-scan"><label for="wh-scan">Сканируйте КМ</label><input inputmode="none" id="wh-scan" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Код появится здесь"></form>
+<p id="scan-feedback" role="status" aria-live="polite"></p><p id="pending"></p><p id="check-state" class="wh-check-state" role="status"></p>
+<div class="wh-toolbar wh-worker-actions"><button id="hide-packed-document" type="button" class="btn primary" hidden>Передано в упаковку</button><button id="check" class="btn primary">Проверить</button><button id="complete" class="btn" disabled hidden>Завершить</button><button id="report-issue" class="btn" hidden>Сообщить ответственному</button></div>
+<details id="worker-result" class="wh-disclosure" hidden><summary id="worker-result-label">Результат проверки</summary><div id="check-errors"></div></details>
+<details id="composition-details" class="wh-disclosure"><summary>Состав документа <span id="product-count"></span></summary>
+{% endif %}
+<h3>Состав документа</h3><p class="wh-muted wh-table-hint">Нажмите GTIN, чтобы посмотреть связанные КМ.</p><div class="wh-toolbar wh-line-filters" aria-label="Отбор строк состава"><label><input type="checkbox" id="hide-completed"> Скрыть завершённые</label><label id="unmarked-filter" hidden><input type="checkbox" id="show-unmarked"> Показывать без маркировки</label><span id="line-count" role="status"></span></div><p id="unmarked-hint" class="wh-muted" hidden>Позиции без маркировки — справочно. Их количество не подтверждается сканированием и не влияет на завершение проверки КМ.</p><div class="wh-table" tabindex="0" aria-label="Состав документа"><table><thead><tr><th>PN</th><th>GTIN</th><th>Требуется</th><th id="actual-label">Собрано</th><th>Осталось</th></tr></thead><tbody id="lines"></tbody></table></div>
+{% if not admin %}</details>{% else %}<div id="check-errors"></div>{% endif %}
+<details id="scan-details" class="wh-disclosure"><summary>Список КМ <span id="scan-total"></span></summary><div class="wh-toolbar"><label>Поиск КМ / GTIN <input id="scan-query" type="search" autocomplete="off"></label><label><input id="scan-errors-only" type="checkbox"> Только ошибки</label><span id="scan-found"></span></div><div id="scans"></div></details>
+{% if not admin %}<details id="document-meta" class="wh-disclosure"><summary>О документе</summary><p><span id="doc-badge" class="wh-badge"></span></p><p id="doc-parties" class="wh-muted"></p><p id="doc-status" class="wh-muted"></p></details>{% endif %}
+{% if admin %}
 <details id="append-codes-panel" class="wh-settings" hidden><summary>Дозагрузить КМ</summary>
 <p>Добавляются только новые КМ. Существующие сканы сохраняются. Завершённое задание при добавлении новых КМ возобновляется. Для отгрузки новые КМ увеличивают план, но не считаются сканами.</p>
-<form id="append-codes-form"><label>Excel (шаблон приёмки или DataMatrix) <input id="append-codes-file" type="file" accept=".xlsx" required></label><button class="btn primary" type="submit">Добавить КМ</button></form></details>
+<form id="append-codes-form"><label>Excel (шаблон приёмки или DataMatrix) <input id="append-codes-file" type="file" accept=".xlsx" required></label><button class="btn primary" type="submit">Добавить КМ</button><button class="btn" type="reset">Очистить ввод</button></form></details>
 <details id="upd-panel" class="wh-settings" hidden><summary>Заполнить XML УПД кодами маркировки и ГТД</summary>
 <p>Загрузите неподписанный XML УПД 5.03 из 1С БП. Сопоставьте PN из XML с PN отсканированного товара. По желанию включите получение ГТД из ЧЗ: программа пересоберёт строки одного PN по ГТД из ЧЗ, сохранив общие суммы, даже если 1С разделила их иначе.</p>
-<form id="upd-upload-form"><fieldset id="upd-upload-fields"><label>XML УПД <input id="upd-file" type="file" accept=".xml" required></label><button class="btn" type="submit">Загрузить XML</button></fieldset></form>
+<form id="upd-upload-form"><fieldset id="upd-upload-fields"><label>XML УПД <input id="upd-file" type="file" accept=".xml" required></label><button class="btn" type="submit">Загрузить XML</button><button class="btn" type="reset">Очистить ввод</button></fieldset></form>
 <p id="upd-status" role="status" aria-live="polite"></p>
 <form id="upd-mapping-form" hidden><fieldset id="upd-mapping-fields"><p id="upd-source"></p><p class="wh-muted">PN берётся из «АртикулТов», а при его отсутствии — из наименования без описания в скобках в конце. Полное наименование показано рядом. Для немаркируемых строк явно выберите «Без маркировки».</p>
 <div class="wh-table"><table><thead><tr><th>Строка</th><th>PN в XML / наименование</th><th>Количество / ГТД в XML</th><th>PN в сканах</th></tr></thead><tbody id="upd-mapping-rows"></tbody></table></div>
@@ -233,23 +252,10 @@
 <div id="upd-preview" hidden></div><button id="upd-download" class="btn primary" type="button" hidden>Скачать заполненный XML</button>
 </details>
 <details id="doc-settings" class="wh-settings"><summary>Реквизиты, PN и план документа</summary><form id="edit-form"><label id="strict-label"><input id="strict" type="checkbox"> Строгое соответствие юридическому лицу</label><div id="pn-fields"></div><button class="btn" id="save">Сохранить изменения</button> <button class="btn" id="cancel-edit" type="button">Отменить изменения</button></form></details>
-{% endif %}
-{% if not admin %}
-<div id="split-panel" class="wh-split-panel" hidden aria-live="polite"></div>
-<form id="scan-form" class="wh-scan"><label for="wh-scan">Сканируйте КМ</label><input inputmode="none" id="wh-scan" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Код появится здесь"></form>
-<p id="scan-feedback" role="status" aria-live="polite"></p><p id="pending"></p><p id="check-state" class="wh-check-state" role="status"></p>
-<div class="wh-toolbar wh-worker-actions"><button id="hide-packed-document" type="button" class="btn primary" hidden>Передано в упаковку</button><button id="check" class="btn primary">Проверить</button><button id="complete" class="btn" disabled hidden>Завершить</button><button id="report-issue" class="btn" hidden>Сообщить ответственному</button></div>
-<details id="worker-result" class="wh-disclosure" hidden><summary id="worker-result-label">Результат проверки</summary><div id="check-errors"></div></details>
-<details id="composition-details" class="wh-disclosure"><summary>Состав документа <span id="product-count"></span></summary>
-{% endif %}
-<h3>Состав документа</h3><p class="wh-muted wh-table-hint">Нажмите GTIN, чтобы посмотреть связанные КМ.</p><div class="wh-toolbar wh-line-filters" aria-label="Отбор строк состава"><label><input type="checkbox" id="hide-completed"> Скрыть завершённые</label><label id="unmarked-filter" hidden><input type="checkbox" id="show-unmarked"> Показывать без маркировки</label><span id="line-count" role="status"></span></div><p id="unmarked-hint" class="wh-muted" hidden>Позиции без маркировки — справочно. Их количество не подтверждается сканированием и не влияет на завершение проверки КМ.</p><div class="wh-table" tabindex="0" aria-label="Состав документа"><table><thead><tr><th>PN</th><th>GTIN</th><th>Требуется</th><th id="actual-label">Собрано</th><th>Осталось</th></tr></thead><tbody id="lines"></tbody></table></div>
-{% if not admin %}</details>{% else %}<div id="check-errors"></div>{% endif %}
-<details id="scan-details" class="wh-disclosure"><summary>Список КМ <span id="scan-total"></span></summary><div class="wh-toolbar"><label>Поиск КМ / GTIN <input id="scan-query" type="search" autocomplete="off"></label><label><input id="scan-errors-only" type="checkbox"> Только ошибки</label><span id="scan-found"></span></div><div id="scans"></div></details>
-{% if not admin %}<details id="document-meta" class="wh-disclosure"><summary>О документе</summary><p><span id="doc-badge" class="wh-badge"></span></p><p id="doc-parties" class="wh-muted"></p><p id="doc-status" class="wh-muted"></p></details>{% endif %}
-{% if admin %}
 <section id="issues-panel" class="wh-issues-panel" hidden><h3>Обращения склада</h3><button id="issues-refresh" class="btn">Обновить обращения</button><div id="issues-list"></div><div id="issue-detail"></div><form id="resolve-form" hidden><label>Результат разбора / комментарий складу <textarea id="issue-resolution" rows="3" maxlength="2000" required></textarea></label><div class="wh-toolbar"><button class="btn" type="submit" id="resolve-issue">Закрыть обращение</button><button class="btn primary" type="button" id="return-warehouse">Вернуть на склад</button><button class="btn" type="reset">Очистить</button></div><p id="return-hint" class="wh-muted"></p></form><h4 id="events-title" hidden>Действия по документу</h4><div id="issue-events"></div><button id="events-more" class="btn" hidden>Показать более ранние действия</button></section>
 {% endif %}
 </section>
+{% if admin %}</div></div>{% endif %}
 </div>
 </main>
 {% if admin %}

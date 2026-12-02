@@ -45,7 +45,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=PORT,log_level='warning')
         else:raise AssertionError('GIS did not start')
         doc_id=(folder/'document.txt').read_text()
         with sync_playwright() as p:
-            browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
+            browser=p.chromium.launch(headless=True,executable_path=os.getenv('PLAYWRIGHT_CHROMIUM_EXECUTABLE'),args=['--no-sandbox'])
             context=browser.new_context()
             errors=[]
             admin=context.new_page();admin.on('pageerror',lambda error:errors.append(str(error)))
