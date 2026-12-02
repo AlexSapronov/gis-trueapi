@@ -19,21 +19,23 @@ class GtdExcel {
     const body=new FormData();body.append('file',file);return body;
   }
   async catalog() {
-    if(this.busy)return;this.lock(true);
+    if(this.busy)return;this.catalogBusy=true;this.lock(true);
     try {
       const result=await this.json('/api/admin/warehouse/gtd-catalog',{method:'POST',body:this.file('gtd-catalog-file')});
       this.$('gtd-catalog-result').textContent=`Добавлено: ${result.added}. Обновлено: ${result.updated}. Без изменений: ${result.unchanged}.`;
       this.$('gtd-catalog-form').reset();
-    } catch(e) {this.$('gtd-catalog-result').textContent=e.message;} finally {this.lock(false);}
+    } catch(e) {this.$('gtd-catalog-result').textContent=e.message;} finally {this.catalogBusy=false;this.lock(false);}
   }
   async start() {
-    if(this.busy)return;this.lock(true);clearTimeout(this.timer);
+    if(this.busy)return;this.uploading=true;this.lock(true);clearTimeout(this.timer);
     this.$('gtd-excel-download').hidden=true;this.report=null;this.renderRows();
     try {
       const job=await this.json('/api/admin/warehouse/gtd-excel',{method:'POST',body:this.file('gtd-excel-file')});
+      this.$('gtd-excel-form').reset();this.uploading=false;
       this.jobId=job.id;try{sessionStorage.setItem('gtd-excel-job',job.id);}catch(_){}
       this.status('Проверка запущена…');await this.poll();
     } catch(e) {this.status(e.message,true);this.lock(false);}
+    finally {this.uploading=false;}
   }
   resume() {
     if(!this.jobId){try{this.jobId=sessionStorage.getItem('gtd-excel-job');}catch(_){}}

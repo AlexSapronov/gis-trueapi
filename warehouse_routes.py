@@ -17,13 +17,15 @@ from models import AppError, ErrorCategory
 from buildinfo import get_build_id, get_static_version
 from config import settings
 from organizations import registry
+from datamatrix import parse as parse_km
 from warehouse_excel import MAX_FILE_SIZE, export_shipment, export_flarp, export_flarp_many, scan_data, template, import_xlsx
 from warehouse_labels import missing_receipt_pdf
+from warehouse_scan_labels import scan_history, public_entry, find_scan_label, scan_label_pdf
 from warehouse_service import check_document, import_document, split_needs_refresh, select_split_source, add_warehouse_scan
 from warehouse_store import WarehouseError
 from warehouse_division.errors import DivisionError
 from shipment_bulk import import_bulk
-from upd_xml import MAX_XML_SIZE, inspect_xml, parse_xml, allocate, enrich_xml, review_plan, check_document as check_upd_document
+from upd_xml import MAX_XML_SIZE, inspect_xml, check_document as check_upd_document
 
 
 class ScanBody(BaseModel):
@@ -40,6 +42,11 @@ class FlarpExportBody(BaseModel):
 
 class ScanSettingsBody(BaseModel):
     enabled: bool
+
+
+class ScanLabelBody(BaseModel):
+    pn: str | None = Field(default=None, max_length=1000)
+    quantity: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
 
 
 class IsolationBody(BaseModel):
@@ -493,52 +500,12 @@ def install_warehouse(app, service_getter, store_getter, templates):
     async def prepare_upd(document_id: str, upload_id: str, body: UpdMapping):
         store = store_getter()
         upload, doc = store.upd_get(document_id, upload_id)
-        info = await asyncio.to_thread(inspect_xml, upload['source'], doc, {})
-        if any(pn is not None and (not pn.strip() or len(pn) > 1000) for pn in body.mapping.values()):
-            raise WarehouseError('Некорректный PN')
-        root = await asyncio.to_thread(parse_xml, upload['source'])
-        try:
-            allocated = allocate(root, doc, body.mapping, regroup=body.fill_gtd)
-        except WarehouseError as exc:
-            if body.fill_gtd or exc.code != 'upd_pack_boundary':
-                raise
-            # Without a customs lookup we may suggest new boundaries, but must
-            # not transfer a 1C declaration across codes without evidence.
-            relaxed = allocate(root, doc, body.mapping, regroup=True)
-            plan = review_plan(root, body.mapping, relaxed)
-            store.upd_finish(document_id, upload_id, None, None, plan, {})
-            return {**plan, 'gtd_filled': False, 'saved_links': 0}
-
-        aliases = {}
-        if body.save_links:
-            for row in info['rows']:
-                source = row['pn'].strip()
-                target = body.mapping[row['id']]
-                if target is None:
-                    continue
-                if not source or len(source) > 1000:
-                    raise WarehouseError('Для сохранения связи заполните PN из XML (до 1000 символов)')
-                if source in aliases and aliases[source] != target:
-                    raise WarehouseError('Один PN из XML сопоставлен разным PN склада; снимите сохранение связей')
-                aliases[source] = target
-        declarations = None
-        if body.fill_gtd:
-            try:
-                async with asyncio.timeout(180):
-                    declarations = await service_getter().lookup_gtd_batch(
-                        [scan['cis'] for group in allocated for scan in group], doc['org_inn'], allow_missing=True)
-            except TimeoutError as exc:
-                raise WarehouseError('Истекло время получения ГТД. Повторите подготовку XML.', 504) from exc
-            except AppError as exc:
-                raise WarehouseError(exc.message, 502) from exc
-        if declarations is not None and any(not dt for dt in declarations.values()):
-            plan = review_plan(root, body.mapping, allocated, declarations)
-            store.upd_finish(document_id, upload_id, None, None, plan, {})
-            return {**plan, 'gtd_filled': False, 'saved_links': 0}
-        output, filename, summary = await asyncio.to_thread(
-            enrich_xml, upload['source'], doc, body.mapping, allocated, declarations, body.withdrawal_reason)
-        store.upd_finish(document_id, upload_id, output, filename, summary, aliases)
-        return {'ready': True, 'rows': summary, 'filename': filename, 'saved_links': len(aliases), 'gtd_filled': body.fill_gtd}
+        from upd_prepare import prepare_output
+        result, output, filename, aliases, _ = await prepare_output(service_getter(), upload['source'], doc,
+            body.mapping, body.fill_gtd, body.save_links, body.withdrawal_reason)
+        store.upd_finish(document_id, upload_id, output, filename,
+                         result['rows'] if result.get('ready') else result, aliases)
+        return result
 
     @admin.get('/documents/{document_id}/upd/{upload_id}/download')
     def download_upd(document_id: str, upload_id: str):
@@ -567,6 +534,38 @@ def install_warehouse(app, service_getter, store_getter, templates):
         number = re.sub(r'[^\w.-]', '_', d['number'])[:100]
         return xlsx_response(content, 'Flarp_' + number + '.xlsx')
 
+    @admin.get('/documents/{document_id}/scan-history')
+    def document_scan_history(document_id: str, query: str = Query('', max_length=4096),
+                              errors_only: bool = False, offset: int = Query(0, ge=0),
+                              limit: int = Query(100, ge=1, le=200)):
+        _, entries = scan_history(store_getter(), document_id)
+        query = query.strip().casefold()
+        parsed = parse_km(query)
+        needles = {query}
+        if parsed.structure_valid:
+            needles.update((parsed.normalized_cis.casefold(), parsed.api_cis.casefold()))
+        entries = [entry for entry in entries if (not errors_only or entry['errors']) and
+                   (not query or any(needle in ' '.join(str(entry[key]) for key in ('cis','gtin','pn')).casefold()
+                                     for needle in needles))]
+        page = entries[offset:offset + limit]
+        return dict(scans=[public_entry(entry) for entry in page], total=len(entries),
+                    next_offset=offset + len(page) if offset + len(page) < len(entries) else None)
+
+    @admin.get('/documents/{document_id}/scan-labels/{scan_id}')
+    def scan_label_info(document_id: str, scan_id: str):
+        _, entry = find_scan_label(store_getter(), document_id, scan_id)
+        return public_entry(entry)
+
+    @admin.post('/documents/{document_id}/scan-labels/{scan_id}/pdf')
+    def restore_scan_label(document_id: str, scan_id: str, body: ScanLabelBody):
+        doc, entry = find_scan_label(store_getter(), document_id, scan_id)
+        pdf = scan_label_pdf(entry, body.pn, body.quantity)
+        number = re.sub(r'[^\w.-]', '_', doc['number'])[:100]
+        filename = quote(f'Этикетка_{number}_{scan_id}.pdf')
+        return Response(pdf, media_type='application/pdf', headers={
+            'Content-Disposition': "attachment; filename*=UTF-8''" + filename,
+            'Cache-Control': 'no-store'})
+
     @admin.get('/documents/{document_id}/missing-labels')
     def missing_labels(document_id: str):
         store = store_getter()
@@ -586,6 +585,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
     app.include_router(router)
     from gtd_excel_routes import install_gtd_excel
     install_gtd_excel(app, admin, service_getter, store_getter)
+    from upd_batch_routes import install_upd_batch
+    install_upd_batch(admin,store_getter,service_getter)
     app.include_router(admin)
 
 

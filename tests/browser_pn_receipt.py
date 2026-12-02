@@ -37,11 +37,12 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             except OSError:time.sleep(.1)
         else:raise AssertionError('GIS did not start')
         with sync_playwright() as p:
-            browser=p.chromium.launch(headless=True,args=['--no-sandbox'])
+            browser=p.chromium.launch(headless=True,executable_path=os.getenv('PLAYWRIGHT_CHROMIUM_EXECUTABLE'),args=['--no-sandbox'])
             context=browser.new_context(viewport={'width':390,'height':844})
             assert context.request.post(base+'/api/admin/session',data={'key':'pn-browser-admin'}).ok
             page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(base+'/admin?kind=receipt')
+            page.locator('#new-document').click()
             page.locator('#receipt-mode').select_option('pn')
             page.locator('#import-org').select_option('0000000001')
             page.locator('#import-number').evaluate('(input)=>input.value="RF-BROWSER"')

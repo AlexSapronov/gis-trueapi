@@ -131,11 +131,15 @@ def inspect_xml(content, doc, aliases):
     for i, row in enumerate(root.findall('Документ/ТаблСчФакт/СведТов')):
         pn = pn_of(row)
         saved = aliases.get(pn)
+        unmarked = pn in aliases and saved == ''
         target = saved if saved in choices else pn if pn in choices else None
+        if unmarked:
+            target = None
         rows.append(dict(id=str(i), number=row.get('НомСтр'), name=row.get('НаимТов', ''),
                          pn=pn, quantity=row.get('КолТов', ''),
                          declarations=[n.get('НомерДТ', '') for n in row.findall('СвДТ')], target_pn=target,
-                         source='saved' if saved in choices else 'exact' if target else ''))
+                         unmarked=unmarked,
+                         source='saved-unmarked' if unmarked else 'saved' if saved in choices else 'exact' if target else ''))
     return dict(rows=rows, choices=list(choices.values()), seller_inn=seller,
                 withdrawal_reason=withdrawal_reason(root),
                 number=root.find('Документ/СвСчФакт').get('НомерДок'),

@@ -1,11 +1,13 @@
 """Persistent XML uploads and organization-scoped PN aliases."""
 import json
 import uuid
+from upd_batch_store import BatchUpdStore
 
 
-class UpdStore:
+class UpdStore(BatchUpdStore):
     @staticmethod
     def init_upd(c):
+        BatchUpdStore.init_upd_batch(c)
         c.executescript('''
         CREATE TABLE IF NOT EXISTS upd_pn_aliases (
           org_inn TEXT NOT NULL, xml_pn TEXT NOT NULL, scan_pn TEXT NOT NULL,

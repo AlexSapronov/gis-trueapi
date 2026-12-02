@@ -544,6 +544,10 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 if same:
                     metadata_changed = self._replace_shipment_gtd(
                         c, document_id, source_items, gtd_rows, gtd_state, gtd_message)
+                    if metadata_changed and d['archived_at']:
+                        # Raising inside this transaction also rolls back the GTD
+                        # replacement; an unchanged reimport remains idempotent.
+                        raise WarehouseError('Данные ГТД архивного задания изменены; сначала верните его из архива', 409)
                     recipient_name = header.get('recipient_name')
                     if recipient_name and recipient_name != d['recipient_name']:
                         c.execute('UPDATE warehouse_documents SET recipient_name=? WHERE id=?',

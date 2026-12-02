@@ -15,10 +15,7 @@
     if ([...$('document-sort').options].some(o => o.value === savedSort)) $('document-sort').value = savedSort;
   } catch (_) { /* Preferences are optional on restricted TSD browsers. */ }
   const requestedSection = new URLSearchParams(location.search).get('section');
-  let section = admin && ['token','settings','gtd','gtd-excel'].includes(requestedSection) ? requestedSection : 'documents';
-  if (admin && new URLSearchParams(location.search).get('section') === 'settings') section = 'settings';
-  if (admin && new URLSearchParams(location.search).get('section') === 'gtd') section = 'gtd';
-  if (admin && new URLSearchParams(location.search).get('section') === 'gtd-excel') section = 'gtd-excel';
+  let section = admin && ['token','settings','gtd','gtd-excel','import','policies','upd-batch'].includes(requestedSection) ? requestedSection : 'documents';
   let returnRequestId = null;
   let listSerial = 0, loadingFilters = false, filterTimer, reportSnapshot = null, selectedIssue = null, eventsBefore = null;
   let tokenOrganizations = [], defaultReceiptOrg = '', deletion = null, archiveTarget = null;
@@ -43,8 +40,26 @@
     target.textContent = s;
     target.className = error ? 'wh-bad' : 'wh-good';
   }
+  function navigationDraft() {
+    return dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty()
+      || (admin && $('division-organizations').value !== $('division-organizations').defaultValue)
+      || batchUpd?.hasDraft() || scanLabels?.hasDraft() || gtdBusy || kmReport?.uploading || gtdExcel?.uploading || gtdExcel?.catalogBusy || updEditor?.hasDraft()
+      || (admin && ['import-file','import-number','import-date','bulk-shipment-file','bulk-gtd-file','marking-policy-file','append-codes-file','gtd-code','km-report-file','gtd-excel-file','gtd-catalog-file']
+        .some(id => !!$(id)?.value));
+  }
+  function requireSavedNavigation() {
+    if (queue.length || flushing || input?.value || navigationDraft() || busy > 1)
+      throw new Error('Сохраните или очистите текущий ввод перед переходом.');
+  }
+  function updateAdvancedFilters(reveal = false) {
+    if (!admin) return;
+    const count = ['filter-scans','filter-from','filter-to','filter-status','filter-issues']
+      .filter(id => !['','all'].includes($(id).value)).length;
+    $('advanced-filter-count').textContent = count ? `(${count})` : '';
+    if (reveal && count) $('advanced-filters').open = true;
+  }
   function maybeReload() {
-    if (pendingReload && !busy && !flushing && !queue.length && !input?.value && !dirty && !caseDraft() && !tokenDraft() && !settingsEditor?.isDirty() && !gtdBusy && !kmReport?.hasDraft() && !gtdExcel?.hasDraft() && !updEditor?.hasDraft() && !(admin && $('marking-policy-file').value) && !(admin && section === 'gtd' && $('gtd-code').value) && !document.querySelector('dialog[open]')) location.reload();
+    if (pendingReload && !busy && !flushing && !queue.length && !input?.value && !navigationDraft() && !kmReport?.busy && !gtdExcel?.busy && !document.querySelector('dialog[open]')) location.reload();
   }
   async function request(path, options = {}) {
     const headers = {...options.headers};
@@ -84,10 +99,13 @@
     if (m) filename = decodeURIComponent(m[1]);
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return {downloadId:r.headers.get('X-Upd-Download-Id')};
   }
   const updEditor = admin ? new UpdEditor({request, json, download}) : null;
   const kmReport = admin ? new KmReport({json, download}) : null;
   const gtdExcel = admin ? new GtdExcel({json, download}) : null;
+  const batchUpd = admin ? new BatchUpd({json,download}) : null;
+  const scanLabels = admin ? new ScanLabels({json, download, action, message, getDocument:() => current}) : null;
   function pendingKey() { return current ? 'warehouse-unsent-' + current.id : ''; }
   function savePending() {
     if (!current || admin) return;
@@ -130,7 +148,7 @@
     Object.entries(ids).forEach(([field,id]) => { if ($(id) && saved[field] != null) $(id).value = saved[field]; });
     if (admin) $('filter-trash').value = saved.shipped === true || saved.shipped === 'true' ? 'shipped' : saved.archived === true || saved.archived === 'true' ? 'archive' : saved.trash === true || saved.trash === 'true' ? 'true' : 'false';
     if (!$('filter-scans').value) $('filter-scans').value = 'all';
-    loadingFilters=false;
+    loadingFilters=false; updateAdvancedFilters(true);
   }
   function setupFilterOrgs(orgs) {
     $('filter-org').innerHTML = '<option value="">Все организации</option>' + orgs.map(o => `<option value="${esc(o.inn)}">${esc(o.name)} · ${esc(o.inn)}</option>`).join('');
@@ -144,12 +162,13 @@
   }
   function renderScans() {
     if (!current) return;
+    if (scanLabels?.renderHistory()) return;
     const details = new Map((current.result?.codes || []).map(c => [c.scan_id,c]));
     const query = $('scan-query').value.trim().toLowerCase(), errorsOnly = $('scan-errors-only').checked;
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${admin ? `<button class="btn wh-small" type="button" data-label-scan="${esc(s.id)}">Восстановить PDF</button>` : ''}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -223,22 +242,54 @@
       ? 'Для товара без маркировки оставьте КМ пустым и заполните PN и количество. Такие позиции показываются справочно и не проверяются по КМ.'
       : 'Для товара без маркировки оставьте GTIN пустым и заполните PN и количество. Такие позиции показываются справочно и не проверяются по КМ.';
     updateReceiptImport();
-    const token = section === 'token', settings = section === 'settings', gtd = section === 'gtd', excel = section === 'gtd-excel', other = token || settings || gtd || excel;
-    $('gtd-excel-panel').hidden = !excel;
-    $('gtd-excel-tab').classList.toggle('primary', excel);
-    $('application-settings').hidden = !settings;
-    $('settings-tab').classList.toggle('primary', settings);
-    $('token-panel').hidden = !token;
-    $('gtd-panel').hidden = !gtd;
-    $('gtd-tab').classList.toggle('primary', gtd);
-    $('document-list').hidden = other || !!current;
-    $('flarp-selection').hidden = other || !!current;
-    $('document').hidden = other || !current;
-    $('import-box').hidden = other || !!current || $('filter-trash').value !== 'false';
-    $('list-refresh').hidden = other;
-    $('token-tab').classList.toggle('primary', token);
-    document.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('primary', !other && b.dataset.kind === kind));
+    const panels = {token:'token-panel',settings:'application-settings',gtd:'gtd-panel',
+      'gtd-excel':'gtd-excel-panel',import:'import-box',policies:'policies-panel','upd-batch':'upd-batch-panel'};
+    Object.entries(panels).forEach(([name,id]) => { $(id).hidden = section !== name; });
+    const documents = section === 'documents';
+    $('document-list').hidden = !documents || !!current;
+    $('flarp-selection').hidden = !documents || !!current;
+    $('document').hidden = !documents || !current;
+    document.querySelectorAll('[data-section]').forEach(button => {
+      const active = button.dataset.section === section;
+      button.classList.toggle('primary', active);
+      if (active) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('[data-kind]').forEach(button => {
+      const active = documents && button.dataset.kind === kind;
+      button.classList.toggle('primary', active);
+      if (active) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('[data-import-kind]').forEach(button => {
+      const active = button.dataset.importKind === kind;
+      button.classList.toggle('primary', active); button.setAttribute('aria-pressed',String(active));
+    });
+    $('import-box').dataset.documentKind = kind;
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      const toggle = $('admin-menu-toggle'), sidebar = toggle.closest('.admin-sidebar');
+      const navigationFocused = sidebar.contains(document.activeElement);
+      sidebar.classList.remove('nav-open'); toggle.setAttribute('aria-expanded','false');
+      if (navigationFocused) document.querySelector('.admin-content').focus({preventScroll:true});
+    }
   }
+  async function policyStatus() {
+    const summary = await json(apiBase + '/marking-policies');
+    $('marking-policy-result').textContent = summary.last_import
+      ? `${summary.count} ИНН · ${summary.last_import.filename} · ${stamp(summary.last_import.imported_at)}`
+      : 'Справочник ещё не загружен';
+  }
+  async function navigateSection(next) {
+    requireSavedNavigation();
+    ++listSerial;
+    section = next; current = null;
+    history.replaceState(null, '', '/admin?section=' + next + '&kind=' + kind);
+    showSection(); message('');
+    if (next === 'token') await tokenStatus();
+    if (next === 'settings') await settingsEditor.load();
+    if (next === 'policies') await policyStatus();
+    if (next === 'gtd') $('gtd-code').focus();
+    if (next === 'upd-batch') await batchUpd.resume(true);
+  }
+
   async function tokenStatus() {
     const data = await json('/api/status');
     tokenOrganizations = data.organizations;
@@ -266,27 +317,29 @@
     $('import-org').innerHTML = '<option value="">Из файла</option>' + options;
     $('token-org').innerHTML = options;
     const divisionConfig=await json(apiBase+'/division/settings');
-    $('division-organizations').value=JSON.stringify(divisionConfig.organizations,null,2);
+    $('division-organizations').value=$('division-organizations').defaultValue=JSON.stringify(divisionConfig.organizations,null,2);
     $('gtd-org').innerHTML = options;
     if (kind === 'receipt') $('import-org').value = defaultReceiptOrg;
     if (section === 'documents') {
       const id = new URLSearchParams(location.search).get('doc');
       if (id && !current) await open(id); else if (current) render(); else await list();
     } else if (section === 'settings') await settingsEditor.load();
-    else if (!['gtd','gtd-excel'].includes(section)) await tokenStatus();
+    else if (section === 'token') await tokenStatus();
+    else if (section === 'policies') await policyStatus();
+    $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';
+    if (section === 'upd-batch') await batchUpd.resume(true);
     gtdExcel.resume();
     kmReport.resume();
     showSection();
     if (section === 'gtd') $('gtd-code').focus();
   }
   async function list() {
-    const serial=++listSerial;
+    const serial=++listSerial, requestedKind=kind;
     $('warehouse-status-filter').hidden=kind!=='shipment';
     const data = await json(apiBase + '/documents?' + new URLSearchParams(filterValues()));
-    if (serial !== listSerial || (admin && section !== 'documents')) return;
+    if (serial !== listSerial || requestedKind !== kind || current || (admin && section !== 'documents')) return;
     $('filter-count').textContent = 'Документов: ' + data.documents.length;
     $('list-title').textContent=listPrefix()+(kind==='shipment'?'Отгрузки':'Приёмки');
-    if (admin) $('import-box').hidden = $('filter-trash').value !== 'false';
     document.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('primary', b.dataset.kind === kind));
     listedDocuments = data.documents;
     if (admin) for (const d of listedDocuments) if (d.deleted_at || (d.kind !== 'shipment' && !d.scan_count)) flarpSelected.delete(d.id);
@@ -317,7 +370,7 @@
       return `${admin ? '<div class="wh-doc-row">'+select : ''}<button type="button" class="wh-doc ${d.open_issues ? 'wh-problem' : ''} ${d.pending_returns ? 'wh-returned' : ''}" data-doc="${esc(d.id)}">
         <span class="wh-doc-identity"><b>№ ${esc(d.number)}</b><span class="wh-muted">${esc(date)}</span></span>
         <span class="wh-doc-parties"><span>${esc(d.org_name)}</span>${d.recipient_name || d.recipient_inn ? `<span class="wh-muted">→ ${esc(d.recipient_name || 'ИНН ' + d.recipient_inn)}</span>` : ''}</span>
-        <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.warehouse_state || d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}</span>
+        <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.warehouse_state || d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}${admin && d.worker_hidden_at ? '<span class="wh-handoff">Передано в упаковку</span>' : ''}</span>
         <span class="wh-doc-scans"><strong>${esc(d.scan_count)} КМ</strong><span class="wh-muted">${d.scan_count ? 'Есть сканы' : 'Ещё не начато'}</span></span>
         <span class="wh-doc-arrow" aria-hidden="true">→</span>
         <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}${d.marking_policy ? `<br><span class="${d.marking_policy.warning ? 'wh-stale' : ''}">${esc(d.marking_policy.warning || 'Действие по умолчанию: ' + d.marking_policy.label)}</span>` : ''}</span>
@@ -341,6 +394,8 @@
     $('flarp-select-all').indeterminate = selected > 0 && selected < eligible.length;
     $('flarp-select-all').disabled = !eligible.length;
     $('flarp-selected-count').textContent = 'Выбрано накладных: ' + flarpSelected.size;
+    $('selection-actions').hidden = !flarpSelected.size;
+    $('flarp-selection-scope').textContent = flarpSelected.size > selected ? 'Вне текущего списка: ' + (flarpSelected.size - selected) : '';
     $('flarp-export-selected').disabled = $('flarp-export-zip').disabled = !flarpSelected.size;
     $('mark-selected-shipped').hidden = kind !== 'shipment' || $('filter-trash').value === 'shipped';
     $('mark-selected-shipped').disabled = !flarpSelected.size;
@@ -363,9 +418,10 @@
     if (!admin && d.status === 'completed' && (d.kind==='receipt' || d.warehouse_visible===false)) { await returnToDocuments('Документ уже завершён. Выберите следующий документ.'); return; }
     current = d; dirty = false; queue = []; section = 'documents'; selectedIssue=null; eventsBefore=null;
     if (!admin) { workerResultSeen = null; $('composition-details').open = false; $('document-meta').open = false; $('scan-details').open = false; }
+    scanLabels?.reset();
     $('scan-query').value=''; $('scan-errors-only').checked=false;
     $('hide-completed').checked = false; $('show-unmarked').checked = false;
-    if (admin) { $('issues-panel').hidden=true; $('events-title').hidden=true; $('events-more').hidden=true; $('issue-detail').innerHTML=''; $('issue-events').innerHTML=''; $('issue-resolution').value=''; $('resolve-form').hidden=true; }
+    if (admin) { $('doc-lifecycle').open=false; $('doc-downloads').open=true; $('issues-panel').hidden=true; $('events-title').hidden=true; $('events-more').hidden=true; $('issue-detail').innerHTML=''; $('issue-events').innerHTML=''; $('issue-resolution').value=''; $('resolve-form').hidden=true; }
     $('document').hidden = false; $('document-list').hidden = true;
     if ($('import-box')) $('import-box').hidden = true;
     history.replaceState(null, '', location.pathname + '?kind=' + kind + '&doc=' + encodeURIComponent(id));
@@ -383,8 +439,11 @@
       const checked=new Map((d.check_current ? result?.rows || [] : []).map(row=>[row.pn_line_id,row]));
       $('unmarked-filter').hidden=$('unmarked-hint').hidden=true;
       if ($('product-count')) $('product-count').textContent=' ('+d.lines.length+')';
-      $('line-count').textContent='Позиции PN: '+d.lines.length;
-      $('lines').innerHTML=d.lines.map(line=>{
+      const errors = new Set((result?.codes || []).filter(code => code.errors.length).map(code => code.pn_line_id));
+      const visible = d.lines.filter(line => !$('hide-completed').checked || !d.check_current || d.checking
+        || checked.get(line.pn_line_id)?.remaining !== 0 || errors.has(line.pn_line_id));
+      $('line-count').textContent = `Показано PN: ${visible.length} из ${d.lines.length}`;
+      $('lines').innerHTML=visible.map(line=>{
         const actual=checked.get(line.pn_line_id)?.actual ?? d.scans.filter(scan=>scan.document_gtin===line.pn_line_id).reduce((sum,scan)=>sum+(scan.validation?.quantity || 0),0);
         return `<tr><td>${esc(line.pn)}</td><td>Определяется сканированием</td><td>${line.quantity}</td><td>${actual}</td><td>${line.quantity-actual}</td></tr>`;
       }).join('');
@@ -505,6 +564,8 @@
     }
     if (admin) {
       updEditor.setDocument(d);
+      $('doc-handoff').hidden = !d.worker_hidden_at;
+      $('doc-handoff').textContent = d.worker_hidden_at ? 'Передано в упаковку · ' + stamp(d.worker_hidden_at) : '';
       $('append-codes-panel').hidden = !!(d.shipped_at || d.deleted_at || d.archived_at || d.receipt_source);
       $('append-codes-form').querySelector('button').disabled = !!d.checking || dirty;
       $('mark-shipped').hidden = d.kind !== 'shipment' || !!d.deleted_at;
@@ -522,6 +583,8 @@
       $('restore-document').hidden=!d.deleted_at; $('delete-document').hidden=!!d.shipped_at || !!d.deleted_at || !!d.archived_at;
       $('show-issues').hidden=!d.issue_count;
       if (d.deleted_at) { $('start').hidden=true; $('reopen').hidden=true; $('export').hidden=true; }
+      for (const id of ['doc-primary-actions','doc-downloads','doc-lifecycle'])
+        $(id).hidden = ![...$(id).querySelectorAll('button')].some(button => !button.hidden);
       $('save').disabled=!!d.shipped_at || !!d.deleted_at || !!d.archived_at || !!d.split_locked; $('strict-label').hidden = d.kind !== 'shipment'; $('strict').disabled = !!d.shipped_at || !!d.deleted_at || !!d.archived_at || !!d.split_locked || d.status === 'completed';
       for (const id of ['start','reopen','archive-document','unarchive-document','delete-document','restore-document']) $(id).disabled = !!d.split_locked;
       $('append-codes-form').querySelector('button').disabled = !!d.split_locked || !!d.checking || dirty;
@@ -569,7 +632,7 @@
   }
   async function refreshDocument() {
     try {
-      if (admin && (section === 'settings' || section === 'gtd')) return;
+      if (admin && !['documents','token'].includes(section)) return;
       if (admin && section === 'token') await tokenStatus();
       else if (current) {
         const id = current.id, next = await json(apiBase + '/documents/' + id);
@@ -758,21 +821,23 @@
     if (e.target.closest('[data-reset-filters]')) { $('document-filters').reset(); return; }
     if (e.target.closest('[data-export-select],.wh-export-select')) return;
     const button = e.target.closest('[data-doc]');
-    if (button) action(() => open(button.dataset.doc));
+    if (button) action(() => { requireSavedNavigation(); return open(button.dataset.doc); });
   };
   document.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => action(async () => {
-    if (queue.length || flushing || input?.value || dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty() || busy > 1) { message('Сохраните текущий ввод перед переходом.', true); return; }
-    kind = b.dataset.kind; loadFilters(); section = 'documents'; current = null; $('document').hidden = true; $('document-list').hidden = false;
-    if ($('import-box')) { $('import-box').hidden = false; $('import-org').value = kind === 'receipt' ? defaultReceiptOrg : ''; }
+    requireSavedNavigation();
+    if (kind !== b.dataset.kind) { flarpSelected.clear(); listedDocuments = []; }
+    kind = b.dataset.kind; loadFilters(); section = 'documents'; current = null;
+    if (admin) $('import-org').value = kind === 'receipt' ? defaultReceiptOrg : '';
     showSection();
     history.replaceState(null, '', location.pathname + '?kind=' + kind); await list();
   }));
   $('document-filters').onsubmit=e=>e.preventDefault();
-  const applyListFilters = () => { saveFilters(); $('notice').textContent = ''; action(list); };
+  const applyListFilters = () => { updateAdvancedFilters(); saveFilters(); $('notice').textContent = ''; action(list); };
   $('document-filters').addEventListener('change',applyListFilters);
   $('document-filters').addEventListener('input',e=>{ if(e.target.type!=='search')return; clearTimeout(filterTimer); filterTimer=setTimeout(applyListFilters,300); });
   $('document-filters').addEventListener('reset',()=>{ if(loadingFilters)return; clearTimeout(filterTimer); setTimeout(applyListFilters,0); });
   $('hide-completed').onchange = renderLines; $('show-unmarked').onchange = renderLines;
+  if (admin) $('scan-history-mode').onchange=renderScans;
   $('scan-query').oninput=renderScans; $('scan-errors-only').onchange=renderScans;
   $('check-errors').onclick = e => { if (e.target.closest('[data-show-errors]')) { $('scan-query').value = ''; $('scan-errors-only').checked = true; $('scan-details').open = true; renderScans(); $('scan-details').scrollIntoView({block:'nearest'}); } };
   $('lines').onclick=e=>{const b=e.target.closest('[data-product]');if(b){$('scan-query').value=b.dataset.product;$('scan-details').open=true;renderScans();}};
@@ -851,25 +916,27 @@
       await authenticatedWorkspace();
     }); };
     $('logout').onclick = () => action(async () => {
-      if ((dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty()) && !confirm('Выйти и отменить несохранённый ввод?')) return;
+      if (navigationDraft() && !confirm('Выйти и отменить несохранённый ввод?')) return;
       await json('/api/admin/session', {method:'DELETE'}); dirty = false; $('token-form').reset(); location.replace('/admin');
     });
-    $('token-tab').onclick = () => action(async () => {
-      if (dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty() || busy > 1) throw new Error('Сохраните или отмените изменения документа перед переходом.');
-      section = 'token'; current = null; history.replaceState(null, '', '/admin?section=token');
-      showSection(); await tokenStatus();
+    document.querySelectorAll('[data-section]').forEach(button => {
+      button.onclick = () => action(() => navigateSection(button.dataset.section));
     });
-    $('gtd-excel-tab').onclick = () => action(async () => {
-      if (dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty() || busy > 1)
-        throw new Error('Сохраните или отмените изменения перед переходом.');
-      section='gtd-excel';current=null;history.replaceState(null,'','/admin?section=gtd-excel');showSection();
+    $('new-document').onclick = () => action(() => navigateSection('import'));
+    $('import-back').onclick = () => document.querySelector(`[data-kind="${kind}"]`).click();
+    document.querySelectorAll('[data-import-kind]').forEach(button => {
+      button.onclick = () => action(() => {
+        requireSavedNavigation();
+        const next = button.dataset.importKind;
+        if (kind !== next) { flarpSelected.clear(); listedDocuments = []; }
+        kind = next; loadFilters();
+        $('import-org').value = kind === 'receipt' ? defaultReceiptOrg : '';
+        history.replaceState(null, '', '/admin?section=import&kind=' + kind); showSection();
+      });
     });
-    $('gtd-tab').onclick = () => action(async () => {
-      if (dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty() || busy > 1)
-        throw new Error('Сохраните или отмените изменения перед переходом.');
-      section = 'gtd'; current = null; history.replaceState(null, '', '/admin?section=gtd');
-      showSection(); $('gtd-code').focus();
-    });
+    document.querySelectorAll('.admin-nav a').forEach(link => link.addEventListener('click', event => {
+      if (navigationDraft() || busy) { event.preventDefault(); message('Сохраните или очистите текущий ввод перед переходом.',true); }
+    }));
     $('gtd-form').onsubmit = e => {
       e.preventDefault();
       if (gtdBusy) return;
@@ -916,15 +983,11 @@
       $('gtd-result').hidden = true;
       setTimeout(() => $('gtd-code').focus(), 0);
     };
-    $('settings-tab').onclick = () => action(async () => {
-      if (dirty || caseDraft() || tokenDraft() || settingsEditor.isDirty() || busy > 1) throw new Error('Сохраните или отмените текущие изменения перед переходом.');
-      section = 'settings'; current = null; history.replaceState(null, '', '/admin?section=settings');
-      showSection(); await settingsEditor.load();
-    });
     $('token-org').onchange = () => action(tokenStatus);
     $('division-settings-form').onsubmit=e=>{e.preventDefault();action(async()=>{
       const organizations=JSON.parse($('division-organizations').value);
       await json(apiBase+'/division/settings',{method:'PUT',body:{organizations}});
+      $('division-organizations').defaultValue=$('division-organizations').value;
       await tokenStatus(); message('Настройки СУЗ сохранены в GIS.');
     });};
     $('division-auth').onclick=()=>action(async()=>{
@@ -1063,10 +1126,7 @@
     $('receipt-mode').onchange=showSection;
     $('template').onclick = () => action(() => download(apiBase + '/templates/' + (kind==='receipt' && $('receipt-mode').value==='pn' ? 'receipt-pn' : kind), 'template.xlsx'));
     $('marking-policy-form').closest('details').addEventListener('toggle', e => {
-      if (e.target.open) action(async () => {
-        const summary = await json(apiBase + '/marking-policies');
-        $('marking-policy-result').textContent = summary.last_import ? `${summary.count} ИНН · ${summary.last_import.filename} · ${stamp(summary.last_import.imported_at)}` : 'Справочник ещё не загружен';
-      });
+      if (e.target.open && authenticated) action(policyStatus);
     });
     $('marking-policy-form').onsubmit = e => { e.preventDefault(); action(async () => {
       const file = $('marking-policy-file').files[0];
@@ -1168,7 +1228,7 @@
       if (current.kind === 'shipment' && current.status !== 'completed' && $('strict').checked !== !!current.strict_owner) body.strict_owner = $('strict').checked;
       await json(apiBase + '/documents/' + current.id, {method:'PATCH',body}); dirty = false; await refresh(); render(); message('Изменения сохранены');
     }); };
-    window.addEventListener('beforeunload', e => { if (dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty()) { e.preventDefault(); e.returnValue=''; } });
+    window.addEventListener('beforeunload', e => { if (navigationDraft()) { e.preventDefault(); e.returnValue=''; } });
   }
   setInterval(refresh, 2000);
   setInterval(async () => {

@@ -1,0 +1,115 @@
+/* Shared administrator shell. Warehouse/TSD styles stay in warehouse.css. */
+body[data-admin="true"] .wh-main { max-width:1560px; padding:24px 28px 48px; }
+body[data-admin="true"] .wh-header { border-bottom:1px solid var(--border); padding:18px max(28px,calc((100vw - 1504px)/2)); }
+body[data-admin="true"] .wh-header h1 { font-size:24px; }
+body[data-admin="true"] .wh-card { border-radius:12px; box-shadow:none; }
+body[data-admin="true"] .wh-card h2 { margin:0 0 10px; }
+body[data-admin="true"] .wh-card > .wh-eyebrow + h2 { margin-top:6px; }
+.admin-layout { display:grid; grid-template-columns:218px minmax(0,1fr); gap:28px; align-items:start; }
+.admin-content { min-width:0; }
+.admin-content > .wh-card:first-child { margin-top:0; }
+.admin-sidebar { position:sticky; top:20px; min-width:0; }
+.admin-nav { display:flex; flex-direction:column; gap:18px; padding:12px; background:var(--surface); border:1px solid var(--border); border-radius:12px; }
+.admin-nav-group { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.admin-nav-label { padding:6px 10px; color:var(--muted); font-size:11px; font-weight:750; letter-spacing:.06em; text-transform:uppercase; }
+.admin-nav .btn { display:flex; align-items:center; justify-content:flex-start; min-height:42px; width:100%; padding:10px; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--muted); font-size:13px; font-weight:600; text-align:left; text-decoration:none; overflow-wrap:anywhere; }
+.admin-nav .btn:hover:not(:disabled) { background:var(--surface-2); color:var(--text); border-color:var(--border); }
+.admin-nav .btn.primary { background:var(--neutral-bg); border-color:var(--primary); color:var(--primary); }
+.admin-nav-actions { display:flex; flex-direction:column; gap:4px; padding-top:12px; border-top:1px solid var(--border); }
+#admin-menu-toggle { display:none; }
+.wh-heading-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+body[data-admin="true"] .wh-section-heading { margin:0 0 20px; }
+body[data-admin="true"] .wh-section-heading h2 { font-size:26px; }
+body[data-admin="true"] .wh-view-switch { border-radius:9px; }
+body[data-admin="true"] .wh-view-switch .btn { min-width:70px; min-height:36px; padding:6px 10px; font-size:12px; }
+body[data-admin="true"] .wh-filters { grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; padding:18px; }
+.wh-filter-query { min-width:0; }
+.wh-filter-details { grid-column:1/-1; border-top:1px solid var(--border); padding-top:8px; }
+.wh-filter-details > summary { padding:8px 0; font-size:13px; }
+body[data-admin="true"] .wh-list[data-view=list] .wh-list-columns { padding-left:52px; }
+.wh-filter-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; padding:8px 0; }
+#advanced-filter-count { color:var(--primary); }
+body[data-admin="true"] .wh-flarp-selection { padding:12px 16px; margin:0 0 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
+body[data-admin="true"] .wh-flarp-selection > label { margin:0; }
+body[data-admin="true"] .wh-flarp-selection #selection-actions { flex:1 1 100%; margin:0; padding-top:10px; border-top:1px solid var(--border); }
+body[data-admin="true"] .wh-list[data-view=list] .wh-doc .wh-doc-parties > span { font-size:15px; }
+body[data-admin="true"] .wh-list[data-view=list] .wh-doc .wh-doc-parties > .wh-muted { font-size:14px; }
+body[data-admin="true"] .wh-list[data-view=list] .wh-list-columns,
+body[data-admin="true"] .wh-list[data-view=list] .wh-doc { grid-template-columns:minmax(100px,1fr) minmax(150px,1.8fr) minmax(140px,1.3fr) minmax(75px,.6fr) 16px; gap:12px; }
+
+/* Import is a destination, rather than a permanent preamble to the registry. */
+.wh-admin-import { margin:0; padding:24px; }
+.wh-import-heading { align-items:start; }
+.wh-import-heading > p { flex:1 1 100%; margin:0; max-width:680px; }
+.wh-import-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; }
+.wh-admin-import[data-document-kind=receipt] .wh-import-grid { grid-template-columns:minmax(0,760px); }
+.wh-import-card { min-width:0; padding-top:18px; border-top:1px solid var(--border); }
+.wh-import-card h3 { margin:6px 0 10px; font-size:18px; }
+.wh-import-card > p { margin:8px 0 12px; }
+.wh-optional { display:inline-block; margin-left:6px; font-size:11px; font-weight:500; color:var(--muted); }
+#bulk-shipment-report { margin-top:14px; }
+#bulk-shipment-report:empty { display:none; }
+.wh-tool-section { margin-top:22px; padding-top:18px; border-top:1px solid var(--border); }
+.wh-tool-section h3 { margin:0 0 8px; }
+.admin-content hr { margin:22px 0; border:0; border-top:1px solid var(--border); }
+.admin-content fieldset { min-width:0; border:1px solid var(--border); border-radius:10px; padding:16px; }
+.admin-content > section > p { max-width:900px; }
+
+/* Routine actions, downloads, and document lifecycle have distinct groups. */
+.wh-document-actions { margin:18px 0; border-block:1px solid var(--border); }
+.wh-document-actions .wh-toolbar { margin:12px 0; }
+.wh-action-menu { border-top:1px solid var(--border); }
+.wh-action-menu > summary { padding:13px 0; font-size:14px; }
+body[data-admin="true"] #document .wh-settings { margin:16px 0 0; padding:0; border:0; border-top:1px solid var(--border); border-radius:0; background:transparent; }
+body[data-admin="true"] #document .wh-settings > summary { min-height:44px; padding:12px 0; }
+.wh-issues-panel { margin:24px 0 0; padding-top:20px; border-top:1px solid var(--border); }
+.wh-issues-panel > h3 { margin:0 0 12px; font-size:18px; }
+
+@media(max-width:1200px) {
+  .admin-layout { grid-template-columns:195px minmax(0,1fr); gap:20px; }
+  .wh-import-grid { grid-template-columns:1fr; }
+  body[data-admin="true"] .wh-list[data-view=list] .wh-list-columns { display:none; }
+  body[data-admin="true"] .wh-list[data-view=list] .wh-doc { grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; }
+  body[data-admin="true"] .wh-list[data-view=list] .wh-doc-identity { grid-column:1; grid-row:1; }
+  body[data-admin="true"] .wh-list[data-view=list] .wh-doc-scans { grid-column:2; grid-row:1; text-align:right; }
+  body[data-admin="true"] .wh-list[data-view=list] .wh-doc-parties { grid-column:1/-1; grid-row:2; }
+  body[data-admin="true"] .wh-list[data-view=list] .wh-doc-state { grid-column:1/-1; grid-row:3; }
+  body[data-admin="true"] .wh-list[data-view=list] .wh-doc .wh-doc-arrow { display:none; }
+}
+@media(max-width:900px) {
+  body[data-admin="true"] .wh-main { padding:16px 16px 36px; }
+  .admin-layout { grid-template-columns:minmax(0,1fr); gap:18px; }
+  .admin-sidebar { position:static; }
+  #admin-menu-toggle { display:flex; justify-content:space-between; width:100%; }
+  .admin-sidebar:not(.nav-open) .admin-nav { display:none; }
+  .admin-nav { margin-top:8px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+  .admin-nav-actions { grid-column:1/-1; flex-direction:row; }
+  .admin-nav-actions .btn { width:auto; }
+}
+@media(max-width:600px) {
+  body[data-admin="true"] .wh-header { padding:14px 16px; }
+  body[data-admin="true"] .wh-header h1 { font-size:21px; }
+  .admin-nav { grid-template-columns:minmax(0,1fr); }
+  .admin-nav-group { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .admin-nav-label { grid-column:1/-1; }
+  body[data-admin="true"] .wh-filters { grid-template-columns:repeat(2,minmax(0,1fr)); padding:14px; }
+  .wh-filter-query { grid-column:1/-1; }
+  .wh-filter-grid { grid-template-columns:minmax(0,1fr); }
+  .wh-admin-import { padding:16px; }
+  .wh-heading-actions { width:100%; }
+  .wh-heading-actions > .btn { flex:1; }
+  .wh-heading-actions .wh-view-switch { width:100%; }
+  .wh-heading-actions .wh-view-switch .btn { flex:1; }
+}
+
+.wh-label-code { overflow-wrap:anywhere; font-family:monospace; }
+#scan-label-fields { min-width:0; padding:0; border:0; }
+#scan-label-fields input[readonly] { background:var(--surface-2); }
+
+.wh-batch-item {padding:18px 0;border-top:1px solid var(--border);min-width:0;overflow-wrap:anywhere;}
+.wh-batch-item h3 {margin:0 0 8px;}
+.wh-batch-item select[multiple] {min-height:90px;}
+#upd-batch-fields {min-width:0;border:0;padding:0;}
+
+.wh-upload-drop {padding:16px;border:2px dashed var(--border);border-radius:10px;background:var(--surface-2);}
+.wh-upload-drop > p {margin:0;font-size:14px;}

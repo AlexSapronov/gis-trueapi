@@ -4,13 +4,14 @@ class UpdEditor {
     this.request=request; this.json=json; this.download=download;
     this.$=id=>document.getElementById(id);
     this.esc=s=>String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    this.$('upd-upload-form').onreset=()=>{this.info=null;this.$('upd-mapping-form').hidden=true;this.$('upd-status').textContent='';this.clearOutput();};
     this.$('upd-upload-form').onsubmit=e=>{e.preventDefault();this.upload();};
     this.$('upd-mapping-form').onsubmit=e=>{e.preventDefault();this.prepare();};
     this.$('upd-mapping-form').onchange=()=>this.clearOutput();
     this.$('upd-file').onchange=()=>{this.info=null;this.clearOutput();this.$('upd-mapping-form').hidden=true;};
     this.$('upd-download').onclick=()=>this.run(()=>this.download(this.url+'/download','УПД.xml'));
   }
-  hasDraft() {return !!(this.working || this.info || this.$('upd-file').value);}
+  hasDraft() {return !!(this.working || (!this.prepared && (this.info || this.$('upd-file').value)));}
   setDocument(doc) {
     const key=doc ? [doc.id,doc.version,doc.revision,doc.status,doc.check_current,doc.deleted_at,doc.marking_policy?.action].join(':') : '';
     this.$('upd-panel').hidden=!(doc && doc.kind==='shipment' && doc.status==='completed' && doc.check_current && doc.result?.ok && !doc.deleted_at);
@@ -19,7 +20,7 @@ class UpdEditor {
     this.$('upd-upload-form').reset();this.$('upd-mapping-form').reset();this.$('upd-mapping-form').hidden=true;
     this.$('upd-status').textContent='';this.clearOutput();
   }
-  clearOutput() {this.$('upd-download').hidden=true;this.$('upd-preview').hidden=true;}
+  clearOutput() {this.prepared=false;this.$('upd-download').hidden=true;this.$('upd-preview').hidden=true;}
   async run(fn) {
     if(this.working)return;
     this.working=true;
@@ -45,7 +46,7 @@ class UpdEditor {
     this.$('upd-withdrawal-reason').querySelector('[value="keep"]').hidden=info.withdrawal_reason!==null;
     this.info=info;this.url='/api/admin/warehouse/documents/'+doc.id+'/upd/'+info.upload_id;
     this.$('upd-source').textContent='УПД № '+info.number+' · '+info.rows.length+' строк';
-    this.$('upd-mapping-rows').innerHTML=info.rows.map(row=>`<tr><td>${this.esc(row.number)}</td><td><b>${this.esc(row.pn)}</b><br>${this.esc(row.name)}<br><small>${row.source==='saved'?'Сохранённая связь':row.source==='exact'?'PN совпадает':'Выберите соответствие'}</small></td><td>${this.esc(row.quantity)}<br><small>ГТД: ${this.esc((row.declarations || []).join('; ') || 'не указана')}</small></td><td><select required data-upd-row="${this.esc(row.id)}" aria-label="PN в сканах для строки ${this.esc(row.number)}"><option value="">Выберите PN</option><option value="unmarked">Без маркировки — оставить строку</option>${info.choices.map((c,i)=>`<option value="pn:${i}" ${c.pn===row.target_pn?'selected':''}>${this.esc(c.pn)} · ${c.quantity} шт. · ${this.esc(c.gtins.join(', '))}</option>`).join('')}</select></td></tr>`).join('');
+    this.$('upd-mapping-rows').innerHTML=info.rows.map(row=>`<tr><td>${this.esc(row.number)}</td><td><b>${this.esc(row.pn)}</b><br>${this.esc(row.name)}<br><small>${row.source==='saved-unmarked'?'Сохранено: без маркировки':row.source==='saved'?'Сохранённая связь':row.source==='exact'?'PN совпадает':'Выберите соответствие'}</small></td><td>${this.esc(row.quantity)}<br><small>ГТД: ${this.esc((row.declarations || []).join('; ') || 'не указана')}</small></td><td><select required data-upd-row="${this.esc(row.id)}" aria-label="PN в сканах для строки ${this.esc(row.number)}"><option value="">Выберите PN</option><option value="unmarked" ${row.unmarked?'selected':''}>Без маркировки — оставить строку</option>${info.choices.map((c,i)=>`<option value="pn:${i}" ${c.pn===row.target_pn?'selected':''}>${this.esc(c.pn)} · ${c.quantity} шт. · ${this.esc(c.gtins.join(', '))}</option>`).join('')}</select></td></tr>`).join('');
     this.$('upd-mapping-form').hidden=false;
     this.$('upd-status').textContent=[...info.warnings, policy?.warning || (policy ? 'Действие по умолчанию: '+policy.label : ''), reason==='choose' ? 'Выберите причину вывода из оборота.' : ''].filter(Boolean).join(' ');
   });}
@@ -77,6 +78,6 @@ class UpdEditor {
     this.$('upd-preview').innerHTML='<h4>Результат заполнения</h4><div class="wh-table"><table><thead><tr><th>Исходная строка</th><th>PN / GTIN</th><th>ГТД</th><th>Количество, шт.</th><th>КМ</th></tr></thead><tbody>'+result.rows.map(r=>`<tr><td>${this.esc((r.source_rows || [r.source_row]).join(', '))}</td><td>${this.esc(r.pn)}<br>${this.esc(r.gtin)}</td><td>${this.esc(r.declaration_number)}</td><td>${r.quantity}</td><td>${r.codes}</td></tr>`).join('')+'</tbody></table></div>';
     this.$('upd-preview').hidden=false;this.$('upd-download').hidden=false;
     this.$('upd-status').textContent='XML подготовлен и проверен по XSD 5.03. Итоги документа сохранены. '+(result.gtd_filled?'ГТД получены из ЧЗ. ':'ГТД сохранены из исходного XML. ')+'Вывод из оборота: '+withdrawalLabel+'. Сохранено связей: '+result.saved_links+'. Страна происхождения взята из исходного XML.';
-    this.$('upd-status').className='wh-good';
+    this.$('upd-status').className='wh-good';this.prepared=true;
   });}
 }
