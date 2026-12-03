@@ -199,9 +199,12 @@ async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
         await asyncio.sleep(poll)
 
 
-async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None):
+async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None, scan_organizations=None):
     now = now or utc_now()
     scans, parents = await asyncio.to_thread(local_snapshot, store)
+    if scan_organizations is not None:
+        allowed = set(scan_organizations)
+        scans = [scan for scan in scans if scan['org_inn'] in allowed]
     inns = list(organizations)
     if not inns:
         raise ExportError('Не настроены организации для выгрузки')
