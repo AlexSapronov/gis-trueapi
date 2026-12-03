@@ -1,0 +1,503 @@
+"""Hourly, restart-safe XML exchange with the accounting system.
+
+Immutable generation directories contain exactly two XML files. A single atomic
+rename publishes the pair; SQLite checkpoints advance only after publication.
+"""
+from __future__ import annotations
+
+import asyncio
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import time
+from uuid import uuid4
+import xml.etree.ElementTree as ET
+
+from accounting_trueapi import ExportError, InventoryClient
+from datamatrix import canonical_full, parse
+from gtd import interpret_gtd_record
+from service import _pair_info_records, _info_record_gtin_matches
+from models import ErrorCategory
+from trueapi import TrueApiError
+
+FILES = ('inventory.xml', 'scans.xml')
+LOG = logging.getLogger(__name__)
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def positive(value):
+    if isinstance(value, bool):
+        return None
+    if re.fullmatch(r'[0-9]+', str(value)) and 0 < int(value) <= 2147483647:
+        return int(value)
+    return None
+
+
+def code38(value):
+    """Add GS1 AIs to normalized storage keys; never cut or pad a serial."""
+    value = str(value or '')
+    if re.fullmatch(r'01[0-9]{14}21[!-~]{20}', value):
+        return value
+    if re.fullmatch(r'[0-9]{14}[!-~]{20}', value):
+        return '01' + value[:14] + '21' + value[14:]
+    parsed = parse(canonical_full(value))
+    result = parsed.api_cis
+    if result and re.fullmatch(r'01[0-9]{14}21[!-~]{20}', result):
+        return result
+    raise ExportError('КМ нельзя представить 38 символами без изменения идентификатора: ' + value[:80])
+
+
+def declaration(info):
+    number = (info.get('declaration') or {}).get('declarationRegNumber')
+    if number:
+        return str(number)
+    number = ((info.get('specialAttributes') or {}).get('approvementDocument') or {}).get('declarationRegNumber')
+    if number:
+        return str(number)
+    numbers = info.get('declarationRegistrationNumbers')
+    if isinstance(numbers, str) and numbers.startswith('['):
+        try:
+            numbers = json.loads(numbers)
+        except ValueError:
+            pass
+    if isinstance(numbers, list):
+        if len(set(numbers)) > 1:
+            raise ExportError('Для одного КМ ЧЗ вернул несколько номеров ГТД')
+        return str(numbers[0]) if numbers else ''
+    return str(numbers or '')
+
+
+def local_snapshot(store):
+    """All scan occurrences, including removed source codes and completed documents."""
+    with store.connection() as c:
+        documents = {r['id']: dict(r) for r in c.execute('''SELECT d.id,d.org_inn,d.recipient_inn,d.kind,s.invoice_id
+            FROM warehouse_documents d LEFT JOIN warehouse_shipment_sources s ON s.document_id=d.id''')}
+        scans = {}
+        for event in c.execute("""SELECT document_id,action,details,created_at FROM warehouse_events
+                WHERE action IN ('scan_added','scan_removed','scan_removed_for_gtd_split') ORDER BY id"""):
+            record = json.loads(event['details'])
+            if event['action'] == 'scan_removed_for_gtd_split':
+                record = record.get('scan', {})
+            if record.get('id'):
+                scans.setdefault(record['id'], {}).update(record, document_id=event['document_id'])
+        for row in c.execute('SELECT * FROM warehouse_scans'):
+            scans.setdefault(row['id'], {}).update(dict(row))
+        evidence = {}
+        for row in c.execute('SELECT result,created_at FROM warehouse_checks ORDER BY created_at,id'):
+            for item in json.loads(row['result']).get('codes', []):
+                if item.get('scan_id'):
+                    evidence[item['scan_id']] = (row['created_at'], item)
+        for row in c.execute('SELECT scan_id,result,checked_at FROM warehouse_scan_verifications'):
+            if row['checked_at'] >= evidence.get(row['scan_id'], ('', {}))[0]:
+                evidence[row['scan_id']] = (row['checked_at'], json.loads(row['result']))
+        confirmations = {r['scan_id']: dict(r) for r in c.execute('SELECT * FROM warehouse_scan_pn_confirmations')}
+        lines = {(r['document_id'], r['gtin']): r['pn'] for r in c.execute('SELECT document_id,gtin,pn FROM warehouse_lines')}
+        parent = {}
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'division_operations' in tables:
+            for row in c.execute('SELECT source,new_code,pn FROM division_operations WHERE new_code IS NOT NULL'):
+                child, source = code38(row['new_code']), code38(row['source'])
+                if child in parent and parent[child]['code'] != source:
+                    raise ExportError('Неоднозначный родитель разделённого КМ')
+                parent[child] = {'code': source, 'pn': row['pn']}
+        # Also covers pre-migration external KM Split operations retained by GIS.
+        for row in c.execute('SELECT source_cis,expected_codes FROM warehouse_splits'):
+            for item in json.loads(row['expected_codes']):
+                if item.get('role') == 'source':
+                    continue
+                raw = item.get('cis') or item.get('code')
+                if raw:
+                    child, source = code38(raw), code38(row['source_cis'])
+                    if child != source:
+                        parent.setdefault(child, {'code': source, 'pn': ''})
+        records = []
+        for scan_id, scan in scans.items():
+            doc = documents.get(scan.get('document_id'))
+            if not doc:
+                continue
+            code = code38(scan.get('full_code') or scan.get('raw_code') or scan.get('cis'))
+            detail = evidence.get(scan_id, ('', {}))[1]
+            api = detail.get('api') or detail
+            info = api.get('raw_api') or {}
+            confirmation = confirmations.get(scan_id, {})
+            pn = confirmation.get('pn') or scan.get('confirmed_pn') or lines.get((doc['id'], confirmation.get('document_gtin') or scan.get('gtin')), '')
+            quantity = positive(detail.get('quantity')) or positive(api.get('quantity_in_pack')) or positive(info.get('quantityInPack'))
+            records.append(dict(code=code, quantity=quantity, pn=pn, info=info,
+                status=info.get('status') or detail.get('status') or api.get('status'),
+                org_inn=doc['org_inn'], recipient_inn=doc['recipient_inn'], kind=doc['kind'],
+                invoice_id=doc['invoice_id'] or '', scanned_at=scan.get('scanned_at') or '',
+                checked_at=evidence.get(scan_id, ('', {}))[0]))
+        return records, parent
+
+
+async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
+    """Use the existing auth queue; the Windows signer still owns the key."""
+    cutoff = (utc_now() - timedelta(seconds=timeout)).isoformat()
+    with store.connection() as c:
+        existing = c.execute("""SELECT id FROM gis_signer_jobs WHERE inn=?
+            AND state IN ('queued','leased','signing') AND created_at>=? ORDER BY created_at DESC LIMIT 1""",
+            (inn, cutoff)).fetchone()
+    if existing:
+        job_id = existing['id']
+    else:
+        challenge = await service.auth_challenge(inn)
+        job_id = store.signer_job_create(inn, challenge['uuid'], challenge['data'])['id']
+    deadline = time.monotonic() + timeout
+    while True:
+        job = store.signer_job_get(job_id)
+        if job['state'] == 'done':
+            return service._org_token(inn)
+        if job['state'] == 'failed':
+            raise ExportError(f'Подписант не обновил токен ЧЗ для ИНН {inn}: ' + job['error'])
+        if time.monotonic() >= deadline:
+            with store.connection(True) as c:
+                c.execute("""UPDATE gis_signer_jobs SET state='failed',error='Истекло ожидание подписи XML-выгрузки',
+                    lease=NULL,lease_until=NULL WHERE id=? AND state IN ('queued','leased')""", (job_id,))
+            raise ExportError(f'Нет ответа Windows-подписанта для ИНН {inn}. Запустите подписант и повторите выгрузку.')
+        await asyncio.sleep(poll)
+
+
+async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None):
+    now = now or utc_now()
+    scans, parents = await asyncio.to_thread(local_snapshot, store)
+    inns = list(organizations)
+    if not inns:
+        raise ExportError('Не настроены организации для выгрузки')
+    tokens = {}
+    for inn in inns:
+        if not service.tokens.get(inn) and auth_refresh:
+            await auth_refresh(inn)
+        tokens[inn] = service._org_token(inn)
+
+    async def api(inn, request):
+        try:
+            return await request(tokens[inn])
+        except TrueApiError as exc:
+            if (exc.status != 401 and exc.category not in (ErrorCategory.TOKEN_INVALID, ErrorCategory.UNAUTHORIZED)) or not auth_refresh:
+                raise
+            tokens[inn] = await auth_refresh(inn)
+            return await request(tokens[inn])
+    candidates, metadata, buyers = set(), {}, {}
+    scanned_codes = {s['code'] for s in scans}
+    warnings = []
+    for scan in sorted(scans, key=lambda s: (s['checked_at'], s['scanned_at'])):
+        code = scan['code']
+        candidates.add(code)
+        previous = metadata.setdefault(code, {})
+        previous.update({k: v for k, v in scan.items() if v not in (None, '', {})})
+        if scan['kind'] == 'shipment' and scan['recipient_inn']:
+            buyers.setdefault(code, set()).add(scan['recipient_inn'])
+    inventory_client = inventory_client or InventoryClient(service.client)
+    for inn, token in tokens.items():
+        owned = [] if mock else await api(inn, lambda token: inventory_client.owned(inn, token, groups))
+        for info in owned:
+            code = code38(info.get('requestedCis') or info.get('cis'))
+            candidates.add(code)
+            metadata.setdefault(code, {}).setdefault('org_inn', inn)
+            metadata[code]['owned'] = True
+            metadata[code]['inventory_info'] = info
+    # Ancestors are queried for declaration inheritance, not automatically exported.
+    ancestry = set(candidates)
+    for code in list(candidates):
+        seen = set()
+        while code in parents:
+            if code in seen:
+                raise ExportError('Циклическая связь родителей разделённых КМ')
+            seen.add(code)
+            code = parents[code]['code']
+            ancestry.add(code)
+    infos = {}
+    grouped = {}
+    for code in sorted(ancestry):
+        inn = metadata.get(code, {}).get('org_inn')
+        inn = inn if inn in tokens else inns[0]
+        grouped.setdefault(inn, []).append(code)
+    for inn, codes in grouped.items():
+        token = tokens[inn]
+        for offset in range(0, len(codes), 1000):
+            batch = codes[offset:offset + 1000]
+            paired = _pair_info_records(await api(inn, lambda token: service.client.info(batch, token)), batch)
+            if set(paired) != set(batch):
+                raise ExportError('ЧЗ вернул неполные сведения о кодах; выгрузка не опубликована')
+            for code, record in paired.items():
+                if record.get('errorCode') or record.get('errorMessage'):
+                    if service._info_error_category(record) == ErrorCategory.KM_NOT_FOUND:
+                        infos[code] = {'status': 'NOT_FOUND'}
+                        warnings.append('КМ не зарегистрирован в ЧЗ: ' + code)
+                        continue
+                    raise ExportError('ЧЗ не вернул актуальные сведения о КМ ' + code)
+                info = record.get('cisInfo')
+                if not isinstance(info, dict) or not info.get('status') or not _info_record_gtin_matches(record, code):
+                    raise ExportError('В ответе ЧЗ отсутствует статус или некорректен GTIN КМ ' + code)
+                if info['status'] == 'INTRODUCED' and info.get('quantityInPack') not in (None, '') and not positive(info['quantityInPack']):
+                    raise ExportError('ЧЗ вернул некорректное количество для КМ ' + code)
+                infos[code] = info
+            missing_dt = [code for code in batch if infos[code]['status'] != 'NOT_FOUND' and not declaration(infos[code])]
+            if missing_dt:
+                short = _pair_info_records(await api(inn, lambda token: service.client.short_info(missing_dt, token)), missing_dt, short=True)
+                for code, record in short.items():
+                    details = interpret_gtd_record(record, code, code[2:16])
+                    if details.get('gtin') != code[2:16]:
+                        raise ExportError('В ответе ЧЗ по ГТД указан другой GTIN КМ ' + code)
+                    if details.get('declaration_number'):
+                        infos[code]['declaration'] = {'declarationRegNumber': details['declaration_number']}
+    # Product cards supplement PN; a single model per GTIN is required.
+    gtins = sorted({code[2:16] for code in candidates})
+    models = {}
+    for offset in range(0, len(gtins), 1000):
+        for product in await api(inns[0], lambda token: service.client.product_info(gtins[offset:offset + 1000], token)):
+            if isinstance(product.get('model'), str) and product['model'].strip():
+                models.setdefault(product.get('gtin'), set()).add(product['model'].strip())
+    inventory = []
+    for code in sorted(candidates):
+        info, saved = infos[code], metadata.get(code, {})
+        if info['status'] != 'INTRODUCED':
+            continue
+        owner = info.get('ownerInn')
+        if owner and owner not in tokens and owner in buyers.get(code, set()):
+            continue  # already transferred to this shipment's buyer
+        if saved.get('owned') and owner and owner not in tokens and code not in scanned_codes:
+            continue
+        quantity = positive(info.get('quantityInPack')) or saved.get('quantity') or 1
+        number = (declaration(info) or declaration(saved.get('inventory_info') or {})
+                  or declaration(saved.get('info') or {}))
+        node, seen = code, set()
+        while node in parents and not number:
+            if node in seen:
+                raise ExportError('Циклическая связь разделённых КМ')
+            seen.add(node)
+            node = parents[node]['code']
+            number = (declaration(infos.get(node, {})) or declaration(metadata.get(node, {}).get('inventory_info') or {})
+                      or declaration(metadata.get(node, {}).get('info') or {}))
+        choices = models.get(code[2:16], set())
+        pn = next(iter(choices)) if len(choices) == 1 else saved.get('pn') or parents.get(code, {}).get('pn') or ''
+        inventory.append(dict(Code=code, QuantityInPack=quantity, DeclarationNumber=number, GTIN=code[2:16], PN=pn))
+    for field, label in (('DeclarationNumber', 'ГТД'), ('PN', 'PN')):
+        missing = sum(not row[field] for row in inventory)
+        if missing:
+            warnings.append(f'КМ без доступного значения {label}: {missing}. Поле оставлено пустым.')
+    recent = {}
+    cutoff = now - timedelta(days=3)
+    for scan in scans:
+        try:
+            scanned = datetime.fromisoformat(scan['scanned_at'].replace('Z', '+00:00'))
+        except ValueError:
+            raise ExportError('У скана отсутствует корректная дата') from None
+        if not cutoff <= scanned <= now:
+            continue
+        if not scan['invoice_id']:
+            warnings.append('Нет исходного InvoiceId: ' + scan['code'])
+        key = (scan['code'], scan['invoice_id'])
+        row = dict(Code=scan['code'], QuantityInPack=positive(infos[scan['code']].get('quantityInPack')) or scan['quantity'] or 1, InvoiceId=scan['invoice_id'])
+        if key not in recent or scan['scanned_at'] > recent[key][0]:
+            recent[key] = (scan['scanned_at'], row)
+    return inventory, [recent[k][1] for k in sorted(recent)], sorted(set(warnings))
+
+
+def xml_bytes(kind, rows, run_id, at, full=False):
+    attrs = {'SchemaVersion': '1', 'RunId': run_id, 'GeneratedAt': at}
+    if kind == 'Inventory':
+        attrs['Mode'] = 'full' if full else 'delta'
+    else:
+        attrs['PeriodFrom'] = (datetime.fromisoformat(at) - timedelta(days=3)).isoformat()
+        attrs['PeriodTo'] = at
+    attrs['Count'] = str(len(rows))
+    root = ET.Element(kind, attrs)
+    for row in rows:
+        item = ET.SubElement(root, 'Item')
+        for key, value in row.items():
+            text = str(value)
+            if any(ord(char) < 32 and char not in '\t\n\r' for char in text):
+                raise ExportError('Недопустимый для XML символ в поле ' + key)
+            ET.SubElement(item, key).text = text
+    ET.indent(root)
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+
+
+class AccountingExporter:
+    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False):
+        self.store_getter, self.service_getter = store_getter, service_getter
+        self.folder = Path(folder)
+        self.organizations, self.groups = organizations, groups
+        self.enabled, self.mock, self.interval = enabled, mock, interval
+        self.signer_enabled = signer_enabled
+        self.task = None
+        self.manual_task = None
+
+    @contextmanager
+    def db(self):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.folder / '.state.sqlite3', timeout=15) as db:
+            db.row_factory = sqlite3.Row
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), attempted REAL NOT NULL DEFAULT 0,
+                    successful INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '');
+                INSERT OR IGNORE INTO state(id) VALUES(1);
+                CREATE TABLE IF NOT EXISTS baseline(code TEXT PRIMARY KEY,quantity INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,full INTEGER NOT NULL,
+                    inventory_count INTEGER NOT NULL,scan_count INTEGER NOT NULL,warnings TEXT NOT NULL,
+                    state TEXT NOT NULL,snapshot TEXT NOT NULL);
+            ''')
+            yield db
+
+    def _finish(self, db, run):
+        snapshot = json.loads(run['snapshot'])
+        db.execute('DELETE FROM baseline')
+        db.executemany('INSERT INTO baseline VALUES(?,?)', snapshot.items())
+        db.execute("UPDATE runs SET state='completed',snapshot='{}' WHERE id=?", (run['id'],))
+        db.execute("UPDATE state SET successful=1,error='' WHERE id=1")
+
+    def _recover(self):
+        with self.db() as db:
+            for run in db.execute("SELECT * FROM runs WHERE state='pending'").fetchall():
+                destination = self.folder / run['id']
+                if all((destination / name).is_file() for name in FILES):
+                    self._finish(db, run)
+                else:
+                    db.execute('DELETE FROM runs WHERE id=?', (run['id'],))
+            for path in self.folder.glob('.building-*'):
+                if path.is_dir():
+                    shutil.rmtree(path)
+            latest = db.execute("SELECT id FROM runs WHERE state='completed' ORDER BY created_at DESC LIMIT 1").fetchone()
+            if latest:
+                self._latest(latest['id'])
+
+    def _latest(self, run_id):
+        temporary = self.folder / '.latest-new'
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(run_id, target_is_directory=True)
+        os.replace(temporary, self.folder / 'latest')
+        sync_directory(self.folder)
+
+    async def run(self, *, scheduled=False):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with (self.folder / '.export.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            self._recover()
+            with self.db() as db:
+                if scheduled and time.time() < db.execute('SELECT attempted FROM state').fetchone()[0] + self.interval:
+                    return False
+                db.execute('UPDATE state SET attempted=? WHERE id=1', (time.time(),))
+                full = not bool(db.execute('SELECT successful FROM state').fetchone()[0])
+                baseline = {r['code']: r['quantity'] for r in db.execute('SELECT * FROM baseline')}
+            staging = None
+            try:
+                at = utc_now().isoformat()
+                async def renew(inn):
+                    return await refresh_with_signer(self.store_getter(), self.service_getter(), inn)
+                inventory, scans, warnings = await collect(self.store_getter(), self.service_getter(),
+                    self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at),
+                    auth_refresh=renew if self.signer_enabled else None)
+                rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != r['QuantityInPack']]
+                run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
+                staging = self.folder / ('.building-' + run_id)
+                staging.mkdir()
+                for name, kind, data in zip(FILES, ('Inventory', 'WarehouseScans'), (rows, scans)):
+                    with (staging / name).open('wb') as stream:
+                        stream.write(await asyncio.to_thread(xml_bytes, kind, data, run_id, at, full))
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                sync_directory(staging)
+                snapshot = {r['Code']: r['QuantityInPack'] for r in inventory}
+                with self.db() as db:
+                    db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', (run_id, at, int(full), len(rows), len(scans), json.dumps(warnings, ensure_ascii=False), 'pending', json.dumps(snapshot)))
+                os.replace(staging, self.folder / run_id)
+                staging = None
+                sync_directory(self.folder)
+                with self.db() as db:
+                    self._finish(db, db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone())
+                # Consumers use an immutable run directory. latest is a convenience pointer.
+                self._latest(run_id)
+                return True
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOG.exception('Accounting XML export failed')
+                with self.db() as db:
+                    db.execute('UPDATE state SET error=? WHERE id=1', (str(exc)[:2000],))
+                return False
+            finally:
+                if staging:
+                    shutil.rmtree(staging, ignore_errors=True)
+
+    def status(self):
+        with self.db() as db:
+            state = dict(db.execute('SELECT * FROM state').fetchone())
+            runs = [dict(r) for r in db.execute("SELECT id,created_at,full,inventory_count,scan_count,warnings FROM runs WHERE state='completed' ORDER BY created_at DESC LIMIT 100")]
+        for run in runs:
+            run['warnings'] = json.loads(run['warnings'])
+        return dict(enabled=self.enabled, running=self.running(), folder=str(self.folder), interval_seconds=self.interval,
+            next_run_at=datetime.fromtimestamp(state['attempted'] + self.interval, timezone.utc).isoformat() if state['attempted'] else None,
+            error=state['error'], runs=runs)
+
+    def running(self):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with (self.folder / '.export.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
+
+    def trigger(self):
+        if self.running() or (self.manual_task and not self.manual_task.done()):
+            return False
+        self.manual_task = asyncio.create_task(self.run())
+        return True
+
+    def start(self):
+        if self.enabled and (not self.task or self.task.done()):
+            self.task = asyncio.create_task(self._loop())
+
+    async def _loop(self):
+        while True:
+            try:
+                await self.tick()
+            except Exception:
+                LOG.exception('Accounting export scheduler failed')
+            await asyncio.sleep(10)
+
+    async def tick(self):
+        with self.db() as db:
+            attempted = db.execute('SELECT attempted FROM state').fetchone()[0]
+        if time.time() >= attempted + self.interval:
+            return await self.run(scheduled=True)
+        return False
+
+    async def close(self):
+        tasks = [t for t in (self.task, self.manual_task) if t]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.task = self.manual_task = None
+
+    def file(self, run_id, name):
+        if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}', run_id) or name not in FILES:
+            raise ExportError('Файл не найден')
+        with self.db() as db:
+            run = db.execute("SELECT id FROM runs WHERE id=? AND state='completed'", (run_id,)).fetchone()
+        path = self.folder / run_id / name
+        if not run or not path.is_file():
+            raise ExportError('Файл не найден')
+        return path

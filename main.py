@@ -57,10 +57,12 @@ class SignerHeartbeat(BaseModel):
 async def startup() -> None:
     division.start()
     warehouse_coordinator.start()
+    accounting_exporter.start()
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    await accounting_exporter.close()
     await warehouse_coordinator.close()
     await division.aclose()
     await svc.aclose()
@@ -395,3 +397,12 @@ svc.division = division
 
 from warehouse_coordinator import WarehouseCoordinator
 warehouse_coordinator = WarehouseCoordinator(lambda: warehouse, lambda: svc)
+
+
+from accounting_export import AccountingExporter
+from accounting_export_routes import install_accounting_export
+accounting_exporter = AccountingExporter(lambda: warehouse, lambda: svc,
+    settings.accounting_export_dir, lambda: registry.inns(), settings.accounting_export_groups,
+    enabled=settings.accounting_export_enabled, mock=settings.is_mock,
+    signer_enabled=bool(settings.signer_token and settings.signer_thumbprint))
+install_accounting_export(app, lambda: accounting_exporter, templates)

@@ -1,0 +1,5 @@
+#accounting-folder { overflow-wrap:anywhere; }
+.accounting-table table { min-width:720px; }
+.accounting-table th,.accounting-table td { text-align:left !important; vertical-align:top; }
+.accounting-table td:last-child { white-space:pre-wrap; min-width:180px; overflow-wrap:anywhere; }
+.accounting-table a { color:var(--primary); text-underline-offset:3px; }
