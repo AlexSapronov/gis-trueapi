@@ -18,6 +18,7 @@ import shutil
 import sqlite3
 import time
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 
 from accounting_trueapi import ExportError, InventoryClient
@@ -29,6 +30,15 @@ from trueapi import TrueApiError
 
 FILES = ('inventory.xml', 'scans.xml')
 LOG = logging.getLogger(__name__)
+
+
+def xml_filename(role, at):
+    prefix = {'inventory.xml': 'TRS', 'scans.xml': 'BCIB'}[role]
+    timestamp = datetime.fromisoformat(at.replace('Z', '+00:00'))
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    stamp = timestamp.astimezone(ZoneInfo('Europe/Moscow')).strftime('%Y%m%d%H%M')
+    return f'{prefix}_{stamp}.xml'
 
 
 def utc_now():
@@ -405,7 +415,7 @@ class AccountingExporter:
             for run in db.execute("SELECT * FROM runs WHERE state='pending'").fetchall():
                 destination = self.folder / run['id']
                 names = FILES if run['kind'] == 'both' else (run['kind'] + '.xml',)
-                if all((destination / name).is_file() for name in names):
+                if all(self._path(run, name).is_file() for name in names):
                     self._finish(db, run)
                 else:
                     db.execute('DELETE FROM runs WHERE id=?', (run['id'],))
@@ -457,7 +467,7 @@ class AccountingExporter:
                 for name, kind, data in zip(FILES, ('Inventory', 'WarehouseScans'), (rows, scans)):
                     if self.kind != 'both' and name != self.kind + '.xml':
                         continue
-                    with (staging / name).open('wb') as stream:
+                    with (staging / xml_filename(name, at)).open('wb') as stream:
                         stream.write(await asyncio.to_thread(xml_bytes, kind, data, run_id, at, full))
                         stream.flush()
                         os.fsync(stream.fileno())
@@ -491,6 +501,7 @@ class AccountingExporter:
         for run in runs:
             run['warnings'] = json.loads(run['warnings'])
             run['files'] = list(FILES) if run['kind'] == 'both' else [run['kind'] + '.xml']
+            run['filenames'] = {name: self._path(run, name).name for name in run['files']}
         return dict(kind=self.kind, enabled=self.enabled, running=self.running(), folder=str(self.folder), interval_seconds=self.interval,
             next_run_at=datetime.fromtimestamp(state['attempted'] + self.interval, timezone.utc).isoformat() if state['attempted'] else None,
             error=state['error'], runs=runs)
@@ -536,13 +547,24 @@ class AccountingExporter:
         await asyncio.gather(*tasks, return_exceptions=True)
         self.task = self.manual_task = None
 
+    def _path(self, run, role):
+        destination = self.folder / run['id']
+        named = destination / xml_filename(role, run['created_at'])
+        return named if named.is_file() else destination / role
+
     def file(self, run_id, name):
-        if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}', run_id) or name not in FILES:
+        if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}', run_id):
             raise ExportError('Файл не найден')
         with self.db() as db:
-            run = db.execute("SELECT id FROM runs WHERE id=? AND state='completed'", (run_id,)).fetchone()
-        path = self.folder / run_id / name
-        if not run or not path.is_file():
+            run = db.execute("SELECT id,created_at,kind FROM runs WHERE id=? AND state='completed'", (run_id,)).fetchone()
+        if not run:
+            raise ExportError('Файл не найден')
+        roles = FILES if run['kind'] == 'both' else (run['kind'] + '.xml',)
+        role = next((role for role in roles if name in (role, xml_filename(role, run['created_at']))), None)
+        if role is None:
+            raise ExportError('Файл не найден')
+        path = self._path(run, role)
+        if not path.is_file():
             raise ExportError('Файл не найден')
         return path
 

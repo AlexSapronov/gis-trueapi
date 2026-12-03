@@ -211,7 +211,7 @@ async def test_first_full_then_quantity_only_delta_persisted_after_restart(tmp_p
         a = ET.parse(e.file(run['id'], 'inventory.xml')).getroot()
         b = ET.parse(e.file(run['id'], 'scans.xml')).getroot()
         assert a.attrib['RunId'] == b.attrib['RunId'] == run['id']
-        assert set(p.name for p in (e.folder/run['id']).iterdir()) == set(module.FILES)
+        assert set(p.name for p in (e.folder/run['id']).iterdir()) == {module.xml_filename(name, run['created_at']) for name in module.FILES}
 
 
 @pytest.mark.asyncio

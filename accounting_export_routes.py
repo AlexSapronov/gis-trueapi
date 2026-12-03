@@ -37,5 +37,5 @@ def install_accounting_export(app, exporter_getter, templates):
             path = exporter_getter().file(run_id, filename)
         except ExportError as exc:
             raise HTTPException(404, str(exc)) from None
-        return FileResponse(path, filename=run_id + '-' + filename, media_type='application/xml',
+        return FileResponse(path, filename=path.name, media_type='application/xml',
             headers={'Cache-Control': 'no-store'})

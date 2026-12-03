@@ -48,6 +48,12 @@ def read_inventory_archive(content: bytes) -> list[dict]:
                     if not any(row.values()):
                         continue
                     marker = str(row.get('requestedCis') or '').strip().casefold()
+                    # Code 5 is a successful empty selection, not an export
+                    # failure. Match the exact notice and otherwise empty row.
+                    empty_notice = ' '.join(marker.split()).rstrip('.!')
+                    if (empty_notice == '5: коды маркировки по критериям отбора не найдены'
+                            and all(value in (None, '') for key, value in row.items() if key != 'requestedCis')):
+                        continue
                     if marker == 'errors':
                         errors_section = True
                         remaining = [v for k, v in row.items() if k != 'requestedCis']

@@ -248,3 +248,74 @@ async def test_receipt_only_stream_is_empty_and_does_not_parse_receipt_codes(tmp
     root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
     assert root.attrib['Count']=='0' and not list(root)
     assert run['warnings']==[]
+
+
+@pytest.mark.parametrize('footer',[
+    'errors\n5: Коды маркировки по критериям отбора не найдены\n',
+    'errors\n"5: Коды маркировки по критериям отбора не найдены."\n',
+    '5: Коды маркировки по критериям отбора не найдены\n',
+])
+def test_no_codes_notice_is_successful_empty_selection(footer):
+    stream=io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(archive_csv([]))) as source:
+        text=source.read('inventory.csv').decode()
+    with zipfile.ZipFile(stream,'w') as archive:archive.writestr('inventory.csv',text+footer)
+    assert read_inventory_archive(stream.getvalue())==[]
+    assert len(read_inventory_archive(with_footer(footer)))==1
+
+
+@pytest.mark.parametrize('footer',[
+    'errors\n6: Коды маркировки по критериям отбора не найдены\n',
+    'errors\n5: Ошибка доступа к данным\n',
+    'errors\n5: Коды маркировки по критериям отбора не найдены,04640638345218\n',
+])
+def test_only_exact_empty_selection_notice_is_ignored(footer):
+    with pytest.raises(ExportError,match='ЧЗ вернул ошибки'):
+        read_inventory_archive(with_footer(footer))
+
+
+@pytest.mark.parametrize('role,prefix',[('inventory.xml','TRS'),('scans.xml','BCIB')])
+def test_xml_filename_uses_moscow_minute_and_xml_extension(role,prefix):
+    assert module.xml_filename(role,'2026-12-03T10:24:59+00:00')==prefix+'_202612031324.xml'
+    assert module.xml_filename(role,'2026-12-03T22:05:00Z')==prefix+'_202612040105.xml'
+
+
+@pytest.mark.asyncio
+async def test_named_files_are_stored_and_downloaded_without_run_prefix(tmp_path,store,svc,monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    async def success(*args,**kwargs):return rows(),[],[]
+    monkeypatch.setattr(module,'collect',success)
+    e=exchange(tmp_path,store,svc)
+    assert await e.streams['inventory'].run()
+    assert await e.streams['scans'].run()
+    monkeypatch.setattr(main,'accounting_exporter',e)
+    monkeypatch.setattr(main.settings,'admin_key','filename-key')
+    with TestClient(main.app) as client:
+        client.post('/api/admin/session',json={'key':'filename-key'})
+        for run in e.status()['runs']:
+            role=run['files'][0]
+            expected=module.xml_filename(role,run['created_at'])
+            assert run['filenames'][role]==expected
+            assert e.file(run['id'],role).name==expected
+            assert e.file(run['id'],expected).name==expected
+            response=client.get('/api/admin/accounting-export/'+run['id']+'/'+role)
+            assert response.status_code==200
+            assert response.headers['content-disposition']=='attachment; filename="'+expected+'"'
+            assert ET.fromstring(response.content).attrib['RunId']==run['id']
+
+
+@pytest.mark.asyncio
+async def test_legacy_named_files_remain_downloadable_after_upgrade(tmp_path,store,svc,monkeypatch):
+    async def success(*args,**kwargs):return rows(),[],[]
+    monkeypatch.setattr(module,'collect',success)
+    e=exchange(tmp_path,store,svc)
+    assert await e.streams['inventory'].run()
+    run=e.status()['runs'][0]
+    path=e.file(run['id'],'inventory.xml')
+    path.rename(path.parent/'inventory.xml')
+    restarted=exchange(tmp_path,store,svc)
+    assert restarted.file(run['id'],'inventory.xml').name=='inventory.xml'
+    assert await restarted.streams['inventory'].run()
+    assert not restarted.streams['inventory'].status()['runs'][0]['full']
