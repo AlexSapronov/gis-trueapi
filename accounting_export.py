@@ -25,6 +25,7 @@ from datamatrix import canonical_full, parse
 from gtd import interpret_gtd_record
 from service import _pair_info_records, _info_record_gtin_matches
 from models import ErrorCategory
+from trueapi import TrueApiError
 
 FILES = ('inventory.xml', 'scans.xml')
 LOG = logging.getLogger(__name__)
@@ -147,13 +148,53 @@ def local_snapshot(store):
         return records, parent
 
 
-async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None):
+async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
+    """Use the existing auth queue; the Windows signer still owns the key."""
+    cutoff = (utc_now() - timedelta(seconds=timeout)).isoformat()
+    with store.connection() as c:
+        existing = c.execute("""SELECT id FROM gis_signer_jobs WHERE inn=?
+            AND state IN ('queued','leased','signing') AND created_at>=? ORDER BY created_at DESC LIMIT 1""",
+            (inn, cutoff)).fetchone()
+    if existing:
+        job_id = existing['id']
+    else:
+        challenge = await service.auth_challenge(inn)
+        job_id = store.signer_job_create(inn, challenge['uuid'], challenge['data'])['id']
+    deadline = time.monotonic() + timeout
+    while True:
+        job = store.signer_job_get(job_id)
+        if job['state'] == 'done':
+            return service._org_token(inn)
+        if job['state'] == 'failed':
+            raise ExportError(f'Подписант не обновил токен ЧЗ для ИНН {inn}: ' + job['error'])
+        if time.monotonic() >= deadline:
+            with store.connection(True) as c:
+                c.execute("""UPDATE gis_signer_jobs SET state='failed',error='Истекло ожидание подписи XML-выгрузки',
+                    lease=NULL,lease_until=NULL WHERE id=? AND state IN ('queued','leased')""", (job_id,))
+            raise ExportError(f'Нет ответа Windows-подписанта для ИНН {inn}. Запустите подписант и повторите выгрузку.')
+        await asyncio.sleep(poll)
+
+
+async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None):
     now = now or utc_now()
     scans, parents = await asyncio.to_thread(local_snapshot, store)
     inns = list(organizations)
     if not inns:
         raise ExportError('Не настроены организации для выгрузки')
-    tokens = {inn: service._org_token(inn) for inn in inns}
+    tokens = {}
+    for inn in inns:
+        if not service.tokens.get(inn) and auth_refresh:
+            await auth_refresh(inn)
+        tokens[inn] = service._org_token(inn)
+
+    async def api(inn, request):
+        try:
+            return await request(tokens[inn])
+        except TrueApiError as exc:
+            if (exc.status != 401 and exc.category not in (ErrorCategory.TOKEN_INVALID, ErrorCategory.UNAUTHORIZED)) or not auth_refresh:
+                raise
+            tokens[inn] = await auth_refresh(inn)
+            return await request(tokens[inn])
     candidates, metadata, buyers = set(), {}, {}
     scanned_codes = {s['code'] for s in scans}
     warnings = []
@@ -166,7 +207,7 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
             buyers.setdefault(code, set()).add(scan['recipient_inn'])
     inventory_client = inventory_client or InventoryClient(service.client)
     for inn, token in tokens.items():
-        owned = [] if mock else await inventory_client.owned(inn, token, groups)
+        owned = [] if mock else await api(inn, lambda token: inventory_client.owned(inn, token, groups))
         for info in owned:
             code = code38(info.get('requestedCis') or info.get('cis'))
             candidates.add(code)
@@ -193,7 +234,7 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
         token = tokens[inn]
         for offset in range(0, len(codes), 1000):
             batch = codes[offset:offset + 1000]
-            paired = _pair_info_records(await service.client.info(batch, token), batch)
+            paired = _pair_info_records(await api(inn, lambda token: service.client.info(batch, token)), batch)
             if set(paired) != set(batch):
                 raise ExportError('ЧЗ вернул неполные сведения о кодах; выгрузка не опубликована')
             for code, record in paired.items():
@@ -211,7 +252,7 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
                 infos[code] = info
             missing_dt = [code for code in batch if infos[code]['status'] != 'NOT_FOUND' and not declaration(infos[code])]
             if missing_dt:
-                short = _pair_info_records(await service.client.short_info(missing_dt, token), missing_dt, short=True)
+                short = _pair_info_records(await api(inn, lambda token: service.client.short_info(missing_dt, token)), missing_dt, short=True)
                 for code, record in short.items():
                     details = interpret_gtd_record(record, code, code[2:16])
                     if details.get('gtin') != code[2:16]:
@@ -222,7 +263,7 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
     gtins = sorted({code[2:16] for code in candidates})
     models = {}
     for offset in range(0, len(gtins), 1000):
-        for product in await service.client.product_info(gtins[offset:offset + 1000], next(iter(tokens.values()))):
+        for product in await api(inns[0], lambda token: service.client.product_info(gtins[offset:offset + 1000], token)):
             if isinstance(product.get('model'), str) and product['model'].strip():
                 models.setdefault(product.get('gtin'), set()).add(product['model'].strip())
     inventory = []
@@ -292,11 +333,12 @@ def xml_bytes(kind, rows, run_id, at, full=False):
 
 
 class AccountingExporter:
-    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600):
+    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False):
         self.store_getter, self.service_getter = store_getter, service_getter
         self.folder = Path(folder)
         self.organizations, self.groups = organizations, groups
         self.enabled, self.mock, self.interval = enabled, mock, interval
+        self.signer_enabled = signer_enabled
         self.task = None
         self.manual_task = None
 
@@ -362,8 +404,11 @@ class AccountingExporter:
             staging = None
             try:
                 at = utc_now().isoformat()
+                async def renew(inn):
+                    return await refresh_with_signer(self.store_getter(), self.service_getter(), inn)
                 inventory, scans, warnings = await collect(self.store_getter(), self.service_getter(),
-                    self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at))
+                    self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at),
+                    auth_refresh=renew if self.signer_enabled else None)
                 rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != r['QuantityInPack']]
                 run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
                 staging = self.folder / ('.building-' + run_id)

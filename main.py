@@ -403,5 +403,6 @@ from accounting_export import AccountingExporter
 from accounting_export_routes import install_accounting_export
 accounting_exporter = AccountingExporter(lambda: warehouse, lambda: svc,
     settings.accounting_export_dir, lambda: registry.inns(), settings.accounting_export_groups,
-    enabled=settings.accounting_export_enabled, mock=settings.is_mock)
+    enabled=settings.accounting_export_enabled, mock=settings.is_mock,
+    signer_enabled=bool(settings.signer_token and settings.signer_thumbprint))
 install_accounting_export(app, lambda: accounting_exporter, templates)

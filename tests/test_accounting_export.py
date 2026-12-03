@@ -423,3 +423,47 @@ async def test_multipart_inventory_download_is_complete(monkeypatch):
         inventory=await InventoryClient(client).owned(ORG,'token',[28])
         assert {r['requestedCis'] for r in inventory}=={ki('part-1'),ki('part-2')}
     finally:await client.http.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('category', ['TOKEN_INVALID', 'UNAUTHORIZED'])
+async def test_expired_api_token_is_renewed_once_and_request_retried(store, svc, category):
+    from trueapi import TrueApiError
+    from models import ErrorCategory
+    d=document(store);invoice(store,d);scan(store,d)
+    api=Api();svc.client=api
+    original=api.info;seen=[]
+    async def expired(codes,token):
+        seen.append(token)
+        if token=='token1': raise TrueApiError(getattr(ErrorCategory,category),'expired',401)
+        return await original(codes,token)
+    api.info=expired
+    renewed=[]
+    async def renew(inn):
+        renewed.append(inn);svc.tokens.set(inn,'fresh-token');return 'fresh-token'
+    inventory,_,_=await collect(store,svc,[ORG],[28],inventory_client=Owned(),now=NOW,auth_refresh=renew)
+    assert len(inventory)==1 and renewed==[ORG] and seen==['token1','fresh-token']
+
+
+@pytest.mark.asyncio
+async def test_signer_auth_queue_refresh_and_timeout(store, svc, monkeypatch):
+    from accounting_export import refresh_with_signer
+    async def challenge(inn): return {'uuid':'challenge','data':'bytes to sign'}
+    monkeypatch.setattr(svc,'auth_challenge',challenge)
+    async def sign_later():
+        for _ in range(100):
+            with store.connection() as c:
+                job=c.execute("SELECT id FROM gis_signer_jobs WHERE state='queued'").fetchone()
+            if job:
+                svc.tokens.set(ORG,'renewed-by-signer')
+                store.signer_job_finish(job['id'],'done')
+                return
+            await asyncio.sleep(.001)
+        raise AssertionError('No auth job created')
+    task=asyncio.create_task(sign_later())
+    assert await refresh_with_signer(store,svc,ORG,timeout=1,poll=.001)=='renewed-by-signer'
+    await task
+    with pytest.raises(ExportError,match='Нет ответа Windows-подписанта'):
+        await refresh_with_signer(store,svc,ORG,timeout=0,poll=.001)
+    with store.connection() as c:
+        assert c.execute("SELECT count(*) FROM gis_signer_jobs WHERE state='queued'").fetchone()[0]==0
