@@ -431,7 +431,9 @@ async def select_split_source(store, service, document_id, raw_code, selection_i
 
 
 async def add_warehouse_scan(store, service, document_id, raw_code, document_gtin=None, pn_confirmed=False, pn_line_id=None):
+    requested_gtin,requested_confirmation=document_gtin,pn_confirmed
     for attempt in range(2):
+        document_gtin,pn_confirmed=requested_gtin,requested_confirmation
         doc=store.get(document_id)
         if doc.get('receipt_mode')=='pn':
             from warehouse_pn_receipt import add_pn_receipt_scan
@@ -451,6 +453,15 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
                     original=next((item for item in doc.get('source_confirmations',[]) if item['scan_id']==split['source_scan_id']),None)
                     if original:
                         document_gtin=original['document_gtin'];pn_confirmed=True
+            if doc['kind']=='shipment' and document_gtin is None:
+                remembered=store.remembered_shipment_pn(document_id,scan['gtin'])
+                if remembered:
+                    document_gtin=remembered['document_gtin'];pn_confirmed=True
+            if (doc['kind']=='shipment' and document_gtin is None
+                    and not any(line['gtin']==scan['gtin'] for line in doc['lines'])):
+                raise warehouse_store.WarehouseError(
+                    f"GTIN {scan['gtin']} отсутствует в составе документа. Выберите PN и подтвердите соответствие.",
+                    code='gtin_not_in_document')
             candidate={**scan,'id':'candidate','scanned_at':datetime.now(timezone.utc).isoformat(),
                        'document_gtin':document_gtin if pn_confirmed else None}
             if candidate['document_gtin']:
@@ -484,7 +495,7 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
                 return added
             if exc.code=='scan_version_changed' and attempt==0:
                 continue
-            if exc.status==409:
+            if exc.status==409 or exc.code=='gtin_not_in_document':
                 raise
             return store.reject_scan(document_id,raw_code,exc.message)
         except TimeoutError:
