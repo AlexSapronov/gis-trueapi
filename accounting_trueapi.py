@@ -120,23 +120,13 @@ class InventoryClient:
                     if page > 1000 or time.monotonic() >= deadline:
                         raise ExportError('Не удалось получить полный список результатов остатков ЧЗ')
                     await asyncio.sleep(6)
-                # A task may have several generations, and the same result may
-                # be repeated. Select the newest generation, not an arbitrary
-                # row or the union of historical inventory snapshots.
+                # A SINGLE task can expose several result files. Read all of
+                # them: choosing just one risks silently dropping a partition.
                 entries = list(entries.values())
-                entries.sort(key=lambda r: (r.get('generationStartDate') or r.get('generationEndDate') or '',
-                                            r.get('generationEndDate') or ''), reverse=True)
-                if entries:
-                    newest = entries[0]
-                    stamp = (newest.get('generationStartDate') or newest.get('generationEndDate') or '',
-                             newest.get('generationEndDate') or '')
-                    tied = [r for r in entries if (r.get('generationStartDate') or r.get('generationEndDate') or '',
-                                                   r.get('generationEndDate') or '') == stamp]
-                    if any(r.get('downloadStatus') == 'FAILED' for r in tied):
-                        raise ExportError(f'Ошибка подготовки файла остатков ЧЗ для ИНН {inn}')
-                    if all(r.get('downloadStatus') == 'SUCCESS' and r.get('available') == 'AVAILABLE' for r in tied):
-                        entries = tied
-                        break
+                if any(r.get('downloadStatus') == 'FAILED' for r in entries):
+                    raise ExportError(f'Ошибка подготовки файла остатков ЧЗ для ИНН {inn}')
+                if entries and all(r.get('downloadStatus') == 'SUCCESS' and r.get('available') == 'AVAILABLE' for r in entries):
+                    break
                 if time.monotonic() >= deadline:
                     raise ExportError(f'Файл остатков ЧЗ не готов для ИНН {inn}')
                 await asyncio.sleep(self.pause)
@@ -154,10 +144,18 @@ class InventoryClient:
                     response = await self.request('GET', '/results/' + quote(str(entry['id']), safe='') + '/file', token, params=params, timeout=300)
                     current.extend(await asyncio.to_thread(read_inventory_archive, response.content))
                 snapshots.append(current)
-            # Timestamp-less duplicates are accepted only if their full contents
-            # agree. Never silently combine different snapshots into partial data.
-            canonical = lambda rows: sorted(json.dumps(r, sort_keys=True, ensure_ascii=False) for r in rows)
-            if any(canonical(rows) != canonical(snapshots[0]) for rows in snapshots[1:]):
-                raise ExportError('ЧЗ вернул разные снимки остатков с одинаковой датой; выгрузка не опубликована')
-            result.extend(snapshots[0])
-        return result
+            for snapshot in snapshots:
+                result.extend(snapshot)
+        # Duplicate codes across result files must not be emitted twice. CSV
+        # fields that disagree are not used as fallback evidence; cises/info
+        # supplies the authoritative current owner, status and quantity later.
+        merged = {}
+        for row in result:
+            cis = row['requestedCis']
+            if cis not in merged:
+                merged[cis] = dict(row)
+            else:
+                for field in list(merged[cis]):
+                    if merged[cis][field] != row.get(field):
+                        merged[cis][field] = ''
+        return list(merged.values())

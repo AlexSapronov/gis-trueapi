@@ -96,7 +96,7 @@ def test_nonempty_errors_section_prevents_partial_inventory(footer):
         read_inventory_archive(with_footer(footer))
 
 
-async def dispenser(monkeypatch,listing):
+async def dispenser(monkeypatch,listing,content=None):
     from trueapi import TrueApiClient
     calls=[]
     async def no_wait(*args):pass
@@ -107,7 +107,7 @@ async def dispenser(monkeypatch,listing):
         if request.url.path.endswith('/results'):
             entries=listing(int(request.url.params['page']))
             return httpx.Response(200,json={'list':entries})
-        return httpx.Response(200,content=archive_csv())
+        return httpx.Response(200,content=content(request) if content else archive_csv())
     client=TrueApiClient('https://example.test')
     await client.http.aclose();client.http=httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:result=await InventoryClient(client).owned(ORG,'token',[28])
@@ -128,12 +128,12 @@ async def test_duplicate_result_ids_are_downloaded_once(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_newest_generation_is_selected_instead_of_merging_old_snapshot(monkeypatch):
+async def test_all_result_files_are_read_instead_of_discarding_partitions(monkeypatch):
     result,calls=await dispenser(monkeypatch,lambda page:[
         ready('old',generationStartDate='2026-12-01T10:00:00Z'),
         ready('new',generationStartDate='2026-12-03T10:00:00Z')])
     assert len(result)==1
-    assert [r.url.path for r in calls if r.url.path.endswith('/file')]==['/api/v3/true-api/dispenser/results/new/file']
+    assert {r.url.path for r in calls if r.url.path.endswith('/file')}=={'/api/v3/true-api/dispenser/results/new/file','/api/v3/true-api/dispenser/results/old/file'}
 
 
 @pytest.mark.asyncio
@@ -206,3 +206,12 @@ async def test_failed_latest_check_keeps_last_known_api_quantity(tmp_path,store,
     run=e.status()['runs'][0]
     root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
     assert root.find('Item/QuantityInPack').text=='42'
+
+
+@pytest.mark.asyncio
+async def test_distinct_codes_from_multiple_result_files_are_all_preserved(monkeypatch):
+    def content(request):
+        name=request.url.path.split('/')[-2]
+        return archive_csv([{'requestedCis':ki(name),'gtin':ki()[2:16],'status':'INTRODUCED','ownerName':'Test'}])
+    result,_=await dispenser(monkeypatch,lambda page:[ready('part-a'),ready('part-b')],content)
+    assert {row['requestedCis'] for row in result}=={ki('part-a'),ki('part-b')}
