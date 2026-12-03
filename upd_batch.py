@@ -131,6 +131,14 @@ def composition_matches(info):
     return totals==Counter({item['pn']:item['quantity'] for item in info['choices']})
 
 
+def policy_reason(info,policy):
+    """Resolve the buyer register before falling back to the source XML."""
+    if policy.get('action')=='transfer':return ''
+    if policy.get('action')=='withdraw':return '3'
+    reason=info['withdrawal_reason']
+    return 'keep' if reason is None else reason
+
+
 def analyse(store,content,manual_ids=None):
     root=parse_xml(content);seller,buyer=parties(root);number=root.find('Документ/СвСчФакт').get('НомерДок')
     aliases=store.upd_aliases(seller)
@@ -188,10 +196,8 @@ def analyse(store,content,manual_ids=None):
             else:return {**base,'message':'Автоматическое совпадение не найдено. Выберите отгрузки и сопоставьте строки.'}
     docs=[d for d in ready if d['id'] in {item['document_id'] for item in selected}]
     virtual=virtual_document(docs,selected);info=inspection(content,virtual,aliases,docs)
-    reason=info['withdrawal_reason'];policy=virtual.get('marking_policy') or {}
-    if policy.get('action')=='transfer':reason=''
-    elif policy.get('action')=='withdraw' and reason not in ('1','2','3','4'):reason='choose'
-    elif reason is None:reason='keep'
+    policy=virtual.get('marking_policy') or {}
+    reason=policy_reason(info,policy)
     return {**base,'selection':selected,'info':info,'method':method,'reason':reason,'policy':policy,'message':''}
 
 
@@ -215,7 +221,7 @@ async def prepare_file(store,service,batch_id,file_id,mapping,fill_gtd,save_link
         if set(selected)!={r['id'] for r in info['rows']}:
             store.upd_batch_finish(batch_id,file_id,lease,meta,None,None,[],{},'Сопоставьте все строки XML, включая немаркируемые')
             return
-        if reason=='auto':reason=meta['reason']
+        if reason=='auto':reason=policy_reason(info,virtual.get('marking_policy') or {})
         if reason=='choose':raise WarehouseError('Выберите причину вывода из оборота')
         result,output,filename,aliases,used=await prepare_output(service,item['source'],virtual,selected,fill_gtd,save_links,None if reason=='keep' else reason)
         meta['result']=result
