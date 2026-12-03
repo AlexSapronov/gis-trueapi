@@ -1,4 +1,5 @@
 """Administrator-only publication status and immutable XML downloads."""
+from typing import Literal
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 
@@ -25,8 +26,8 @@ def install_accounting_export(app, exporter_getter, templates):
         return exporter_getter().status()
 
     @app.post('/api/admin/accounting-export', dependencies=[Depends(auth)], status_code=202)
-    async def generate():
-        if not exporter_getter().trigger():
+    async def generate(kind: Literal['inventory', 'scans']):
+        if not exporter_getter().trigger(kind):
             raise HTTPException(409, 'Выгрузка уже формируется')
         return {'started': True}
 

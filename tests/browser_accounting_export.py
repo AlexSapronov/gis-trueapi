@@ -1,4 +1,4 @@
-"""Real administrator login, manual XML pair generation and downloads."""
+"""Real administrator login, independent XML generation and downloads."""
 import os
 from pathlib import Path
 import socket
@@ -22,15 +22,16 @@ with tempfile.TemporaryDirectory() as folder:
 import sys
 sys.path.insert(0,'tests')
 import main,uvicorn
-from accounting_export import AccountingExporter
+from accounting_export import AccountingExchange
 from test_warehouse import document,code,ORG
 from warehouse_excel import scan_data
 main.svc.tokens.set(ORG,'mock-token')
 d=document(main.warehouse)
-main.warehouse.add_scan(d['id'],scan_data(code('INTRODUCEDQ12'.ljust(20,'x'))))
+entry=main.warehouse.add_scan(d['id'],scan_data(code('INTRODUCEDQ12'.ljust(20,'x'))))
 with main.warehouse.connection(True) as c:
     c.execute('INSERT INTO warehouse_shipment_sources VALUES(?,?,?)',(ORG,'8356430',d['id']))
-main.accounting_exporter=AccountingExporter(lambda:main.warehouse,lambda:main.svc,
+    c.execute('INSERT INTO warehouse_scan_verifications VALUES(?,?,?)',(entry['scan']['id'],'{\"quantity\":12}',entry['scan']['scanned_at']))
+main.accounting_exporter=AccountingExchange(lambda:main.warehouse,lambda:main.svc,
     main.settings.accounting_export_dir,lambda:[ORG],[28],enabled=False,mock=True)
 uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
 '''.replace('TEST_PORT',str(port))
@@ -55,9 +56,11 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(page.locator('html')).to_have_attribute('data-theme','dark')
             page.locator('#theme-btn').click()
             expect(page.locator('#accounting-empty')).to_have_text('Готовых выгрузок пока нет.')
-            page.locator('#accounting-generate').click()
+            page.locator('#accounting-generate-inventory').click()
             expect(page.locator('#accounting-runs tbody tr')).to_have_count(1,timeout=20000)
             expect(page.locator('#accounting-runs')).to_contain_text('Полный реестр · 1 КМ')
+            page.locator('#accounting-generate-scans').click()
+            expect(page.locator('#accounting-runs tbody tr')).to_have_count(2,timeout=20000)
             for name in ('inventory.xml','scans.xml'):
                 link=page.locator('#accounting-runs a[href$="'+name+'"]')
                 response=context.request.get(base+link.get_attribute('href'))
@@ -66,13 +69,13 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
                 assert root.find('Item/QuantityInPack').text=='12'
                 assert len(root.find('Item/Code').text)==38
                 if name=='scans.xml': assert root.find('Item/InvoiceId').text=='8356430'
-            page.locator('#accounting-generate').click()
-            expect(page.locator('#accounting-runs tbody tr')).to_have_count(2,timeout=20000)
+            page.locator('#accounting-generate-inventory').click()
+            expect(page.locator('#accounting-runs tbody tr')).to_have_count(3,timeout=20000)
             expect(page.locator('#accounting-runs tbody tr').first).to_contain_text('Изменения · 0 КМ')
             if os.getenv('ACCOUNTING_SCREENSHOTS'):
                 page.screenshot(path=os.environ['ACCOUNTING_SCREENSHOTS']+'/accounting-desktop.png',full_page=True)
             page.set_viewport_size({'width':390,'height':844})
-            expect(page.locator('#accounting-generate')).to_be_visible()
+            expect(page.locator('#accounting-generate-scans')).to_be_visible()
             if os.getenv('ACCOUNTING_SCREENSHOTS'):
                 page.screenshot(path=os.environ['ACCOUNTING_SCREENSHOTS']+'/accounting-mobile.png',full_page=True)
             assert not errors,errors

@@ -399,9 +399,9 @@ from warehouse_coordinator import WarehouseCoordinator
 warehouse_coordinator = WarehouseCoordinator(lambda: warehouse, lambda: svc)
 
 
-from accounting_export import AccountingExporter
+from accounting_export import AccountingExchange
 from accounting_export_routes import install_accounting_export
-accounting_exporter = AccountingExporter(lambda: warehouse, lambda: svc,
+accounting_exporter = AccountingExchange(lambda: warehouse, lambda: svc,
     settings.accounting_export_dir, lambda: registry.inns(), settings.accounting_export_groups,
     enabled=settings.accounting_export_enabled, mock=settings.is_mock,
     signer_enabled=bool(settings.signer_token and settings.signer_thumbprint))
