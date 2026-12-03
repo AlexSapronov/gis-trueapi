@@ -32,6 +32,11 @@ class Settings:
         self.signer_token: str = os.getenv("GIS_SIGNER_TOKEN", "")
         self.signer_thumbprint: str = os.getenv("GIS_SIGNER_THUMBPRINT", "").replace(" ", "").upper()
         self.warehouse_db: Path = Path(os.getenv("WAREHOUSE_DB", str(BASE_DIR / "data" / "warehouse.sqlite3")))
+        self.accounting_export_enabled = os.getenv("ACCOUNTING_EXPORT_ENABLED", "1" if self.mode == "live" else "0").strip().lower() in ("1", "true", "yes")
+        self.accounting_export_dir = Path(os.getenv("ACCOUNTING_EXPORT_DIR", str(self.warehouse_db.parent / "accounting-exports")))
+        self.accounting_export_groups = [int(value.strip()) for value in os.getenv("ACCOUNTING_EXPORT_PRODUCT_GROUPS", "28").split(",") if value.strip()]
+        if not self.accounting_export_groups or any(group <= 0 for group in self.accounting_export_groups):
+            raise ValueError("ACCOUNTING_EXPORT_PRODUCT_GROUPS: укажите числовые коды товарных групп ЧЗ")
         self.sales_shipment_links = self._parse_sales_shipment_links(os.getenv("SALES_SHIPMENT_LINKS", "{}"))
         self.receipt_default_org: str = os.getenv("RECEIPT_DEFAULT_ORG", "").strip()
         self.tokens_file: Path = Path(
