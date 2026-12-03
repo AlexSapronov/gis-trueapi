@@ -11,7 +11,7 @@ from shipment_bulk import import_bulk
 from shipment_report import current_report, export_report, ready_for_xml, report_sheets
 from test_shipment_bulk import row, excel, gtd_book
 from test_warehouse import store, svc, code
-from warehouse_excel import scan_data
+from warehouse_excel import scan_data, make_xlsx
 from warehouse_service import check_document
 
 
@@ -36,7 +36,7 @@ def queue(store,report_id):
 
 
 @pytest.mark.asyncio
-async def test_live_queue_waits_for_completed_successful_check_and_preserves_import_snapshot(store,svc):
+async def test_live_queue_follows_packing_readiness_and_preserves_import_snapshot(store,svc):
     report_id,doc_id=imported(store)
     saved=store.get_bulk_report(report_id)
     original_tabs=report_sheets(saved)
@@ -44,7 +44,7 @@ async def test_live_queue_waits_for_completed_successful_check_and_preserves_imp
     store.add_scan(doc_id,scan_data(code()))
     assert queue(store,report_id)==[]
     checked=await check_document(store,svc,doc_id)
-    assert checked['can_complete'] and queue(store,report_id)==[]
+    assert checked['can_complete'] and len(queue(store,report_id))==1
     store.complete(doc_id)
     rows=queue(store,report_id)
     assert len(rows)==1 and rows[0][:3]==['BUH-1','TASK1','1']
@@ -68,30 +68,30 @@ async def test_cutoff_uses_warehouse_document_date(store,svc,day,expected):
 
 
 @pytest.mark.asyncio
-async def test_only_successful_xml_fill_excludes_task_and_audit_survives_later_review(store,svc):
+async def test_successful_xml_fill_and_review_do_not_remove_unshipped_task(store,svc):
     report_id,doc_id=imported(store);doc=await finish(store,svc,doc_id)
     upload=store.upd_create(doc,b'<XML/>')
     assert queue(store,report_id) # Upload alone is not filling.
     store.upd_finish(doc_id,upload,None,None,{'ready':False},{})
     assert queue(store,report_id) # A review/proposal is not filling either.
     store.upd_finish(doc_id,upload,b'<XML>codes</XML>','filled.xml',[],{})
-    assert queue(store,report_id)==[]
+    assert len(queue(store,report_id))==1
     store.upd_finish(doc_id,upload,None,None,{'ready':False},{})
-    assert queue(store,report_id)==[] # Historical successful fill still counts.
+    assert len(queue(store,report_id))==1
 
 
 @pytest.mark.asyncio
-async def test_any_successful_upload_excludes_task_even_if_new_upload_is_not_filled(store,svc):
+async def test_successful_upload_history_and_new_upload_do_not_remove_task(store,svc):
     report_id,doc_id=imported(store);doc=await finish(store,svc,doc_id)
     first=store.upd_create(doc,b'<XML/>')
     store.upd_finish(doc_id,first,b'filled','filled.xml',[],{})
     store.upd_create(doc,b'<AnotherXML/>')
-    assert queue(store,report_id)==[]
+    assert len(queue(store,report_id))==1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('change',[
-    {'status':'active'},{'checking':True},{'check_current':False},{'deleted_at':'2026-12-01'},
+    {'status':'draft'},{'shipped_at':'2026-12-03T10:00:00Z'},{'checking':True},{'check_current':False},{'deleted_at':'2026-12-01'},
     {'gtd_state':'pending'},{'gtd_state':'invalid'},{'split_locked':True},
     {'splits':[{'state':'ordering'}]},{'splits':[{'state':'reporting'}]},
     {'splits':[{'state':'introducing'}]},{'splits':[{'state':'ready_to_rescan'}]},
@@ -114,20 +114,22 @@ async def test_result_errors_gtd_mismatch_and_quantity_shortage_are_rejected(sto
 
 
 @pytest.mark.asyncio
-async def test_shared_accounting_number_waits_for_every_task_across_imports(store,svc):
+async def test_shared_accounting_number_lists_each_ready_unshipped_task_across_imports(store,svc):
     first,doc1=imported(store,1,'SHARED')
     second,doc2=imported(store,2,'SHARED')
     other,doc3=imported(store,3,'UNRELATED')
     await finish(store,svc,doc1)
     await finish(store,svc,doc3)
-    assert queue(store,first)==[]
+    assert {row[1] for row in queue(store,first)}=={'TASK1','TASK3'}
     await finish(store,svc,doc2)
-    assert {row[1] for row in queue(store,first)}=={'TASK1','TASK2'}
-    assert {row[1] for row in queue(store,second)}=={'TASK1','TASK2'}
+    assert {row[1] for row in queue(store,first)}=={'TASK1','TASK2','TASK3'}
+    assert {row[1] for row in queue(store,second)}=={'TASK1','TASK2','TASK3'}
     doc=store.get(doc2);upload=store.upd_create(doc,b'<XML/>')
     store.upd_finish(doc2,upload,b'filled','filled.xml',[],{})
-    assert queue(store,first)==[] and queue(store,second)==[]
-    assert len(queue(store,other))==1
+    assert {row[1] for row in queue(store,first)}=={'TASK1','TASK2','TASK3'}
+    shipped=store.get(doc2)
+    store.set_shipped(doc2,shipped['version'],shipped['revision'],True)
+    assert {row[1] for row in queue(store,other)}=={'TASK1','TASK3'}
 
 
 @pytest.mark.asyncio
@@ -156,6 +158,10 @@ async def test_download_endpoint_uses_current_database_state_and_requires_admin(
     store.upd_finish(doc_id,upload,b'filled','filled.xml',[],{})
     response=client.get(url,headers={'X-Admin-Key':'test-admin'})
     assert response.status_code==200
+    assert openpyxl.load_workbook(io.BytesIO(response.content)).worksheets[1].max_row==2
+    shipped=store.get(doc_id)
+    store.set_shipped(doc_id,shipped['version'],shipped['revision'],True)
+    response=client.get(url,headers={'X-Admin-Key':'test-admin'})
     assert openpyxl.load_workbook(io.BytesIO(response.content)).worksheets[1].max_row==1
 
 
@@ -166,3 +172,27 @@ async def test_same_number_for_other_sender_or_recipient_does_not_block_ready_in
     imported(store,2,'REUSED-NUMBER',**other_sides) # This other company's task stays unscanned.
     await finish(store,svc,doc_id)
     assert len(queue(store,report_id))==1 and queue(store,report_id)[0][1]=='TASK1'
+
+
+@pytest.mark.asyncio
+async def test_all_ready_tasks_are_repeated_in_any_report_until_marked_shipped(store,svc):
+    first,doc1=imported(store,1,'BUH-1')
+    second,doc2=imported(store,2,'BUH-2')
+    doc=await finish(store,svc,doc1)
+    await finish(store,svc,doc2)
+    upload=store.upd_create(doc,b'<XML/>')
+    store.upd_finish(doc1,upload,b'filled','filled.xml',[],{})
+    empty=store.save_bulk_report({'results':[]})
+    for report_id in (first,second,empty):
+        assert {row[2] for row in queue(store,report_id)}=={'1','2'}
+        assert queue(store,report_id)==queue(store,report_id)
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[doc['recipient_inn'],'Передача КМ']]}),'policies.xlsx')
+    current=store.get(doc1)
+    store.hide_packed_from_worker(doc1,current['version'],current['revision'])
+    assert {row[2] for row in queue(store,second)}=={'1','2'}
+    current=store.get(doc1)
+    store.set_shipped(doc1,current['version'],current['revision'],True)
+    assert {row[2] for row in queue(store,first)}=={'2'}
+    current=store.get(doc1)
+    store.set_shipped(doc1,current['version'],current['revision'],False)
+    assert {row[2] for row in queue(store,second)}=={'1','2'}
