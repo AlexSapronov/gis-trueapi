@@ -1,5 +1,10 @@
-#accounting-folder { overflow-wrap:anywhere; }
+.accounting-folder { overflow-wrap:anywhere; }
 .accounting-table table { min-width:720px; }
 .accounting-table th,.accounting-table td { text-align:left !important; vertical-align:top; }
 .accounting-table td:last-child { white-space:pre-wrap; min-width:180px; overflow-wrap:anywhere; }
 .accounting-table a { color:var(--primary); text-underline-offset:3px; }
+
+.accounting-streams { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; margin:20px 0; }
+.accounting-stream { min-width:0; padding:16px; border:1px solid var(--border); border-radius:10px; }
+.accounting-stream h3 { margin-top:0; }
+@media(max-width:900px) { .accounting-streams { grid-template-columns:1fr; } }

@@ -1,0 +1,194 @@
+"""Independent XML streams and real-world dispenser response variants."""
+import asyncio
+import io
+import json
+import zipfile
+import xml.etree.ElementTree as ET
+
+import httpx
+import pytest
+
+import accounting_export as module
+from accounting_export import AccountingExchange, AccountingExporter
+from accounting_trueapi import ExportError, InventoryClient, read_inventory_archive
+from test_warehouse import store, svc, document, ORG
+from test_accounting_export import NOW, ki, rows, scan, invoice, archive_csv
+
+
+def exchange(tmp_path,store,svc):
+    return AccountingExchange(lambda:store,lambda:svc,tmp_path/'exchange',lambda:[ORG],[28],enabled=False)
+
+
+@pytest.mark.asyncio
+async def test_scans_export_without_any_api_or_token_and_inventory_failure_is_isolated(tmp_path,store,svc,monkeypatch):
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    d=document(store);invoice(store,d);scan(store,d,quantity=42)
+    async def unavailable(*args,**kwargs):raise ExportError('ЧЗ недоступен')
+    monkeypatch.setattr(module,'collect',unavailable)
+    svc._org_token=lambda *a: (_ for _ in ()).throw(AssertionError('Scan export requested a token'))
+    e=exchange(tmp_path,store,svc)
+    assert not await e.streams['inventory'].run()
+    assert await e.streams['scans'].run()
+    status=e.status()
+    assert 'ЧЗ недоступен' in status['streams']['inventory']['error']
+    assert not status['streams']['scans']['error']
+    assert len(status['runs'])==1
+    run=status['runs'][0]
+    assert run['files']==['scans.xml'] and run['kind']=='scans'
+    root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
+    assert root.find('Item/InvoiceId').text=='8356430'
+    assert root.find('Item/QuantityInPack').text=='42'
+    assert root.attrib['PeriodFrom'].startswith('2026-11-30')
+    with e.streams['inventory'].db() as db:
+        assert db.execute('SELECT successful FROM state').fetchone()[0]==0
+
+
+@pytest.mark.asyncio
+async def test_inventory_and_scans_can_run_simultaneously(tmp_path,store,svc,monkeypatch):
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    started,release=asyncio.Event(),asyncio.Event()
+    async def wait(*args,**kwargs):
+        started.set();await release.wait();return rows(),[],[]
+    monkeypatch.setattr(module,'collect',wait)
+    e=exchange(tmp_path,store,svc)
+    task=asyncio.create_task(e.streams['inventory'].run());await started.wait()
+    assert e.streams['inventory'].running()
+    assert await e.streams['scans'].run()
+    assert e.streams['inventory'].running()
+    release.set();assert await task
+    assert {run['kind'] for run in e.status()['runs']}=={'inventory','scans'}
+
+
+@pytest.mark.asyncio
+async def test_migration_preserves_full_checkpoint_and_old_pair_downloads(tmp_path,store,svc,monkeypatch):
+    async def success(*args,**kwargs):return rows(),[],[]
+    monkeypatch.setattr(module,'collect',success)
+    legacy=AccountingExporter(lambda:store,lambda:svc,tmp_path/'exchange',lambda:[ORG],[28])
+    assert await legacy.run()
+    old=legacy.status()['runs'][0]
+    e=exchange(tmp_path,store,svc)
+    assert e.file(old['id'],'inventory.xml').exists() and e.file(old['id'],'scans.xml').exists()
+    assert await e.streams['scans'].run()
+    assert await e.streams['inventory'].run()
+    new=e.streams['inventory'].status()['runs'][0]
+    assert not new['full'] and new['inventory_count']==0
+    assert new['files']==['inventory.xml']
+    assert not (e.file(new['id'],'inventory.xml').parent/'scans.xml').exists()
+    assert set(e.status()['streams'])=={'inventory','scans'}
+
+
+def with_footer(footer):
+    raw=archive_csv()
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:text=archive.read('inventory.csv').decode()
+    result=io.BytesIO()
+    with zipfile.ZipFile(result,'w') as archive:archive.writestr('inventory.csv',text+footer)
+    return result.getvalue()
+
+
+@pytest.mark.parametrize('footer',['errors\n','"errors"\n\n','errors,[]\n','errors\n[]\n'])
+def test_empty_errors_footer_is_not_a_marking_code(footer):
+    assert read_inventory_archive(with_footer(footer))==read_inventory_archive(archive_csv())
+
+
+@pytest.mark.parametrize('footer',['errors,INTERNAL_ERROR\n','errors\n"Ошибка формирования"\n'])
+def test_nonempty_errors_section_prevents_partial_inventory(footer):
+    with pytest.raises(ExportError,match='ЧЗ вернул ошибки'):
+        read_inventory_archive(with_footer(footer))
+
+
+async def dispenser(monkeypatch,listing):
+    from trueapi import TrueApiClient
+    calls=[]
+    async def no_wait(*args):pass
+    monkeypatch.setattr('accounting_trueapi.asyncio.sleep',no_wait)
+    async def handle(request):
+        calls.append(request)
+        if request.method=='POST':return httpx.Response(200,json={'id':'task','currentStatus':'COMPLETED'})
+        if request.url.path.endswith('/results'):
+            entries=listing(int(request.url.params['page']))
+            return httpx.Response(200,json={'list':entries})
+        return httpx.Response(200,content=archive_csv())
+    client=TrueApiClient('https://example.test')
+    await client.http.aclose();client.http=httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:result=await InventoryClient(client).owned(ORG,'token',[28])
+    finally:await client.http.aclose()
+    return result,calls
+
+
+def ready(identifier,**extra):
+    return dict(id=identifier,taskId='task',downloadStatus='SUCCESS',available='AVAILABLE',**extra)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_result_ids_are_downloaded_once(monkeypatch):
+    entry=ready('one')
+    result,calls=await dispenser(monkeypatch,lambda page:[entry,entry])
+    assert len(result)==1
+    assert len([r for r in calls if r.url.path.endswith('/file')])==1
+
+
+@pytest.mark.asyncio
+async def test_newest_generation_is_selected_instead_of_merging_old_snapshot(monkeypatch):
+    result,calls=await dispenser(monkeypatch,lambda page:[
+        ready('old',generationStartDate='2026-12-01T10:00:00Z'),
+        ready('new',generationStartDate='2026-12-03T10:00:00Z')])
+    assert len(result)==1
+    assert [r.url.path for r in calls if r.url.path.endswith('/file')]==['/api/v3/true-api/dispenser/results/new/file']
+
+
+@pytest.mark.asyncio
+async def test_identical_snapshots_without_dates_are_deduplicated(monkeypatch):
+    result,calls=await dispenser(monkeypatch,lambda page:[ready('one'),ready('two')])
+    assert len(result)==1
+    assert len([r for r in calls if r.url.path.endswith('/file')])==2
+
+
+@pytest.mark.asyncio
+async def test_result_pagination_does_not_miss_the_requested_task(monkeypatch):
+    unrelated=[{**ready(str(i)),'taskId':'other'} for i in range(100)]
+    result,calls=await dispenser(monkeypatch,lambda page:unrelated if page==0 else [ready('our-result')])
+    assert len(result)==1
+    assert [r.url.params['page'] for r in calls if r.url.path.endswith('/results')]==['0','1']
+
+
+def test_extra_empty_errors_file_is_ignored_only_alongside_inventory():
+    target=io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(archive_csv())) as original:
+        main=original.read('inventory.csv')
+    with zipfile.ZipFile(target,'w') as archive:
+        archive.writestr('inventory.csv',main)
+        archive.writestr('errors.csv','errors\n[]')
+    assert len(read_inventory_archive(target.getvalue()))==1
+    target=io.BytesIO()
+    with zipfile.ZipFile(target,'w') as archive:archive.writestr('errors.csv','errors\n[]')
+    with pytest.raises(ExportError,match='нет таблицы остатков'):
+        read_inventory_archive(target.getvalue())
+
+
+def test_admin_can_export_scans_after_inventory_failure(tmp_path,store,svc,monkeypatch):
+    import main
+    from fastapi.testclient import TestClient
+    import time
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    d=document(store);invoice(store,d);scan(store,d,quantity=10)
+    e=exchange(tmp_path,store,svc)
+    monkeypatch.setattr(main,'accounting_exporter',e)
+    monkeypatch.setattr(main.settings,'admin_key','exchange-key')
+    async def unavailable(*args,**kwargs):raise ExportError('Ошибка ЧЗ')
+    monkeypatch.setattr(module,'collect',unavailable)
+    with TestClient(main.app) as client:
+        client.post('/api/admin/session',json={'key':'exchange-key'})
+        headers={'X-Admin-Request':'1'}
+        assert client.post('/api/admin/accounting-export?kind=inventory',headers=headers).status_code==202
+        assert client.post('/api/admin/accounting-export?kind=scans',headers=headers).status_code==202
+        assert client.post('/api/admin/accounting-export?kind=anything',headers=headers).status_code==422
+        for _ in range(100):
+            status=client.get('/api/admin/accounting-export').json()
+            if status['runs'] and status['streams']['inventory']['error']:break
+            time.sleep(.01)
+        else:raise AssertionError(status)
+        assert status['streams']['inventory']['error']=='Ошибка ЧЗ'
+        assert len(status['runs'])==1 and status['runs'][0]['kind']=='scans'
+        run_id=status['runs'][0]['id']
+        assert client.get('/api/admin/accounting-export/'+run_id+'/scans.xml').status_code==200
+        assert client.get('/api/admin/accounting-export/'+run_id+'/inventory.xml').status_code==404

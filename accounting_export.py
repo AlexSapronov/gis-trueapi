@@ -85,7 +85,7 @@ def declaration(info):
     return str(numbers or '')
 
 
-def local_snapshot(store):
+def local_snapshot(store, include_parents=True, since=None):
     """All scan occurrences, including removed source codes and completed documents."""
     with store.connection() as c:
         documents = {r['id']: dict(r) for r in c.execute('''SELECT d.id,d.org_inn,d.recipient_inn,d.kind,s.invoice_id
@@ -112,14 +112,14 @@ def local_snapshot(store):
         lines = {(r['document_id'], r['gtin']): r['pn'] for r in c.execute('SELECT document_id,gtin,pn FROM warehouse_lines')}
         parent = {}
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if 'division_operations' in tables:
+        if include_parents and 'division_operations' in tables:
             for row in c.execute('SELECT source,new_code,pn FROM division_operations WHERE new_code IS NOT NULL'):
                 child, source = code38(row['new_code']), code38(row['source'])
                 if child in parent and parent[child]['code'] != source:
                     raise ExportError('Неоднозначный родитель разделённого КМ')
                 parent[child] = {'code': source, 'pn': row['pn']}
         # Also covers pre-migration external KM Split operations retained by GIS.
-        for row in c.execute('SELECT source_cis,expected_codes FROM warehouse_splits'):
+        for row in c.execute('SELECT source_cis,expected_codes FROM warehouse_splits') if include_parents else []:
             for item in json.loads(row['expected_codes']):
                 if item.get('role') == 'source':
                     continue
@@ -132,6 +132,8 @@ def local_snapshot(store):
         for scan_id, scan in scans.items():
             doc = documents.get(scan.get('document_id'))
             if not doc:
+                continue
+            if since and scan.get('scanned_at', '') < since.isoformat():
                 continue
             code = code38(scan.get('full_code') or scan.get('raw_code') or scan.get('cis'))
             detail = evidence.get(scan_id, ('', {}))[1]
@@ -294,7 +296,14 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
         missing = sum(not row[field] for row in inventory)
         if missing:
             warnings.append(f'КМ без доступного значения {label}: {missing}. Поле оставлено пустым.')
+    scan_rows, scan_warnings = recent_scan_rows(scans, now, infos)
+    return inventory, scan_rows, sorted(set(warnings + scan_warnings))
+
+
+def recent_scan_rows(scans, now, infos=None):
     recent = {}
+    warnings = []
+    infos = infos or {}
     cutoff = now - timedelta(days=3)
     for scan in scans:
         try:
@@ -306,10 +315,15 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
         if not scan['invoice_id']:
             warnings.append('Нет исходного InvoiceId: ' + scan['code'])
         key = (scan['code'], scan['invoice_id'])
-        row = dict(Code=scan['code'], QuantityInPack=positive(infos[scan['code']].get('quantityInPack')) or scan['quantity'] or 1, InvoiceId=scan['invoice_id'])
+        row = dict(Code=scan['code'], QuantityInPack=positive(infos.get(scan['code'], {}).get('quantityInPack')) or scan['quantity'] or 1, InvoiceId=scan['invoice_id'])
         if key not in recent or scan['scanned_at'] > recent[key][0]:
             recent[key] = (scan['scanned_at'], row)
-    return inventory, [recent[k][1] for k in sorted(recent)], sorted(set(warnings))
+    return [recent[k][1] for k in sorted(recent)], sorted(set(warnings))
+
+
+async def collect_scans(store, now):
+    scans, _ = await asyncio.to_thread(local_snapshot, store, False, now - timedelta(days=3))
+    return recent_scan_rows(scans, now)
 
 
 def xml_bytes(kind, rows, run_id, at, full=False):
@@ -333,12 +347,15 @@ def xml_bytes(kind, rows, run_id, at, full=False):
 
 
 class AccountingExporter:
-    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False):
+    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False, kind='both'):
         self.store_getter, self.service_getter = store_getter, service_getter
         self.folder = Path(folder)
         self.organizations, self.groups = organizations, groups
         self.enabled, self.mock, self.interval = enabled, mock, interval
         self.signer_enabled = signer_enabled
+        if kind not in ('both', 'inventory', 'scans'):
+            raise ValueError('Неизвестный вид выгрузки')
+        self.kind = kind
         self.task = None
         self.manual_task = None
 
@@ -356,12 +373,15 @@ class AccountingExporter:
                     inventory_count INTEGER NOT NULL,scan_count INTEGER NOT NULL,warnings TEXT NOT NULL,
                     state TEXT NOT NULL,snapshot TEXT NOT NULL);
             ''')
+            if 'kind' not in {r[1] for r in db.execute('PRAGMA table_info(runs)')}:
+                db.execute("ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'both'")
             yield db
 
     def _finish(self, db, run):
         snapshot = json.loads(run['snapshot'])
-        db.execute('DELETE FROM baseline')
-        db.executemany('INSERT INTO baseline VALUES(?,?)', snapshot.items())
+        if run['kind'] != 'scans':
+            db.execute('DELETE FROM baseline')
+            db.executemany('INSERT INTO baseline VALUES(?,?)', snapshot.items())
         db.execute("UPDATE runs SET state='completed',snapshot='{}' WHERE id=?", (run['id'],))
         db.execute("UPDATE state SET successful=1,error='' WHERE id=1")
 
@@ -369,7 +389,8 @@ class AccountingExporter:
         with self.db() as db:
             for run in db.execute("SELECT * FROM runs WHERE state='pending'").fetchall():
                 destination = self.folder / run['id']
-                if all((destination / name).is_file() for name in FILES):
+                names = FILES if run['kind'] == 'both' else (run['kind'] + '.xml',)
+                if all((destination / name).is_file() for name in names):
                     self._finish(db, run)
                 else:
                     db.execute('DELETE FROM runs WHERE id=?', (run['id'],))
@@ -398,7 +419,7 @@ class AccountingExporter:
             with self.db() as db:
                 if scheduled and time.time() < db.execute('SELECT attempted FROM state').fetchone()[0] + self.interval:
                     return False
-                db.execute('UPDATE state SET attempted=? WHERE id=1', (time.time(),))
+                db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (time.time(),))
                 full = not bool(db.execute('SELECT successful FROM state').fetchone()[0])
                 baseline = {r['code']: r['quantity'] for r in db.execute('SELECT * FROM baseline')}
             staging = None
@@ -406,14 +427,21 @@ class AccountingExporter:
                 at = utc_now().isoformat()
                 async def renew(inn):
                     return await refresh_with_signer(self.store_getter(), self.service_getter(), inn)
-                inventory, scans, warnings = await collect(self.store_getter(), self.service_getter(),
-                    self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at),
-                    auth_refresh=renew if self.signer_enabled else None)
+                if self.kind == 'scans':
+                    inventory = []
+                    scans, warnings = await collect_scans(self.store_getter(), datetime.fromisoformat(at))
+                    full = False
+                else:
+                    inventory, scans, warnings = await collect(self.store_getter(), self.service_getter(),
+                        self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at),
+                        auth_refresh=renew if self.signer_enabled else None)
                 rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != r['QuantityInPack']]
                 run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
                 staging = self.folder / ('.building-' + run_id)
                 staging.mkdir()
                 for name, kind, data in zip(FILES, ('Inventory', 'WarehouseScans'), (rows, scans)):
+                    if self.kind != 'both' and name != self.kind + '.xml':
+                        continue
                     with (staging / name).open('wb') as stream:
                         stream.write(await asyncio.to_thread(xml_bytes, kind, data, run_id, at, full))
                         stream.flush()
@@ -421,7 +449,7 @@ class AccountingExporter:
                 sync_directory(staging)
                 snapshot = {r['Code']: r['QuantityInPack'] for r in inventory}
                 with self.db() as db:
-                    db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', (run_id, at, int(full), len(rows), len(scans), json.dumps(warnings, ensure_ascii=False), 'pending', json.dumps(snapshot)))
+                    db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?)', (run_id, at, int(full), len(rows), len(scans), json.dumps(warnings, ensure_ascii=False), 'pending', json.dumps(snapshot), self.kind))
                 os.replace(staging, self.folder / run_id)
                 staging = None
                 sync_directory(self.folder)
@@ -444,10 +472,11 @@ class AccountingExporter:
     def status(self):
         with self.db() as db:
             state = dict(db.execute('SELECT * FROM state').fetchone())
-            runs = [dict(r) for r in db.execute("SELECT id,created_at,full,inventory_count,scan_count,warnings FROM runs WHERE state='completed' ORDER BY created_at DESC LIMIT 100")]
+            runs = [dict(r) for r in db.execute("SELECT id,created_at,full,inventory_count,scan_count,warnings,kind FROM runs WHERE state='completed' ORDER BY created_at DESC LIMIT 100")]
         for run in runs:
             run['warnings'] = json.loads(run['warnings'])
-        return dict(enabled=self.enabled, running=self.running(), folder=str(self.folder), interval_seconds=self.interval,
+            run['files'] = list(FILES) if run['kind'] == 'both' else [run['kind'] + '.xml']
+        return dict(kind=self.kind, enabled=self.enabled, running=self.running(), folder=str(self.folder), interval_seconds=self.interval,
             next_run_at=datetime.fromtimestamp(state['attempted'] + self.interval, timezone.utc).isoformat() if state['attempted'] else None,
             error=state['error'], runs=runs)
 
@@ -501,3 +530,39 @@ class AccountingExporter:
         if not run or not path.is_file():
             raise ExportError('Файл не найден')
         return path
+
+
+class AccountingExchange:
+    """Independent schedules, locks, errors and checkpoints for each XML stream."""
+    def __init__(self, store_getter, service_getter, folder, organizations, groups, **options):
+        self.streams = {
+            'inventory': AccountingExporter(store_getter, service_getter, folder, organizations, groups,
+                                            kind='inventory', **options),
+            'scans': AccountingExporter(store_getter, service_getter, Path(folder) / 'scans', organizations, groups,
+                                        kind='scans', **options),
+        }
+
+    def start(self):
+        for stream in self.streams.values():
+            stream.start()
+
+    async def close(self):
+        await asyncio.gather(*(stream.close() for stream in self.streams.values()))
+
+    def trigger(self, kind):
+        return self.streams[kind].trigger()
+
+    def status(self):
+        statuses = {kind: stream.status() for kind, stream in self.streams.items()}
+        runs = sorted((run for status in statuses.values() for run in status['runs']),
+                      key=lambda run: run['created_at'], reverse=True)[:100]
+        return dict(streams=statuses, runs=runs)
+
+    def file(self, run_id, name):
+        # Original two-file generations remain downloadable after the upgrade.
+        for stream in self.streams.values():
+            try:
+                return stream.file(run_id, name)
+            except ExportError:
+                pass
+        raise ExportError('Файл не найден')
