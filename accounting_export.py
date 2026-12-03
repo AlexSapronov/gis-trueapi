@@ -1,7 +1,7 @@
-"""Hourly, restart-safe XML exchange with the accounting system.
+"""Hourly, restart-safe XML streams for the accounting system.
 
-Immutable generation directories contain exactly two XML files. A single atomic
-rename publishes the pair; SQLite checkpoints advance only after publication.
+Each stream publishes immutable generations independently. Legacy two-file
+publications and their inventory checkpoints remain readable after migration.
 """
 from __future__ import annotations
 
@@ -101,11 +101,23 @@ def local_snapshot(store, include_parents=True, since=None):
         for row in c.execute('SELECT * FROM warehouse_scans'):
             scans.setdefault(row['id'], {}).update(dict(row))
         evidence = {}
+        quantities = {}
+
+        def remember_quantity(scan_id, at, detail):
+            api = detail.get('api') or detail
+            info = api.get('raw_api') or {}
+            quantity = (positive(detail.get('quantity')) or positive(api.get('quantity_in_pack'))
+                        or positive(info.get('quantityInPack')))
+            if quantity and at >= quantities.get(scan_id, ('', 0))[0]:
+                quantities[scan_id] = (at, quantity)
+
         for row in c.execute('SELECT result,created_at FROM warehouse_checks ORDER BY created_at,id'):
             for item in json.loads(row['result']).get('codes', []):
                 if item.get('scan_id'):
+                    remember_quantity(item['scan_id'], row['created_at'], item)
                     evidence[item['scan_id']] = (row['created_at'], item)
         for row in c.execute('SELECT scan_id,result,checked_at FROM warehouse_scan_verifications'):
+            remember_quantity(row['scan_id'], row['checked_at'], json.loads(row['result']))
             if row['checked_at'] >= evidence.get(row['scan_id'], ('', {}))[0]:
                 evidence[row['scan_id']] = (row['checked_at'], json.loads(row['result']))
         confirmations = {r['scan_id']: dict(r) for r in c.execute('SELECT * FROM warehouse_scan_pn_confirmations')}
@@ -141,7 +153,7 @@ def local_snapshot(store, include_parents=True, since=None):
             info = api.get('raw_api') or {}
             confirmation = confirmations.get(scan_id, {})
             pn = confirmation.get('pn') or scan.get('confirmed_pn') or lines.get((doc['id'], confirmation.get('document_gtin') or scan.get('gtin')), '')
-            quantity = positive(detail.get('quantity')) or positive(api.get('quantity_in_pack')) or positive(info.get('quantityInPack'))
+            quantity = quantities.get(scan_id, ('', None))[1]
             records.append(dict(code=code, quantity=quantity, pn=pn, info=info,
                 status=info.get('status') or detail.get('status') or api.get('status'),
                 org_inn=doc['org_inn'], recipient_inn=doc['recipient_inn'], kind=doc['kind'],

@@ -192,3 +192,17 @@ def test_admin_can_export_scans_after_inventory_failure(tmp_path,store,svc,monke
         run_id=status['runs'][0]['id']
         assert client.get('/api/admin/accounting-export/'+run_id+'/scans.xml').status_code==200
         assert client.get('/api/admin/accounting-export/'+run_id+'/inventory.xml').status_code==404
+
+
+@pytest.mark.asyncio
+async def test_failed_latest_check_keeps_last_known_api_quantity(tmp_path,store,svc,monkeypatch):
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    d=document(store);invoice(store,d);entry=scan(store,d,quantity=42)
+    with store.connection(True) as c:
+        c.execute('INSERT INTO warehouse_checks VALUES(?,?,?,?,?)',('failed-check',d['id'],0,
+            '2026-12-03T10:00:01+00:00',json.dumps({'codes':[{'scan_id':entry['id'],'quantity':None,'errors':['API unavailable']}]})))
+    e=exchange(tmp_path,store,svc)
+    assert await e.streams['scans'].run()
+    run=e.status()['runs'][0]
+    root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
+    assert root.find('Item/QuantityInPack').text=='42'

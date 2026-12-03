@@ -1,4 +1,4 @@
-"""Real administrator login, manual XML pair generation and downloads."""
+"""Real administrator login, independent XML generation and downloads."""
 import os
 from pathlib import Path
 import socket
