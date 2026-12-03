@@ -303,14 +303,44 @@ def test_failed_remainder_can_be_fixed_after_successful_files_are_already_shippe
     assert not manifest['eligible'] and len(manifest['already_shipped'])==2
 
 
-def test_withdrawal_policy_requires_reason_and_writes_it_into_xml(setup):
+def test_withdrawal_policy_defaults_to_production_and_writes_it_into_xml(setup):
     from warehouse_excel import make_xlsx
     store,client=setup;completed(store)
     store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,'Вывод из оборота']]}),'policy.xlsx')
-    job=prepare(client,upload(client,content()))
-    assert job['files'][0]['status']=='error' and 'причину' in job['files'][0]['message']
-    job=prepare(client,job,withdrawal_reason='3')
+    job=upload(client,content())
+    assert job['files'][0]['meta']['reason']=='3'
+    job=prepare(client,job)
     assert job['files'][0]['status']=='ready'
     response,_=download(client,job);archive=zipfile.ZipFile(io.BytesIO(response.content))
     root=parse_xml(archive.read(next(n for n in archive.namelist() if n.endswith('.xml'))))
     assert root.find('.//ТекстИнф[@Идентиф="СвВыбытияМАРК"]').get('Значен')=='3'
+
+
+@pytest.mark.parametrize('action,source_reason,override,expected',[
+    ('Передача КМ','3',None,''),
+    ('Вывод из оборота','1',None,'3'),
+    ('Вывод из оборота',None,'1','1'),
+    ('Уточнить у менеджера','2',None,'2'),
+])
+def test_batch_buyer_policy_overrides_source_but_allows_manual_choice(setup,action,source_reason,override,expected):
+    from warehouse_excel import make_xlsx
+    from upd_xml import set_withdrawal_reason,withdrawal_reason
+    store,client=setup;completed(store)
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,action]]}),'policy.xlsx')
+    root=parse_xml(content());set_withdrawal_reason(root,source_reason)
+    job=upload(client,E.tostring(root,encoding='UTF-8',xml_declaration=True))
+    job=prepare(client,job,**({} if override is None else {'withdrawal_reason':override}))
+    assert job['files'][0]['status']=='ready',job
+    response,_=download(client,job);archive=zipfile.ZipFile(io.BytesIO(response.content))
+    output=parse_xml(archive.read(next(n for n in archive.namelist() if n.endswith('.xml'))))
+    assert withdrawal_reason(output)==expected
+
+
+def test_auto_reason_is_resolved_for_resumed_batch_with_old_choose_default(setup):
+    from warehouse_excel import make_xlsx
+    store,client=setup;completed(store)
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,'Вывод из оборота']]}),'policy.xlsx')
+    job=upload(client,content());item=job['files'][0];meta=item['meta'];meta['reason']='choose'
+    store.upd_batch_info(job['id'],item['id'],meta)
+    job=prepare(client,job)
+    assert job['files'][0]['status']=='ready',job
