@@ -30,6 +30,8 @@
           const td = cell(row, '—');
           if (!run.files.includes(name)) return;
           const link = document.createElement('a'); link.textContent = text;
+          link.title = run.filenames[name];
+          link.download = run.filenames[name];
           link.href = '/api/admin/accounting-export/' + encodeURIComponent(run.id) + '/' + name;
           td.replaceChildren(link);
         });

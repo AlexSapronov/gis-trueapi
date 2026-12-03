@@ -65,6 +65,9 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
                 link=page.locator('#accounting-runs a[href$="'+name+'"]')
                 response=context.request.get(base+link.get_attribute('href'))
                 assert response.ok and response.headers['content-type'].startswith('application/xml')
+                prefix = 'TRS_' if name == 'inventory.xml' else 'BCIB_'
+                assert response.headers['content-disposition'].startswith('attachment; filename=\"' + prefix)
+                assert response.headers['content-disposition'].endswith('.xml\"')
                 root=ET.fromstring(response.body())
                 assert root.find('Item/QuantityInPack').text=='12'
                 assert len(root.find('Item/Code').text)==38
