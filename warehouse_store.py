@@ -132,6 +132,9 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
               cis TEXT NOT NULL, raw_code TEXT NOT NULL, full_code TEXT NOT NULL,
               gtin TEXT NOT NULL, has_crypto INTEGER NOT NULL, scanned_at TEXT NOT NULL,
               UNIQUE(document_id, cis));
+            CREATE TABLE IF NOT EXISTS warehouse_shipment_pn_bindings (
+              document_id TEXT NOT NULL REFERENCES warehouse_documents(id),gtin TEXT NOT NULL,
+              document_gtin TEXT NOT NULL,pn TEXT NOT NULL,PRIMARY KEY(document_id,gtin));
             CREATE TABLE IF NOT EXISTS warehouse_scan_pn_confirmations (
               scan_id TEXT PRIMARY KEY, document_id TEXT NOT NULL, document_gtin TEXT NOT NULL,
               pn TEXT NOT NULL, confirmed_at TEXT NOT NULL);
@@ -808,6 +811,26 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 raise WarehouseError('Отчёт загрузки не найден', 404)
             return json.loads(row['report'])
 
+    @staticmethod
+    def _remembered_shipment_pn(c, document_id, gtin):
+        if c.execute('SELECT 1 FROM warehouse_lines WHERE document_id=? AND gtin=?',(document_id,gtin)).fetchone():
+            return None
+        binding=c.execute('SELECT * FROM warehouse_shipment_pn_bindings WHERE document_id=? AND gtin=?',(document_id,gtin)).fetchone()
+        if binding:
+            line=c.execute('SELECT pn FROM warehouse_lines WHERE document_id=? AND gtin=?',(document_id,binding['document_gtin'])).fetchone()
+            return dict(binding) if line and line['pn']==binding['pn'] and line['pn'].strip() else None
+        # Reuse confirmations that were saved before automatic binding existed,
+        # but never guess if older scans confirmed different positions.
+        targets=c.execute('''SELECT DISTINCT p.document_gtin,p.pn FROM warehouse_scan_pn_confirmations p
+            JOIN warehouse_scans s ON s.id=p.scan_id
+            JOIN warehouse_lines l ON l.document_id=p.document_id AND l.gtin=p.document_gtin AND l.pn=p.pn
+            WHERE p.document_id=? AND s.gtin=? AND l.pn!='' ''',(document_id,gtin)).fetchall()
+        return dict(targets[0]) if len(targets)==1 else None
+
+    def remembered_shipment_pn(self, document_id, gtin):
+        with self.connection() as c:
+            return self._remembered_shipment_pn(c,document_id,gtin)
+
     def add_scan(self, document_id, scan, document_gtin=None, pn_confirmed=False, checked_version=None, verification=None):
         with self.connection(True) as c:
             doc = self._doc(c, document_id)
@@ -835,6 +858,10 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                     if inherited:
                         document_gtin=inherited['document_gtin']; pn_confirmed=True
                         break
+            if doc['kind']=='shipment' and document_gtin is None:
+                remembered=self._remembered_shipment_pn(c,document_id,scan['gtin'])
+                if remembered:
+                    document_gtin=remembered['document_gtin'];pn_confirmed=True
             confirmation = None
             if document_gtin is not None:
                 line = c.execute('SELECT * FROM warehouse_lines WHERE document_id=? AND gtin=?',
@@ -844,6 +871,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 if c.execute('SELECT 1 FROM warehouse_lines WHERE document_id=? AND gtin=?',
                              (document_id, scan['gtin'])).fetchone():
                     raise WarehouseError('GTIN уже есть в документе; используйте обычное сканирование')
+                if verification is not None and 'confirmed_pn' in verification and verification['confirmed_pn'] != line['pn']:
+                    raise WarehouseError('PN изменился во время проверки скана. Повторите подтверждение.',409,code='scan_version_changed')
                 confirmation = dict(document_gtin=document_gtin, confirmed_pn=line['pn'], pn_confirmed_at=now())
             if not confirmation and not c.execute('SELECT 1 FROM warehouse_lines WHERE document_id=? AND gtin=?',
                              (document_id, scan['gtin'])).fetchone():
@@ -861,6 +890,9 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                           (row['id'],json.dumps(verification,ensure_ascii=False),now()))
             self._bump(c, document_id)
             if confirmation:
+                c.execute('''INSERT INTO warehouse_shipment_pn_bindings VALUES (?,?,?,?)
+                    ON CONFLICT(document_id,gtin) DO UPDATE SET document_gtin=excluded.document_gtin,pn=excluded.pn''',
+                    (document_id,scan['gtin'],document_gtin,confirmation['confirmed_pn']))
                 c.execute('INSERT INTO warehouse_scan_pn_confirmations VALUES (?,?,?,?,?)',
                           (row['id'], document_id, document_gtin, confirmation['confirmed_pn'], confirmation['pn_confirmed_at']))
                 row.update(confirmation)
@@ -879,6 +911,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             if changed:
                 if not c.execute('SELECT 1 FROM warehouse_scans WHERE document_id=? AND gtin=?',(document_id,prior['gtin'])).fetchone():
                     c.execute('DELETE FROM warehouse_receipt_pn_bindings WHERE document_id=? AND gtin=?',(document_id,prior['gtin']))
+                    c.execute('DELETE FROM warehouse_shipment_pn_bindings WHERE document_id=? AND gtin=?',(document_id,prior['gtin']))
                 self._bump(c, document_id)
                 self._event(c, document_id, 'scan_removed', dict(prior))
         return self.get(document_id)
