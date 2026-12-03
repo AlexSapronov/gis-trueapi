@@ -128,13 +128,14 @@ async def test_recent_scans_include_removed_codes_completed_hidden_docs_and_dist
 
 
 @pytest.mark.asyncio
-async def test_no_fake_invoice_id_receipt_scan_is_kept_with_warning(store, svc):
+async def test_receipt_scan_is_excluded_from_scans_but_retained_in_inventory(store, svc):
     d = document(store, 'receipt')
     scan(store, d, ki('receipt'))
     svc.client = Api()
-    _, scans, warnings = await collect(store, svc, [ORG], [28], inventory_client=Owned(), now=NOW)
-    assert scans == [dict(Code=ki('receipt'), QuantityInPack=1, InvoiceId='')]
-    assert any('InvoiceId' in w for w in warnings)
+    inventory, scans, warnings = await collect(store, svc, [ORG], [28], inventory_client=Owned(), now=NOW)
+    assert scans == []
+    assert {row['Code'] for row in inventory} == {ki('receipt')}
+    assert not any('InvoiceId' in w for w in warnings)
 
 
 @pytest.mark.asyncio
