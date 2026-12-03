@@ -215,3 +215,36 @@ async def test_distinct_codes_from_multiple_result_files_are_all_preserved(monke
         return archive_csv([{'requestedCis':ki(name),'gtin':ki()[2:16],'status':'INTRODUCED','ownerName':'Test'}])
     result,_=await dispenser(monkeypatch,lambda page:[ready('part-a'),ready('part-b')],content)
     assert {row['requestedCis'] for row in result}=={ki('part-a'),ki('part-b')}
+
+
+@pytest.mark.asyncio
+async def test_scan_stream_contains_only_shipments_with_original_invoice_id(tmp_path,store,svc,monkeypatch):
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    shipment=document(store);invoice(store,shipment,'8356430');scan(store,shipment,ki('outgoing'),quantity=25)
+    receipt=document(store,'receipt');invoice(store,receipt,'9999999');scan(store,receipt,ki('incoming'),quantity=50)
+    manual_shipment=document(store);scan(store,manual_shipment,ki('no-invoice'),quantity=10)
+    e=exchange(tmp_path,store,svc)
+    assert await e.streams['scans'].run()
+    run=e.status()['runs'][0]
+    root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
+    assert root.attrib['Count']=='1'
+    assert [(item.findtext('InvoiceId'),item.findtext('Code'),item.findtext('QuantityInPack')) for item in root]==[
+        ('8356430',ki('outgoing'),'25')]
+    assert any('InvoiceId' in warning and ki('no-invoice') in warning for warning in run['warnings'])
+    assert all(ki('incoming') not in warning for warning in run['warnings'])
+
+
+@pytest.mark.asyncio
+async def test_receipt_only_stream_is_empty_and_does_not_parse_receipt_codes(tmp_path,store,svc,monkeypatch):
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    receipt=document(store,'receipt');entry=scan(store,receipt,ki('receipt'),quantity=50)
+    # Even a legacy receipt label with a different serial length cannot break
+    # the shipment-only export. It still belongs in the inventory code path.
+    with store.connection(True) as c:
+        c.execute('UPDATE warehouse_scans SET raw_code=?,full_code=? WHERE id=?',('receipt-legacy','receipt-legacy',entry['id']))
+    e=exchange(tmp_path,store,svc)
+    assert await e.streams['scans'].run()
+    run=e.status()['runs'][0]
+    root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
+    assert root.attrib['Count']=='0' and not list(root)
+    assert run['warnings']==[]

@@ -85,7 +85,7 @@ def declaration(info):
     return str(numbers or '')
 
 
-def local_snapshot(store, include_parents=True, since=None):
+def local_snapshot(store, include_parents=True, since=None, shipments_only=False):
     """All scan occurrences, including removed source codes and completed documents."""
     with store.connection() as c:
         documents = {r['id']: dict(r) for r in c.execute('''SELECT d.id,d.org_inn,d.recipient_inn,d.kind,s.invoice_id
@@ -143,7 +143,7 @@ def local_snapshot(store, include_parents=True, since=None):
         records = []
         for scan_id, scan in scans.items():
             doc = documents.get(scan.get('document_id'))
-            if not doc:
+            if not doc or (shipments_only and doc['kind'] != 'shipment'):
                 continue
             if since and scan.get('scanned_at', '') < since.isoformat():
                 continue
@@ -318,6 +318,8 @@ def recent_scan_rows(scans, now, infos=None):
     infos = infos or {}
     cutoff = now - timedelta(days=3)
     for scan in scans:
+        if scan['kind'] != 'shipment':
+            continue
         try:
             scanned = datetime.fromisoformat(scan['scanned_at'].replace('Z', '+00:00'))
         except ValueError:
@@ -325,7 +327,8 @@ def recent_scan_rows(scans, now, infos=None):
         if not cutoff <= scanned <= now:
             continue
         if not scan['invoice_id']:
-            warnings.append('Нет исходного InvoiceId: ' + scan['code'])
+            warnings.append('Скан отгрузки пропущен: нет исходного InvoiceId: ' + scan['code'])
+            continue
         key = (scan['code'], scan['invoice_id'])
         row = dict(Code=scan['code'], QuantityInPack=positive(infos.get(scan['code'], {}).get('quantityInPack')) or scan['quantity'] or 1, InvoiceId=scan['invoice_id'])
         if key not in recent or scan['scanned_at'] > recent[key][0]:
@@ -334,7 +337,7 @@ def recent_scan_rows(scans, now, infos=None):
 
 
 async def collect_scans(store, now):
-    scans, _ = await asyncio.to_thread(local_snapshot, store, False, now - timedelta(days=3))
+    scans, _ = await asyncio.to_thread(local_snapshot, store, False, now - timedelta(days=3), True)
     return recent_scan_rows(scans, now)
 
 
