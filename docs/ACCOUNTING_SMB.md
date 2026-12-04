@@ -3,7 +3,13 @@
 Готовые реестры остатков `TRS_YYYYMMDDhhmm.xml` и отгрузочных сканов
 `BCIB_YYYYMMDDhhmm.xml` копируются в `\\MIND\ExcelData`. Имена и структура
 XML не меняются. При первом запуске доставляются все завершённые выгрузки,
-затем новые. Папка на VPS и скачивание из админки продолжают работать.
+затем новые. XML без записей `Item` не копируются: они один раз отмечаются как
+пропущенные в журнале доставки. Размер файла и атрибут `Count` не используются
+для определения пустоты. Локальный XML и его доступность в админке сохраняются;
+формирование выгрузок и контрольные точки остатков не меняются. Непустые XML,
+в том числе с нулевым количеством в записи, доставляются без изменения содержимого.
+Повреждённый XML считается ошибкой, а не пустым файлом, и ожидает повторной попытки.
+Папка на VPS и скачивание из админки продолжают работать.
 
 Формирование и доставка работают независимо: GIS формирует XML по прежнему
 расписанию, отдельный systemd timer проверяет доставку раз в минуту после
@@ -70,3 +76,29 @@ sudo systemctl start gis-accounting-delivery.service
 sudo systemctl disable --now gis-accounting-delivery.timer
 sudo systemctl stop gis-accounting-delivery.service
 ```
+
+
+## Чистый повторный перенос архива с данными
+
+Остановите таймер и выполняющуюся доставку:
+
+```bash
+sudo systemctl stop gis-accounting-delivery.timer gis-accounting-delivery.service
+```
+
+Затем очистите целевую папку от старых XML средствами Windows. После обновления
+кода сбросьте **только журнал доставки**, чтобы непустые XML были перенесены заново:
+
+```bash
+sudo -u gisapp python3 - <<'PYRESET'
+import sqlite3
+with sqlite3.connect('/opt/gis-trueapi/data/.accounting-delivery.sqlite3') as db:
+    db.execute('DELETE FROM delivered')
+PYRESET
+sudo systemctl start gis-accounting-delivery.timer
+sudo systemctl start gis-accounting-delivery.service
+sudo journalctl -u gis-accounting-delivery.service -n 40 --no-pager -o cat
+```
+
+Не удаляйте `.state.sqlite3` из папок экспорта: это контрольные точки формирования
+остатков и сканов. Пустые файлы в локальном архиве также удалять не требуется.
