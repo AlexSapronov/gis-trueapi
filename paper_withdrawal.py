@@ -156,6 +156,13 @@ def receipt_document_id(response):
     raise ValueError('ЧЗ не вернул однозначный ID созданного документа')
 
 
+def same_document_id(value, expected):
+    try:
+        return UUID(value) == UUID(expected)
+    except (ValueError,TypeError,AttributeError):
+        return False
+
+
 def normalized_document_date(value):
     if not isinstance(value,str):
         raise ValueError('Нет даты документа')
@@ -168,9 +175,7 @@ def normalized_document_date(value):
 def reconciliation_differences(info, original, remote_id):
     """Only normalize equivalent API representations, never change the deal."""
     differences = []
-    try: same_id = str(UUID(info.get('number',''))) == remote_id
-    except (ValueError,TypeError,AttributeError): same_id = False
-    if not same_id: differences.append('ID документа')
+    if not same_document_id(info.get('number'),remote_id): differences.append('ID документа')
     if info.get('senderInn') != original['inn']: differences.append('ИНН продавца')
     if info.get('type') != 'LK_RECEIPT': differences.append('тип документа')
     body = info.get('body')
@@ -392,7 +397,8 @@ class PaperWithdrawals:
             params={'pg':'radio'},headers={'Authorization':'Bearer '+token},timeout=30)
         if response.status_code != 200: raise WarehouseError('Не удалось получить статус вывода из ЧЗ',502)
         values = response.json()
-        if not isinstance(values,list) or len(values) != 1 or values[0].get('number') != row['remote_id']:
+        if (not isinstance(values,list) or len(values) != 1 or not isinstance(values[0],dict)
+                or not same_document_id(values[0].get('number'),row['remote_id'])):
             raise WarehouseError('Неоднозначный статус документа вывода из ЧЗ',502)
         info = values[0]
         if info.get('status') == 'CHECKED_OK' and not info.get('errors') and not info.get('commonErrors'):
@@ -417,7 +423,7 @@ class PaperWithdrawals:
                 params={'pg':'radio','body':'true'},headers={'Authorization':'Bearer '+token},timeout=30)
             if response.status_code != 200: raise WarehouseError('Не удалось получить документ из ЧЗ',502)
             values = response.json()
-            if not isinstance(values,list) or len(values) != 1:
+            if not isinstance(values,list) or len(values) != 1 or not isinstance(values[0],dict):
                 raise WarehouseError('ЧЗ вернул неоднозначный документ',409)
             info = values[0]
             differences = reconciliation_differences(info,original,remote_id)

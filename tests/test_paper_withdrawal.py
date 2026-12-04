@@ -299,7 +299,7 @@ async def test_plain_text_creation_receipt_is_saved_and_polled_without_resubmitt
     def api(request):
         calls.append(request)
         if request.method=='POST':return httpx.Response(200,text=remote,headers={'Content-Type':'text/plain'})
-        return httpx.Response(200,json=[{'number':remote,'status':'CHECKED_OK'}])
+        return httpx.Response(200,json=[{'number':remote.upper(),'status':'CHECKED_OK'}])
     async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
         svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
         assert (await backend.signer_result(result(job)))['state']=='accepted'
