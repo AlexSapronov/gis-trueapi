@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry accounting XML delivery every minute
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=60
+AccuracySec=5
+Unit=gis-accounting-delivery.service
+
+[Install]
+WantedBy=timers.target

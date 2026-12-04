@@ -1,0 +1,9 @@
+[Unit]
+Description=Automount MIND ExcelData for accounting XML
+
+[Automount]
+Where=/mnt/mind-exceldata
+TimeoutIdleSec=300
+
+[Install]
+WantedBy=multi-user.target
