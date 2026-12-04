@@ -253,3 +253,17 @@ async def test_api_status_error_retains_claims_for_manual_review(store,svc):
     assert backend.view(doc_id)['job']['state']=='review'
     assert (await queue(backend,doc_id))['job']['id']==queued['job']['id']
     with store.connection() as db:assert db.execute('SELECT count(*) FROM paper_withdrawal_codes').fetchone()[0]==1
+
+
+@pytest.mark.asyncio
+async def test_accounting_metadata_reload_does_not_unship_or_reopen_checked_invoice(store,svc):
+    backend,doc_id,values=await setup_ready(store,svc)
+    doc=store.get(doc_id)
+    store.set_shipped(doc_id,doc['version'],doc['revision'],True)
+    before=store.get(doc_id)
+    report=import_bulk(store,excel(values),accounting(values,number='NEW-UPD',price=7.27))
+    assert report['results'][0]['status']=='skipped'
+    assert report['results'][0]['accounting_metadata_only']
+    assert store.get(doc_id)==before
+    preview=backend.view(doc_id)['preview']
+    assert preview['number']=='NEW-UPD' and preview['rows'][0]['price']==727

@@ -53,7 +53,8 @@ def locked(db, document_id):
 def accounting_links(db, doc):
     for row in db.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC'):
         for item in json.loads(row['report']).get('results', []):
-            if item.get('document_id') == doc['id'] and item.get('status') in ('created','updated','unchanged'):
+            if item.get('document_id') == doc['id'] and (item.get('status') in ('created','updated','unchanged')
+                    or (item.get('status')=='skipped' and item.get('accounting_metadata_only'))):
                 if (item.get('org_inn'),item.get('recipient_inn')) != (doc['org_inn'],doc['recipient_inn']):
                     raise WarehouseError('ИНН сторон бухгалтерской накладной изменились. Повторите загрузку.',409)
                 return item.get('accounting_links') or []
@@ -157,7 +158,7 @@ class PaperWithdrawals:
                     item_group = groups.setdefault((item['pn'],item['price']),dict(pn=item['pn'],price=item['price'],quantity=0,codes=0))
                     item_group['quantity'] += item['quantity']; item_group['codes'] += 1
                 preview = dict(inn=body['inn'],buyer_inn=body['buyer_inn'],number=body['document_number'],
-                               date=body['document_date'],codes=len(manifest),rows=list(groups.values()),
+                               date=body['document_date'],action_date=body['action_date'],codes=len(manifest),rows=list(groups.values()),
                                sha256=hashlib.sha256(serialized(body).encode()).hexdigest())
             except WarehouseError as exc:
                 preview, message = None, exc.message

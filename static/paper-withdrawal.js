@@ -18,7 +18,7 @@ class PaperWithdrawal {
       const p=this.model?.preview;
       if(!p)throw new Error('Сначала загрузите реквизиты бумажного УПД.');
       const reason=this.$('paper-reason').value,label=this.$('paper-reason').selectedOptions[0].textContent;
-      if(!confirm(`Оформить вывод из оборота ${p.codes} КМ?\nПродавец: ${p.inn}\nПокупатель: ${p.buyer_inn}\nУПД № ${p.number} от ${p.date}\nПричина: ${label}\nДокумент будет подписан Windows-подписантом и отправлен в ЧЗ.`))return;
+      if(!confirm(`Оформить вывод из оборота ${p.codes} КМ?\nПродавец: ${p.inn}\nПокупатель: ${p.buyer_inn}\nУПД № ${p.number} от ${p.date}\nПричина: ${label}\nДата вывода: ${p.action_date}\nДокумент будет подписан Windows-подписантом и отправлен в ЧЗ.`))return;
       this.model=await this.json(this.url(),{method:'POST',body:{version:this.model.version,revision:this.model.revision,reason,preview_sha:p.sha256}});
       this.draw();await this.refresh();
     });
@@ -49,7 +49,7 @@ class PaperWithdrawal {
     const active=job&&['queued','leased','sending','accepted','unknown','review','done'].includes(job.state);
     this.$('paper-no-edo').checked=m.without_edo;this.$('paper-no-edo').disabled=!!active;
     this.$('paper-status').textContent=[job?states[job.state]||job.state:'',job?.remote_id?'Документ ЧЗ: '+job.remote_id:'',job?.error||'',m.message||'',!m.enabled?'Прямой вывод требует настроенного Windows-подписанта в live-режиме.':''].filter(Boolean).join('\n');
-    this.$('paper-preview').textContent=p?`Продавец (FromINN): ${p.inn} → Покупатель: ${p.buyer_inn}\nБумажный УПД № ${p.number} от ${p.date}\nКМ: ${p.codes}`:'';
+    this.$('paper-preview').textContent=p?`Продавец (FromINN): ${p.inn} → Покупатель: ${p.buyer_inn}\nБумажный УПД № ${p.number} от ${p.date}\nДата вывода: ${p.action_date}\nКМ: ${p.codes}`:'';
     const rows=this.$('paper-prices');rows.replaceChildren();
     for(const row of p?.rows||[]){const item=document.createElement('li');item.textContent=`${row.pn}: ${row.quantity} шт., ${row.codes} КМ; цена за единицу с НДС ${(row.price/100).toFixed(2)} ₽`;rows.append(item);}
     this.$('paper-submit').disabled=!p||!m.enabled||!!active;
