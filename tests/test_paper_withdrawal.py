@@ -210,8 +210,10 @@ async def test_uncertain_job_can_only_be_linked_to_an_exact_remote_document(stor
         with pytest.raises(WarehouseError,match='не совпадает'):
             await backend.reconcile(doc_id,remote)
         assert backend.view(doc_id)['job']['state']=='unknown'
+        assert store.get(doc_id)['shipped_at'] is None
         wrong=False
         assert (await backend.reconcile(doc_id,remote))['job']['state']=='done'
+        assert store.get(doc_id)['shipped_at']
     assert all(r.method=='GET' for r in calls)
 
 
@@ -326,3 +328,66 @@ def test_reconciliation_normalizes_only_equivalent_dates_and_cis(day):
     assert 'КМ или цены' in reconciliation_differences(info,original,remote)
     body['products'][0]['partial_quantity']=1
     assert 'КМ, цены или признак частичного вывода' in reconciliation_differences(info,original,remote)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status,errors,expected',[
+    ('IN_PROGRESS',None,'accepted'),
+    ('CHECKED_OK',['Code rejected'],'accepted'),
+    ('CHECKED_NOT_OK',None,'review'),
+    ('CHECKED_OK',None,'done'),
+])
+async def test_only_confirmed_success_marks_shipment_once(store,svc,status,errors,expected):
+    backend,doc_id,_=await setup_ready(store,svc)
+    queued=await queue(backend,doc_id);job_id=queued['job']['id'];remote=str(uuid4())
+    assert store.get(doc_id)['shipped_at'] is None
+    backend.update(job_id,'accepted',remote_id=remote)
+    assert store.get(doc_id)['shipped_at'] is None
+    def api(request):
+        assert request.method=='GET'
+        return httpx.Response(200,json=[dict(number=remote,status=status,errors=errors)])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
+        await backend.poll(job_id)
+        first=store.get(doc_id)
+        await backend.poll(job_id)
+    assert backend.view(doc_id)['job']['state']==expected
+    assert bool(first['shipped_at']) == (expected=='done')
+    assert store.get(doc_id)['shipped_at']==first['shipped_at']
+    assert store.get(doc_id)['revision']==first['revision']
+    with store.connection() as db:
+        events=db.execute("SELECT actor FROM warehouse_events WHERE document_id=? AND action='shipped'",(doc_id,)).fetchall()
+    assert [r['actor'] for r in events]==(['system'] if expected=='done' else [])
+
+
+@pytest.mark.asyncio
+async def test_confirmed_shipment_rolls_back_together_on_local_failure(store,svc,monkeypatch):
+    backend,doc_id,_=await setup_ready(store,svc)
+    queued=await queue(backend,doc_id);job_id=queued['job']['id'];remote=str(uuid4())
+    backend.update(job_id,'accepted',remote_id=remote)
+    original=store._set_shipped
+    def fail(*args,**kwargs):
+        original(*args,**kwargs)
+        raise RuntimeError('Temporary local failure')
+    monkeypatch.setattr(store,'_set_shipped',fail)
+    with pytest.raises(RuntimeError):backend.complete(job_id,remote)
+    assert backend.view(doc_id)['job']['state']=='accepted'
+    assert store.get(doc_id)['shipped_at'] is None
+    monkeypatch.setattr(store,'_set_shipped',original)
+    backend.complete(job_id,remote)
+    assert backend.view(doc_id)['job']['state']=='done'
+    assert store.get(doc_id)['shipped_at']
+
+
+@pytest.mark.asyncio
+async def test_already_shipped_withdrawal_keeps_original_shipping_date(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    doc=store.get(doc_id)
+    store.set_shipped(doc_id,doc['version'],doc['revision'],True)
+    before=store.get(doc_id)
+    queued=await queue(backend,doc_id);remote=str(uuid4())
+    backend.update(queued['job']['id'],'accepted',remote_id=remote)
+    backend.complete(queued['job']['id'],remote)
+    after=store.get(doc_id)
+    assert after['shipped_at']==before['shipped_at']
+    assert after['revision']==before['revision']
