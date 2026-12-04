@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import zipfile
 from datetime import datetime
+from collections import Counter
 from zoneinfo import ZoneInfo
 
 import openpyxl
@@ -175,14 +176,23 @@ def import_bulk(store, content, gtd_content=None):
                 group['invoice_id'], header, list(merged.values()),
                 source_items=source_items, gtd_rows=gtd['rows'],
                 gtd_state=gtd['state'], gtd_message=gtd['message'])
+            current = store.get(result['document_id']) if result.get('document_id') else None
+            accounting_metadata_only = bool(allocator and current and current.get('shipped_at')
+                and result['status']=='skipped' and gtd['state']=='ready' and current['gtd_state']=='ready'
+                and (current['org_inn'],current['recipient_inn'],current['number']) == (group['org_inn'],group['recipient_inn'],group['number'])
+                and Counter((str(x['good_id']),x['gtin'],x['pn'],x['quantity']) for x in current['shipment_items']) ==
+                    Counter((str(x['good_id']),x['gtin'],x['pn'],x['quantity']) for x in source_items)
+                and Counter((str(x['good_id']),x['gtin'],x['quantity'],x['declaration']) for x in current['gtd_rows']) ==
+                    Counter((str(x['good_id']),x['gtin'],x['quantity'],x['declaration']) for x in gtd['rows']))
             accounting_links = []
-            if allocator and result['status'] in ('created', 'updated', 'unchanged'):
+            if allocator and (result['status'] in ('created', 'updated', 'unchanged') or accounting_metadata_only):
                 accounting_links = [dict(number=gtd_rows[i]['number'], good_id=gtd_rows[i]['good_id'],
-                                         declaration=gtd_rows[i]['declaration'], quantity=quantity)
+                                         declaration=gtd_rows[i]['declaration'], quantity=quantity,
+                                         **{key:gtd_rows[i][key] for key in ('from_inn','to_inn','document_date','unit_price','currency','is_return','withdrawal_error') if key in gtd_rows[i]})
                                     for i, quantity in taken]
                 allocator.commit(taken)
-            current = store.get(result['document_id']) if result.get('document_id') else None
             report.append({**base, **result, 'accounting_links': accounting_links,
+                           'accounting_metadata_only': accounting_metadata_only,
                            'marking_policy': current['marking_policy'] if current else None,
                            'gtd_state': current['gtd_state'] if current else 'none',
                            'gtd_message': current['gtd_message'] if current else result.get('message', '')})

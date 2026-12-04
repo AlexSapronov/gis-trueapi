@@ -101,6 +101,7 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     return {downloadId:r.headers.get('X-Upd-Download-Id')};
   }
+  const paperWithdrawal = admin ? new PaperWithdrawal({json,refresh,message}) : null;
   const updEditor = admin ? new UpdEditor({request, json, download}) : null;
   const kmReport = admin ? new KmReport({json, download}) : null;
   const gtdExcel = admin ? new GtdExcel({json, download}) : null;
@@ -469,6 +470,7 @@
     }).join('') || '<tr><td colspan="5">Нет строк по выбранным фильтрам. Измените отбор над таблицей.</td></tr>';
   }
   function render() {
+    paperWithdrawal?.update(current);
     if (!current) return;
     const d = current, result = d.result;
     const incompleteReceipt = d.kind === 'receipt' && (result?.missing.length > 0 || (d.receipt_mode==='pn' && result?.rows.some(row=>row.remaining>0))) && !result.codes.some(c => c.errors.length);
@@ -637,7 +639,7 @@
       else if (current) {
         const id = current.id, next = await json(apiBase + '/documents/' + id);
         if (current?.id === id) {
-          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.shipped_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision,d.splits,d.warehouse_state,d.warehouse_status,d.warehouse_visible,d.marking_policy]);
+          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.shipped_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision,d.splits,d.warehouse_state,d.warehouse_status,d.warehouse_visible,d.marking_policy,d.paper_withdrawal]);
           const changed = signature(current) !== signature(next);
           current = next;
           if (!admin && next.status === 'completed' && (next.kind === 'receipt' || next.warehouse_visible === false)) {

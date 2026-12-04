@@ -58,10 +58,12 @@ async def startup() -> None:
     division.start()
     warehouse_coordinator.start()
     accounting_exporter.start()
+    paper_withdrawals.start()
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
+    await paper_withdrawals.aclose()
     await accounting_exporter.close()
     await warehouse_coordinator.close()
     await division.aclose()
@@ -102,7 +104,7 @@ def signer_next(request: Request):
     _require_signer(request)
     if not re.fullmatch(r"[A-F0-9]{40}", settings.signer_thumbprint):
         raise HTTPException(409, "Настройте GIS_SIGNER_THUMBPRINT")
-    job = warehouse.signer_next(settings.signer_thumbprint) or division.signer_next(settings.signer_thumbprint)
+    job = warehouse.signer_next(settings.signer_thumbprint) or paper_withdrawals.signer_next(settings.signer_thumbprint) or division.signer_next(settings.signer_thumbprint)
     return job if job else Response(status_code=204)
 
 
@@ -118,6 +120,8 @@ async def signer_result(body: SignerResult, request: Request):
     thumbprint = body.thumbprint.replace(" ", "").upper()
     if not hmac.compare_digest(thumbprint, settings.signer_thumbprint):
         raise HTTPException(403, "Другой сертификат")
+    if body.id.startswith('withdrawal:'):
+        return await paper_withdrawals.signer_result(body)
     if body.id.startswith('division:'):
         try:
             return await division.signer_result(body)
@@ -406,3 +410,9 @@ accounting_exporter = AccountingExchange(lambda: warehouse, lambda: svc,
     enabled=settings.accounting_export_enabled, mock=settings.is_mock,
     signer_enabled=bool(settings.signer_token and settings.signer_thumbprint))
 install_accounting_export(app, lambda: accounting_exporter, templates)
+
+
+from paper_withdrawal import PaperWithdrawals
+paper_withdrawals = PaperWithdrawals(lambda:warehouse, lambda:svc,
+    enabled_getter=lambda:bool(settings.signer_token and settings.signer_thumbprint and not settings.is_mock))
+svc.paper_withdrawals = paper_withdrawals

@@ -4,6 +4,8 @@ from __future__ import annotations
 import io
 import zipfile
 from collections import defaultdict
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 
 import openpyxl
 
@@ -26,6 +28,38 @@ def identifier(value, label):
     if not value:
         raise ValueError(label + ': значение не заполнено')
     return value
+
+
+def withdrawal_metadata(cells, epoch):
+    """Optional paper-UPD fields never prevent the original GTD-only workflow."""
+    result = {}
+    for key in ('Date', 'Price', 'Number', 'FromINN', 'ToINN', 'IsReturn', 'CurrencyCode'):
+        cell = cells.get(key)
+        if cell is not None and cell.data_type == 'f':
+            return {'withdrawal_error': key + ': замените формулу значением'}
+    try:
+        raw = cells.get('Date')
+        value = raw.value if raw else None
+        if value is not None:
+            if isinstance(value,(int,float)) and not isinstance(value,bool):
+                value = openpyxl.utils.datetime.from_excel(value,epoch)
+            if isinstance(value, datetime): value = value.date()
+            if not isinstance(value, date):
+                value = str(value).strip()
+                try: value = datetime.strptime(value, '%d.%m.%Y').date()
+                except ValueError: value = datetime.fromisoformat(value).date()
+            result['document_date'] = value.isoformat()
+        raw = cells.get('Price')
+        if raw is not None and raw.value is not None:
+            value = Decimal(str(raw.value).strip().replace(' ', '').replace(',', '.'))
+            if isinstance(raw.value, bool) or not value.is_finite() or value < 0 or value >= Decimal('1000000000000000'):
+                raise ValueError('Некорректная цена Price')
+            result['unit_price'] = format(value, 'f')
+        result['currency'] = str(cells['CurrencyCode'].value).strip() if 'CurrencyCode' in cells else '643'
+        result['is_return'] = str(cells['IsReturn'].value or '0').strip() if 'IsReturn' in cells else '0'
+    except (ValueError, InvalidOperation, TypeError):
+        result['withdrawal_error'] = 'Некорректные Date или Price в бухгалтерской накладной'
+    return result
 
 
 def parse_gtd_file(content: bytes) -> list[dict]:
@@ -69,7 +103,8 @@ def parse_gtd_file(content: bytes) -> list[dict]:
                     to_inn = identifier(cells['ToINN'].value, 'ToINN')
                     result.append(dict(number=invoice_number, good_id=good_id, quantity=amount,
                                         declaration=declaration, from_inn=from_inn, to_inn=to_inn,
-                                        source_sheet=sheet.title, source_row=number, position=len(result) + 1))
+                                        source_sheet=sheet.title, source_row=number, position=len(result) + 1,
+                                        **withdrawal_metadata(cells,book.epoch)))
                 except (ValueError, WarehouseError) as exc:
                     raise WarehouseError(f'Разбивка ГТД, лист «{sheet.title}», строка {number}: {exc}') from exc
         if not result:

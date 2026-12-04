@@ -198,6 +198,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             self.init_upd(c)
             self.init_gtd_excel(c)
             self.init_receipt_bridge(c)
+            from paper_withdrawal import initialize
+            initialize(c)
         c.close()
 
     @contextmanager
@@ -257,6 +259,9 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
 
     @staticmethod
     def _assert_split_unlocked(c, document_id, scan=None):
+        from paper_withdrawal import locked
+        if locked(c, document_id):
+            raise WarehouseError('Накладная заблокирована: выполняется вывод КМ из оборота. Дождитесь результата либо отмените ещё не отправленный документ.',409,code='withdrawal_document_locked')
         splits = WarehouseStore._locked_splits(c, document_id)
         if splits:
             if scan is not None and scan.get('has_crypto') and not any(r['state'] == 'failed' for r in splits):
@@ -686,6 +691,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                              d['check_current'] and d['result']['ok'] and gtd_ok and not split_blocked)
         d.pop('check_id', None)
         d.pop('check_until', None)
+        from paper_withdrawal import latest, public_job
+        d['paper_withdrawal'] = public_job(latest(c,document_id))
         return attach_stage(d)
 
     def get(self, document_id, include_deleted=False):
