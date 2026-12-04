@@ -385,6 +385,20 @@ class PaperWithdrawals:
                 if not isinstance(exc,Exception): raise
             return dict(id=result.id,state=self.view(row['document_id'])['job']['state'])
 
+    def complete(self, job_id, remote_id):
+        """Commit the confirmed withdrawal and shipment flag together, once."""
+        store = self.store_getter()
+        with store.connection(True) as db:
+            row = db.execute('SELECT * FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
+            if (not row or row['state'] not in ('accepted','review')
+                    or not same_document_id(row['remote_id'],remote_id)):
+                return
+            doc = store._snapshot(db,row['document_id'])
+            if doc['version'] != row['version']:
+                raise WarehouseError('Накладная изменилась после отправки вывода. Проверьте отгрузку вручную.',409)
+            db.execute("UPDATE paper_withdrawals SET state='done',error='',updated_at=? WHERE id=?",(now(),job_id))
+            store._set_shipped(db,row['document_id'],doc['version'],doc['revision'],True,actor='system')
+
     async def poll(self, job_id):
         store = self.store_getter()
         with store.connection() as db:
@@ -402,7 +416,7 @@ class PaperWithdrawals:
             raise WarehouseError('Неоднозначный статус документа вывода из ЧЗ',502)
         info = values[0]
         if info.get('status') == 'CHECKED_OK' and not info.get('errors') and not info.get('commonErrors'):
-            self.update(job_id,'done')
+            self.complete(job_id,row['remote_id'])
         elif info.get('status') in ('CHECKED_NOT_OK','PROCESSING_ERROR','PARSE_ERROR','CANCELLED'):
             self.update(job_id,'review',json.dumps(info,ensure_ascii=False)[:4000])
 

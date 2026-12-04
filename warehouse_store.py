@@ -1115,7 +1115,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 self._event(c,document_id,'hidden_from_warehouse',actor='warehouse')
         return {'hidden':True}
 
-    def _set_shipped(self, c, document_id, version, revision, shipped):
+    def _set_shipped(self, c, document_id, version, revision, shipped, *, actor='admin'):
         self._assert_split_unlocked(c, document_id)
         d = self._snapshot(c, document_id)
         if d['kind'] != 'shipment':
@@ -1129,7 +1129,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         ts = now()
         c.execute('UPDATE warehouse_documents SET shipped_at=?,updated_at=?,revision=revision+1 WHERE id=?',
                   (ts if shipped else None, ts, document_id))
-        self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled', actor='admin')
+        self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled', actor=actor)
 
     def set_shipped(self, document_id, version, revision, shipped):
         with self.connection(True) as c:
