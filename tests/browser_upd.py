@@ -87,6 +87,27 @@ with tempfile.TemporaryDirectory(prefix='upd-browser-') as directory:
             expect(page.locator('#upd-withdrawal-reason')).to_have_value('')
             expect(page.locator('#upd-mapping-rows')).to_contain_text('Сохранённая связь')
             expect(page.locator('#upd-download')).to_be_hidden()
+            # Exercise the admin-only override against an active task awaiting accounting.
+            import sqlite3
+            from test_upd import pending_invoice_doc
+            with sqlite3.connect(Path(directory,'warehouse.db')) as db:
+                db.execute("UPDATE warehouse_documents SET status='active',gtd_required=1,gtd_state='pending',result=?,result_version=version WHERE id=?",
+                           (json.dumps(pending_invoice_doc()['result']),document_id))
+            page.goto(base+'/admin?kind=shipment&doc='+document_id)
+            expect(page.locator('#doc-title')).to_contain_text('T1')
+            page.locator('#upd-panel summary').click()
+            expect(page.locator('#upd-force-label')).to_be_visible()
+            expect(page.locator('#upd-force-without-invoice')).not_to_be_checked()
+            page.locator('#upd-force-without-invoice').check()
+            page.locator('#upd-file').set_input_files({'name':'force.xml','mimeType':'application/xml','buffer':xml()})
+            page.locator('#upd-upload-form button:not([type=reset])').click()
+            expect(page.locator('#upd-source')).to_contain_text('Принудительно без бух. накладной')
+            expect(page.locator('[data-upd-row="0"]')).to_have_value('pn:0')
+            page.locator('#upd-mapping-form button').click()
+            expect(page.locator('#upd-download')).to_be_visible()
+            with page.expect_download() as download:
+                page.locator('#upd-download').click()
+            assert len(parse_xml(Path(download.value.path()).read_bytes()).findall('.//КИЗ'))==2
             assert not errors,errors
             browser.close()
         print('UPD browser workflow passed: upload, PN selection, saved alias, split preview, XML download')

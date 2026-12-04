@@ -74,6 +74,16 @@ def check_document(doc):
         raise WarehouseError('XML доступен для завершённой отгрузки с актуальной успешной проверкой', 409)
 
 
+def document_for_xml(doc, force_without_invoice=False):
+    """An admin-only XML projection; never complete or alter the warehouse task."""
+    if not force_without_invoice:
+        return doc
+    from warehouse_status import stage
+    if (doc.get('deleted_at') or doc.get('archived_at') or stage(doc) != 'waiting_invoice'):
+        raise WarehouseError('Принудительное заполнение доступно только при полностью проверенных сканах и ожидании бухгалтерской накладной',409)
+    return {**doc,'status':'completed','result':{**doc['result'],'ok':True}}
+
+
 def withdrawal_nodes(root):
     return [node for node in root.findall('Документ/СвСчФакт/ИнфПолФХЖ1/ТекстИнф')
             if node.get('Идентиф', '').casefold() == 'СвВыбытияМАРК'.casefold()]
