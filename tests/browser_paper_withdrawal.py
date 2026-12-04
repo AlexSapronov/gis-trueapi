@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
+from datetime import datetime, timezone
 import subprocess
 import sys
 import tempfile
@@ -75,6 +77,17 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             page.locator('#paper-cancel').click()
             expect(page.locator('#paper-status')).to_contain_text('Отменён до отправки')
             expect(page.locator('#paper-submit')).to_be_enabled()
+            # Model a successful dispatch whose receipt was lost. Invalid local
+            # signing IDs should yield a helpful message without an HTTP 422.
+            page.locator('#paper-submit').click()
+            expect(page.locator('#paper-status')).to_contain_text('Ожидает подписи')
+            with sqlite3.connect(folder/'state.db') as db:
+                db.execute("UPDATE paper_withdrawals SET state='unknown',updated_at=? WHERE rowid=(SELECT max(rowid) FROM paper_withdrawals)",
+                           (datetime.now(timezone.utc).isoformat(),))
+            expect(page.locator('#paper-reconcile')).to_be_visible()
+            page.locator('#paper-remote-id').fill('32ab9893cab54aff80ea66fec5bacaca')
+            page.locator('#paper-link').click()
+            expect(page.locator('#paper-status')).to_contain_text('ID документа из ЛК ЧЗ')
             assert not errors,errors
             worker=browser.new_context()
             assert worker.request.get(base+f'/api/admin/warehouse/documents/{doc_id}/paper-withdrawal').status==403

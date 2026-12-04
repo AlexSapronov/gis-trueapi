@@ -73,9 +73,10 @@
       if (admin && response.status === 403 && path !== '/api/admin/session') requireLogin();
       const missingGtdRoute = admin && path === '/api/admin/warehouse/gtd'
         && response.status === 404 && d.detail === 'Not Found';
+      const validationDetail = Array.isArray(d.detail) ? d.detail.map(item=>[item.loc?.join('.'),item.msg].filter(Boolean).join(': ')).join('; ') : d.detail;
       const error = new Error(missingGtdRoute
         ? 'На сервере отсутствует маршрут проверки ГТД. Обновите Python-код приложения и перезапустите службу gis-trueapi.service.'
-        : (d.message || (typeof d.detail === 'string' ? d.detail : `Ошибка ${response.status}`)));
+        : (d.message || (typeof validationDetail === 'string' ? validationDetail : `Ошибка ${response.status}`)));
       error.status = response.status; error.code = d.code; throw error;
     }
     return response;

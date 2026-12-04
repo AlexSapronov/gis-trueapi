@@ -12,7 +12,10 @@ class PaperWithdrawal {
       this.model=await this.json(this.url()+'/cancel',{method:'POST'});this.draw();await this.refresh();
     });
     this.$('paper-link').onclick=()=>this.run(async()=>{
-      this.model=await this.json(this.url()+'/reconcile',{method:'POST',body:{remote_id:this.$('paper-remote-id').value.trim()}});this.draw();await this.refresh();
+      const remoteId=this.$('paper-remote-id').value.trim();
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(remoteId))
+        throw new Error('Введите ID документа из ЛК ЧЗ с дефисами, например 20731774-2f45-4981-b934-3a87714cbef2. Нужен ID документа ЧЗ, а не задания после withdrawal:.');
+      this.model=await this.json(this.url()+'/reconcile',{method:'POST',body:{remote_id:remoteId}});this.draw();await this.refresh();
     });
     this.$('paper-submit').onclick=()=>this.run(async()=>{
       const p=this.model?.preview;

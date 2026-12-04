@@ -138,6 +138,82 @@ def serialized(body):
     return json.dumps(body,ensure_ascii=False,sort_keys=True,separators=(',',':'))
 
 
+def receipt_document_id(response):
+    """ChZ may return a bare UUID rather than a JSON string after creation."""
+    text = response.text.lstrip('\ufeff').strip()
+    try:
+        value = json.loads(text)
+    except (ValueError,TypeError):
+        value = text
+    if isinstance(value,str):
+        return str(UUID(value.strip()))
+    if isinstance(value,dict):
+        values = [value[key] for key in ('value','id','documentId','docId','uuid') if value.get(key) not in (None,'')]
+        if values and all(isinstance(item,str) for item in values):
+            ids = {str(UUID(item.strip())) for item in values}
+            if len(ids) == 1:
+                return ids.pop()
+    raise ValueError('ЧЗ не вернул однозначный ID созданного документа')
+
+
+def same_document_id(value, expected):
+    try:
+        return UUID(value) == UUID(expected)
+    except (ValueError,TypeError,AttributeError):
+        return False
+
+
+def normalized_document_date(value):
+    if not isinstance(value,str):
+        raise ValueError('Нет даты документа')
+    try:
+        return datetime.fromisoformat(value).date().isoformat()
+    except ValueError:
+        return datetime.strptime(value,'%d.%m.%Y').date().isoformat()
+
+
+def reconciliation_differences(info, original, remote_id):
+    """Only normalize equivalent API representations, never change the deal."""
+    differences = []
+    if not same_document_id(info.get('number'),remote_id): differences.append('ID документа')
+    if info.get('senderInn') != original['inn']: differences.append('ИНН продавца')
+    if info.get('type') != 'LK_RECEIPT': differences.append('тип документа')
+    body = info.get('body')
+    if isinstance(body,str):
+        try: body = json.loads(body)
+        except ValueError: body = None
+    if not isinstance(body,dict):
+        return differences + ['тело документа ЧЗ не получено']
+    labels = {'inn':'продавец в теле документа','buyer_inn':'ИНН покупателя','action':'причина вывода',
+              'action_date':'дата вывода','document_number':'номер УПД','document_date':'дата УПД',
+              'document_type':'тип первичного документа','primary_document_custom_name':'наименование первичного документа'}
+    for key,label in labels.items():
+        actual, expected = body.get(key), original[key]
+        if key in ('action_date','document_date'):
+            try: actual, expected = normalized_document_date(actual), normalized_document_date(expected)
+            except (ValueError,TypeError): actual = None
+        if actual != expected: differences.append(label)
+    aliases = {}
+    for product in original['products']:
+        cis = product['cis']; aliases[cis] = cis
+        if len(cis)==38 and cis.startswith('01') and cis[16:18]=='21':
+            aliases[cis[2:16]+cis[18:]] = cis
+    try:
+        products = body.get('products')
+        if not isinstance(products,list): raise ValueError('Нет списка КМ')
+        actual_codes = []
+        for product in products:
+            cis = aliases.get(product.get('cis'))
+            if not cis or isinstance(product.get('product_cost'),bool): raise ValueError('Неизвестный КМ/цена')
+            if product.get('partial_quantity') not in (None,0,'0','0.0'): raise ValueError('Частичный вывод')
+            actual_codes.append((cis,Decimal(str(product.get('product_cost')))))
+        expected_codes = [(x['cis'],Decimal(str(x['product_cost']))) for x in original['products']]
+        if Counter(actual_codes) != Counter(expected_codes): differences.append('КМ или цены')
+    except Exception:
+        differences.append('КМ, цены или признак частичного вывода')
+    return differences
+
+
 class PaperWithdrawals:
     def __init__(self, store_getter, service_getter, *, enabled_getter=lambda:True):
         self.store_getter, self.service_getter = store_getter, service_getter
@@ -302,9 +378,7 @@ class PaperWithdrawals:
                     self.update(job_id,'rejected' if definite else 'unknown',
                                 f'ЧЗ HTTP {response.status_code}: '+response.text[:3000],release=definite)
                 else:
-                    value = response.json()
-                    if isinstance(value,dict): value = value.get('value') or value.get('id')
-                    remote_id = str(UUID(value))
+                    remote_id = receipt_document_id(response)
                     self.update(job_id,'accepted',remote_id=remote_id)
             except BaseException as exc:
                 self.update(job_id,'unknown','Ответ на отправку не получен или неоднозначен. Проверьте ЛК ЧЗ; автоматический повтор запрещён.')
@@ -323,7 +397,8 @@ class PaperWithdrawals:
             params={'pg':'radio'},headers={'Authorization':'Bearer '+token},timeout=30)
         if response.status_code != 200: raise WarehouseError('Не удалось получить статус вывода из ЧЗ',502)
         values = response.json()
-        if not isinstance(values,list) or len(values) != 1 or values[0].get('number') != row['remote_id']:
+        if (not isinstance(values,list) or len(values) != 1 or not isinstance(values[0],dict)
+                or not same_document_id(values[0].get('number'),row['remote_id'])):
             raise WarehouseError('Неоднозначный статус документа вывода из ЧЗ',502)
         info = values[0]
         if info.get('status') == 'CHECKED_OK' and not info.get('errors') and not info.get('commonErrors'):
@@ -348,18 +423,12 @@ class PaperWithdrawals:
                 params={'pg':'radio','body':'true'},headers={'Authorization':'Bearer '+token},timeout=30)
             if response.status_code != 200: raise WarehouseError('Не удалось получить документ из ЧЗ',502)
             values = response.json()
-            if not isinstance(values,list) or len(values) != 1:
+            if not isinstance(values,list) or len(values) != 1 or not isinstance(values[0],dict):
                 raise WarehouseError('ЧЗ вернул неоднозначный документ',409)
             info = values[0]
-            body = info.get('body')
-            if isinstance(body,str): body = json.loads(body)
-            keys = ('inn','buyer_inn','action','action_date','document_number','document_date','document_type','primary_document_custom_name')
-            if (info.get('number') != remote_id or info.get('senderInn') != original['inn']
-                    or info.get('type') != 'LK_RECEIPT' or not isinstance(body,dict)
-                    or any(body.get(k) != original[k] for k in keys)
-                    or Counter((x.get('cis'),Decimal(str(x.get('product_cost')))) for x in body.get('products',[])) !=
-                       Counter((x['cis'],Decimal(str(x['product_cost']))) for x in original['products'])):
-                raise WarehouseError('Документ ЧЗ не совпадает с сохранёнными КМ, продавцом, покупателем или реквизитами',409)
+            differences = reconciliation_differences(info,original,remote_id)
+            if differences:
+                raise WarehouseError('Документ ЧЗ не совпадает с сохранёнными данными: '+', '.join(differences),409)
             self.update(row['id'],'accepted',remote_id=remote_id)
             await self.poll(row['id'])
             return self.view(document_id)
