@@ -267,3 +267,62 @@ async def test_accounting_metadata_reload_does_not_unship_or_reopen_checked_invo
     assert store.get(doc_id)==before
     preview=backend.view(doc_id)['preview']
     assert preview['number']=='NEW-UPD' and preview['rows'][0]['price']==727
+
+
+@pytest.mark.parametrize('representation',[
+    'plain','json-string','value','id','documentId','docId','uuid','consistent-ids',
+])
+def test_receipt_id_accepts_unambiguous_uuid_response_formats(representation):
+    from paper_withdrawal import receipt_document_id
+    remote='20731774-2f45-4981-b934-3a87714cbef2'
+    if representation=='plain': response=httpx.Response(200,text='  '+remote+'\n')
+    elif representation=='json-string': response=httpx.Response(201,json=remote)
+    elif representation=='consistent-ids': response=httpx.Response(200,json={'id':remote,'value':remote.upper()})
+    else: response=httpx.Response(200,json={representation:remote})
+    assert receipt_document_id(response)==remote
+
+
+@pytest.mark.parametrize('content',[
+    '', 'OK', '{}', '[]', '<html>Unavailable</html>',
+    '{"id":"20731774-2f45-4981-b934-3a87714cbef2","value":"00000000-0000-0000-0000-000000000001"}',
+])
+def test_receipt_id_rejects_missing_or_ambiguous_values(content):
+    from paper_withdrawal import receipt_document_id
+    with pytest.raises(ValueError):receipt_document_id(httpx.Response(200,text=content))
+
+
+@pytest.mark.asyncio
+async def test_plain_text_creation_receipt_is_saved_and_polled_without_resubmitting(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    queued=await queue(backend,doc_id);job=backend.signer_next('A'*40)
+    remote='20731774-2f45-4981-b934-3a87714cbef2';calls=[]
+    def api(request):
+        calls.append(request)
+        if request.method=='POST':return httpx.Response(200,text=remote,headers={'Content-Type':'text/plain'})
+        return httpx.Response(200,json=[{'number':remote,'status':'CHECKED_OK'}])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
+        assert (await backend.signer_result(result(job)))['state']=='accepted'
+        assert backend.view(doc_id)['job']['remote_id']==remote
+        await backend.poll(queued['job']['id'])
+        assert (await queue(backend,doc_id))['job']['state']=='done'
+    assert sum(r.method=='POST' for r in calls)==1
+
+
+@pytest.mark.parametrize('day', ['2026-12-04','04.12.2026','2026-12-04T00:00:00'])
+def test_reconciliation_normalizes_only_equivalent_dates_and_cis(day):
+    from paper_withdrawal import reconciliation_differences
+    remote='20731774-2f45-4981-b934-3a87714cbef2'
+    cis='0104670553907246215umVqXNTumh:OP+MAtnG'
+    original=dict(inn='7805825462',buyer_inn='7802483669',action='PRODUCTION_USE',action_date='2026-12-04',
+        document_number='П006404',document_date='2026-12-04',document_type='OTHER',primary_document_custom_name='УПД',
+        products=[dict(cis=cis,product_cost=380)])
+    body={**original,'action_date':day,'document_date':day,'products':[dict(cis=cis[2:16]+cis[18:],product_cost='380.00')]}
+    info=dict(number=remote.upper(),senderInn=original['inn'],type='LK_RECEIPT',body=body)
+    assert reconciliation_differences(info,original,remote)==[]
+    body['buyer_inn']='7805809291'
+    assert 'ИНН покупателя' in reconciliation_differences(info,original,remote)
+    body['products'][0]['product_cost']='381.00'
+    assert 'КМ или цены' in reconciliation_differences(info,original,remote)
+    body['products'][0]['partial_quantity']=1
+    assert 'КМ, цены или признак частичного вывода' in reconciliation_differences(info,original,remote)

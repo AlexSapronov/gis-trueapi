@@ -92,3 +92,25 @@ SQLite (`paper_withdrawals`, `paper_withdrawal_codes`, `paper_document_settings`
 - [Порядок подачи вывода для радиоэлектроники](https://markirovka.ru/knowledge/tovarnye-gruppy/radioelektronika/kak-podat-svedeniya-o-vyvode-tovara-iz-oborota-radioelektronika-noutbuki-i-smartfony)
 - [Цена с НДС при указании ИНН покупателя](https://markirovka.ru/knowledge/tovarnye-gruppy/radioelektronika/zapolnenie-polya-tsena-za-edinitsu-pri-vyvode-iz-oborota-radioelektronnoy-produktsii)
 - [Проверка принадлежности КМ и переходный период](https://markirovka.ru/knowledge/tovarnye-gruppy/radioelektronika/proverka-prinadlezhnosti-markirovannoy-radioelektronnoy-produktsii-uchastniku)
+
+
+### Идентификаторы и сверка существующего документа
+
+Строка Windows-подписанта `Signed report job withdrawal:...` содержит внутренний
+ID задания GIS. Для поля привязки нужен ID **документа ЧЗ** из карточки ЛК,
+в формате UUID с дефисами. Скопируйте только UUID, без служебного текста `svg`.
+Ввод пустого значения или ID задания подписи сопровождается понятным сообщением
+до отправки запроса. При других ошибках валидации показываются имя поля и причина,
+а не только «Ошибка 422».
+
+Успешное создание в True API может возвращать UUID обычным текстом, JSON-строкой
+или в однозначной JSON-обёртке. Эти ответы распознаются без повторной отправки.
+Неоднозначные/некорректные ответы по-прежнему сохраняют статус «Результат неизвестен».
+
+При привязке распознаются равнозначные представления дат (`yyyy-MM-dd`,
+`dd.MM.yyyy`, ISO-дата со временем), UUID с разным регистром, КИ с AI 01/21 и
+нормализованный GTIN+serial, а также равные числовые цены в копейках. Продавец,
+покупатель, номер, причина, набор КМ и цены обязаны совпасть; частичный вывод
+не подменяет полный. Сообщение о расхождении указывает конкретные поля.
+Уже неизвестные задания после обновления не отправляются повторно — для них
+используется чтение и привязка существующего документа ЧЗ.
