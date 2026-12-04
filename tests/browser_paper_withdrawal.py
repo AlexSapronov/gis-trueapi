@@ -71,6 +71,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             assert job['kind']=='report' and job['detached'] and job['id'].startswith('withdrawal:')
             assert body['inn']=='0000000001' and body['document_date']=='2026-12-01'
             assert body['products'][0]['product_cost']==5124
+            expect(page.locator('#paper-status')).to_contain_text('Подписывается')
             page.locator('#paper-cancel').click()
             expect(page.locator('#paper-status')).to_contain_text('Отменён до отправки')
             expect(page.locator('#paper-submit')).to_be_enabled()
