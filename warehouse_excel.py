@@ -336,9 +336,15 @@ def flarp_rows(doc):
     for split in doc.get('splits', []):
         if split['state'] in ('ready_to_rescan', 'done'):
             expected.update({item['cis']: item.get('quantity') for item in split.get('expected_codes', [])})
+    current_pns = {line['pn'] for line in doc['lines'] if line['pn']}
     rows = [['PN', 'Кол-во', 'КМ', 'InvoiceId']]
     for scan in doc['scans']:
         pn = (scan.get('confirmed_pn') if doc.get('receipt_mode')=='pn' else None) or pns.get(scan.get('document_gtin') or scan['gtin'])
+        # Reloading the invoice can replace its GTIN while retaining the PN
+        # already confirmed by the warehouse. Export that saved association
+        # only while the same PN is still in the current invoice composition.
+        if not pn and scan.get('confirmed_pn') in current_pns:
+            pn = scan['confirmed_pn']
         if not pn:
             raise WarehouseError('Заполните PN для всех отсканированных позиций перед выгрузкой')
         parsed = parse(scan['full_code'])

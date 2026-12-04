@@ -2037,3 +2037,34 @@ def test_mass_shipped_rejects_stale_receipt_or_duplicate_targets_without_partial
     assert admin.post(path,headers=headers,json={'documents':[]}).status_code==422
     assert admin.post(path,headers=headers,json={'documents':[item(a)]*201}).status_code==422
     assert admin.post(path,headers=headers,json={'documents':[{**item(a),'revision':a['revision']+1}]}).status_code==409
+
+
+@pytest.mark.parametrize('shipped', [False, True])
+def test_flarp_export_retains_confirmed_pn_after_document_gtin_changes(clients, store, svc, monkeypatch, shipped):
+    admin, _ = clients
+    d = document(store); add(store, d)
+    asyncio.run(check_document(store, svc, d['id']))
+    saved = store.get(d['id'])
+    old_gtin = '04630750320507'
+    with store.connection(True) as c:
+        c.execute('INSERT INTO warehouse_scan_pn_confirmations VALUES (?,?,?,?,?)',
+                  (saved['scans'][0]['id'], d['id'], old_gtin, saved['lines'][0]['pn'], '2026-12-01'))
+    if shipped:
+        with store.connection(True) as c:
+            c.execute("UPDATE warehouse_documents SET shipped_at='2026-12-02' WHERE id=?", (d['id'],))
+    before = store.get(d['id'])
+    assert before['lines'][0]['pn'] == 'PN-1'
+    assert before['lines'][0]['gtin'] != old_gtin
+    async def no_api(*args):
+        raise AssertionError('Flarp export must use saved scan data')
+    monkeypatch.setattr(main.svc, 'scan_batch', no_api)
+    path = '/api/admin/warehouse/documents/' + d['id'] + '/export-flarp'
+    response = admin.get(path, headers={'X-Admin-Key':'test-admin'})
+    assert response.status_code == 200, response.text
+    rows = list(openpyxl.load_workbook(io.BytesIO(response.content)).active.values)
+    assert rows[1] == ('PN-1', 100, '01'+GTIN+'21INTRODUCEDQ100', None)
+    assert store.get(d['id']) == before
+    stale = store.get(d['id'])
+    stale['lines'][0]['pn'] = 'DIFFERENT-PN'
+    with pytest.raises(WarehouseError, match='PN'):
+        export_flarp(stale)
