@@ -8,13 +8,16 @@ class UpdEditor {
     this.$('upd-upload-form').onsubmit=e=>{e.preventDefault();this.upload();};
     this.$('upd-mapping-form').onsubmit=e=>{e.preventDefault();this.prepare();};
     this.$('upd-mapping-form').onchange=()=>this.clearOutput();
+    this.$('upd-force-without-invoice').onchange=()=>{this.info=null;this.clearOutput();this.$('upd-mapping-form').hidden=true;};
     this.$('upd-file').onchange=()=>{this.info=null;this.clearOutput();this.$('upd-mapping-form').hidden=true;};
     this.$('upd-download').onclick=()=>this.run(()=>this.download(this.url+'/download','УПД.xml'));
   }
   hasDraft() {return !!(this.working || (!this.prepared && (this.info || this.$('upd-file').value)));}
   setDocument(doc) {
-    const key=doc ? [doc.id,doc.version,doc.revision,doc.status,doc.check_current,doc.deleted_at,doc.marking_policy?.action].join(':') : '';
-    this.$('upd-panel').hidden=!(doc && doc.kind==='shipment' && doc.status==='completed' && doc.check_current && doc.result?.ok && !doc.deleted_at);
+    const key=doc ? [doc.id,doc.version,doc.revision,doc.status,doc.check_current,doc.deleted_at,doc.marking_policy?.action,doc.warehouse_state].join(':') : '';
+    const canForce=!!(doc && doc.kind==='shipment' && doc.warehouse_state==='waiting_invoice' && !doc.deleted_at && !doc.archived_at);
+    this.$('upd-panel').hidden=!(canForce || (doc && doc.kind==='shipment' && doc.status==='completed' && doc.check_current && doc.result?.ok && !doc.deleted_at));
+    this.$('upd-force-label').hidden=!canForce;this.$('upd-force-warning').hidden=!canForce;
     if(key===this.key)return;
     this.key=key;this.doc=doc;this.info=null;this.url=null;
     this.$('upd-upload-form').reset();this.$('upd-mapping-form').reset();this.$('upd-mapping-form').hidden=true;
@@ -36,6 +39,7 @@ class UpdEditor {
     this.info=null;this.clearOutput();this.$('upd-mapping-form').hidden=true;
     this.$('upd-status').textContent='Читаем XML…';this.$('upd-status').className='';
     const form=new FormData();form.append('file',file);
+    form.append('force_without_invoice',this.$('upd-force-without-invoice').checked ? 'true' : 'false');
     const info=await this.json('/api/admin/warehouse/documents/'+doc.id+'/upd',{method:'POST',body:form});
     if(key!==this.key)return;
     const policy=info.marking_policy;
@@ -45,7 +49,7 @@ class UpdEditor {
     this.$('upd-withdrawal-reason').value=reason;
     this.$('upd-withdrawal-reason').querySelector('[value="keep"]').hidden=info.withdrawal_reason!==null;
     this.info=info;this.url='/api/admin/warehouse/documents/'+doc.id+'/upd/'+info.upload_id;
-    this.$('upd-source').textContent='УПД № '+info.number+' · '+info.rows.length+' строк';
+    this.$('upd-source').textContent='УПД № '+info.number+' · '+info.rows.length+' строк'+(info.force_without_invoice?' · Принудительно без бух. накладной':'');
     this.$('upd-mapping-rows').innerHTML=info.rows.map(row=>`<tr><td>${this.esc(row.number)}</td><td><b>${this.esc(row.pn)}</b><br>${this.esc(row.name)}<br><small>${row.source==='saved-unmarked'?'Сохранено: без маркировки':row.source==='saved'?'Сохранённая связь':row.source==='exact'?'PN совпадает':'Выберите соответствие'}</small></td><td>${this.esc(row.quantity)}<br><small>ГТД: ${this.esc((row.declarations || []).join('; ') || 'не указана')}</small></td><td><select required data-upd-row="${this.esc(row.id)}" aria-label="PN в сканах для строки ${this.esc(row.number)}"><option value="">Выберите PN</option><option value="unmarked" ${row.unmarked?'selected':''}>Без маркировки — оставить строку</option>${info.choices.map((c,i)=>`<option value="pn:${i}" ${c.pn===row.target_pn?'selected':''}>${this.esc(c.pn)} · ${c.quantity} шт. · ${this.esc(c.gtins.join(', '))}</option>`).join('')}</select></td></tr>`).join('');
     this.$('upd-mapping-form').hidden=false;
     this.$('upd-status').textContent=[...info.warnings, policy?.warning || (policy ? 'Действие по умолчанию: '+policy.label : ''), reason==='choose' ? 'Выберите причину вывода из оборота.' : ''].filter(Boolean).join(' ');

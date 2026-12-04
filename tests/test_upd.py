@@ -497,3 +497,70 @@ def test_withdrawal_new_block_contract_requirement_and_invalid_api_value():
     for invalid in ['0', '5', 1, True, []]:
         with pytest.raises(ValidationError):
             UpdMapping(mapping={'0': 'SCAN-PN'}, withdrawal_reason=invalid)
+
+
+def pending_invoice_doc():
+    value=doc()
+    value.update(status='active',gtd_required=True,gtd_state='pending',splits=[])
+    value['result'].update(ok=False,rows=[dict(remaining=0)],gtd=dict(state='pending',ok=False))
+    return value
+
+
+@pytest.mark.parametrize('bad',['incomplete','invalid_code','split','stale','issue','receipt'])
+def test_forced_xml_does_not_bypass_other_warehouse_failures(bad):
+    from upd_xml import document_for_xml
+    value=pending_invoice_doc()
+    if bad=='incomplete':value['result']['rows'][0]['remaining']=1
+    elif bad=='invalid_code':value['result']['codes'][0]['errors']=['Invalid status']
+    elif bad=='split':value['splits']=[dict(state='ordering')]
+    elif bad=='stale':value['check_current']=False
+    elif bad=='issue':value['open_issues']=1
+    elif bad=='receipt':value['kind']='receipt'
+    with pytest.raises(WarehouseError):document_for_xml(value,True)
+
+
+def test_force_xml_requires_explicit_admin_flag_and_preserves_task(monkeypatch,tmp_path):
+    import json
+    store=WarehouseStore(tmp_path/'warehouse.sqlite3')
+    header=dict(kind='shipment',number='T1',date='2026-11-05',org_inn=ORG,org_name='Тест',recipient_name='Тест',recipient_inn=BUYER)
+    created=store.create(header,[dict(gtin=GTIN,pn='SCAN-PN',pn_source='manual',quantity=3)],[])
+    value=pending_invoice_doc();document_id=created['id']
+    with store.connection(True) as db:
+        db.execute("UPDATE warehouse_documents SET status='active',gtd_required=1,gtd_state='pending',result=?,result_version=version WHERE id=?",(json.dumps(value['result']),document_id))
+        for scan in value['scans']:
+            db.execute('INSERT INTO warehouse_scans VALUES (?,?,?,?,?,?,?,?)',(scan['id'],document_id,scan['cis'],'raw','full',GTIN,1,'2026-11-05'))
+    before=store.get(document_id)
+    assert before['warehouse_state']=='waiting_invoice'
+    monkeypatch.setattr(settings,'admin_key','force-upd-test')
+    from warehouse_routes import install_warehouse
+    from fastapi import FastAPI
+    from fastapi.templating import Jinja2Templates
+    app=FastAPI();install_warehouse(app,lambda:object(),lambda:store,Jinja2Templates(directory='templates'))
+    with TestClient(app) as client:
+        base='/api/admin/warehouse/documents/'+document_id+'/upd'
+        files={'file':('test.xml',xml())};headers={'X-Admin-Key':'force-upd-test'}
+        assert client.post(base,files=files,data={'force_without_invoice':'true'}).status_code==403
+        assert client.post(base,files=files,headers=headers).status_code==409
+        response=client.post(base,files=files,headers=headers,data={'force_without_invoice':'true'})
+        assert response.status_code==200,response.text
+        assert response.json()['force_without_invoice'] is True
+        upload=response.json()['upload_id'];url=base+'/'+upload
+        # The override survives a store restart and is used again at prepare/download.
+        assert WarehouseStore(store.path).upd_get(document_id,upload)[0]['force_without_invoice']==1
+        wrong=client.post(url+'/prepare',headers=headers,json={'mapping':{'0':'SCAN-PN'}})
+        assert wrong.status_code==200,wrong.text
+        result=client.get(url+'/download',headers=headers)
+        assert result.status_code==200,result.text
+        root=parse_xml(result.content)
+        assert len(root.findall('.//КИЗ'))==2
+        assert root.find('.//СвДТ').get('НомерДТ')==DT1
+        after=store.get(document_id)
+        for key in ('status','version','revision','gtd_state','result','shipped_at','worker_hidden_at'):
+            assert after[key]==before[key],key
+        assert after['warehouse_state']=='waiting_invoice'
+        mismatch=client.post(base,files={'file':('wrong.xml',xml(quantity=4))},headers=headers,data={'force_without_invoice':'true'})
+        badurl=base+'/'+mismatch.json()['upload_id']
+        bad=client.post(badurl+'/prepare',headers=headers,json={'mapping':{'0':'SCAN-PN'}})
+        assert bad.status_code==422
+        assert 'количество XML' in bad.text
+        assert client.get(badurl+'/download',headers=headers).status_code==409

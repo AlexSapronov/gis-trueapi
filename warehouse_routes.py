@@ -25,7 +25,7 @@ from warehouse_service import check_document, import_document, split_needs_refre
 from warehouse_store import WarehouseError
 from warehouse_division.errors import DivisionError
 from shipment_bulk import import_bulk
-from upd_xml import MAX_XML_SIZE, inspect_xml, check_document as check_upd_document
+from upd_xml import MAX_XML_SIZE, inspect_xml, document_for_xml, check_document as check_upd_document
 
 
 class ScanBody(BaseModel):
@@ -488,18 +488,19 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return store_getter().start(document_id, reopen=True)
 
     @admin.post('/documents/{document_id}/upd')
-    async def upload_upd(document_id: str, file: UploadFile = File(...)):
+    async def upload_upd(document_id: str, file: UploadFile = File(...), force_without_invoice: bool = Form(False)):
         content = await file.read(MAX_XML_SIZE + 1)
         store = store_getter()
-        doc = store.get(document_id)
+        doc = document_for_xml(store.get(document_id), force_without_invoice)
         info = await asyncio.to_thread(inspect_xml, content, doc, store.upd_aliases(doc['org_inn']))
-        upload_id = store.upd_create(doc, content)
-        return {**info, 'upload_id': upload_id, 'marking_policy': doc['marking_policy']}
+        upload_id = store.upd_create(doc, content, force_without_invoice)
+        return {**info, 'upload_id': upload_id, 'marking_policy': doc['marking_policy'], 'force_without_invoice': force_without_invoice}
 
     @admin.post('/documents/{document_id}/upd/{upload_id}/prepare')
     async def prepare_upd(document_id: str, upload_id: str, body: UpdMapping):
         store = store_getter()
         upload, doc = store.upd_get(document_id, upload_id)
+        doc = document_for_xml(doc, bool(upload['force_without_invoice']))
         from upd_prepare import prepare_output
         result, output, filename, aliases, _ = await prepare_output(service_getter(), upload['source'], doc,
             body.mapping, body.fill_gtd, body.save_links, body.withdrawal_reason)
@@ -510,6 +511,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @admin.get('/documents/{document_id}/upd/{upload_id}/download')
     def download_upd(document_id: str, upload_id: str):
         upload, doc = store_getter().upd_get(document_id, upload_id)
+        doc = document_for_xml(doc, bool(upload['force_without_invoice']))
         check_upd_document(doc)
         if upload['output'] is None:
             raise WarehouseError('Сначала подготовьте XML', 409)

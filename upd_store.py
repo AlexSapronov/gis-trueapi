@@ -19,20 +19,23 @@ class UpdStore(BatchUpdStore):
         CREATE INDEX IF NOT EXISTS upd_upload_document ON upd_uploads(document_id);
         ''')
 
+        if 'force_without_invoice' not in {r[1] for r in c.execute('PRAGMA table_info(upd_uploads)')}:
+            c.execute('ALTER TABLE upd_uploads ADD COLUMN force_without_invoice INTEGER NOT NULL DEFAULT 0')
+
     def upd_aliases(self, org_inn):
         with self.connection() as c:
             return dict(c.execute('SELECT xml_pn,scan_pn FROM upd_pn_aliases WHERE org_inn=?', (org_inn,)))
 
-    def upd_create(self, doc, content):
+    def upd_create(self, doc, content, force_without_invoice=False):
         from warehouse_store import WarehouseError
         upload_id = uuid.uuid4().hex
         with self.connection(True) as c:
             current = self._doc(c, doc['id'])
             if (current['version'], current['revision']) != (doc['version'], doc['revision']):
                 raise WarehouseError('Отгрузка изменилась. Загрузите XML заново.', 409)
-            c.execute('INSERT INTO upd_uploads (id,document_id,version,revision,source) VALUES (?,?,?,?,?)',
-                      (upload_id, doc['id'], doc['version'], doc['revision'], content))
-            self._event(c, doc['id'], 'upd_uploaded', {'upload_id': upload_id}, actor='admin')
+            c.execute('INSERT INTO upd_uploads (id,document_id,version,revision,source,force_without_invoice) VALUES (?,?,?,?,?,?)',
+                      (upload_id, doc['id'], doc['version'], doc['revision'], content, int(force_without_invoice)))
+            self._event(c, doc['id'], 'upd_uploaded', {'upload_id': upload_id, 'force_without_invoice': bool(force_without_invoice)}, actor='admin')
         return upload_id
 
     def upd_get(self, document_id, upload_id):
