@@ -1,0 +1,255 @@
+"""Paper withdrawal is explicit, uses accounting parties/prices and never replays POST."""
+import base64
+from datetime import datetime
+import io
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import openpyxl
+import pytest
+from fastapi.testclient import TestClient
+
+import main
+from paper_withdrawal import PaperWithdrawals
+from shipment_bulk import import_bulk
+from test_shipment_bulk import row, excel
+from test_warehouse import store, svc
+from test_xml_ready_report import finish
+from warehouse_excel import make_xlsx
+from warehouse_gtd import parse_gtd_file
+from warehouse_store import WarehouseError
+
+
+def accounting(values, *, number='PAPER-1', document_date=datetime(2026,12,1),price=51.24):
+    return make_xlsx({'ГТД': [[None,'Number','FromINN','ToINN','Date','GoodId','Amount','Price','Declaration','CurrencyCode','IsReturn'],
+        [None,number,values[-2],values[-1],document_date,values[1],values[3],price,'DT-1',643,0]]})
+
+
+async def setup_ready(store,svc, *, invoice=1):
+    values = row(invoice=invoice,quantity=100,number='WH-'+str(invoice))
+    report=import_bulk(store,excel(values),accounting(values))
+    doc_id=report['results'][0]['document_id']
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[values[-1],'Вывод']]}),'policy.xlsx')
+    await finish(store,svc,doc_id)
+    backend=PaperWithdrawals(lambda:store,lambda:svc)
+    doc=store.get(doc_id)
+    backend.configure(doc_id,True,doc['version'],doc['revision'])
+    return backend,doc_id,values
+
+
+async def queue(backend,doc_id):
+    model=backend.view(doc_id)
+    return await backend.prepare(doc_id,model['version'],model['revision'],'PRODUCTION_USE',model['preview']['sha256'])
+
+
+def result(job):
+    return SimpleNamespace(id=job['id'],lease=job['lease'],sha256=job['sha256'],signature=base64.b64encode(b'S'*128).decode())
+
+
+def test_accounting_metadata_date_price_formula_and_legacy_fields():
+    values=row(quantity=100)
+    parsed=parse_gtd_file(accounting(values,price='51,24'))[0]
+    assert parsed['document_date']=='2026-12-01' and parsed['unit_price']=='51.24'
+    assert parsed['from_inn']==values[-2] and parsed['to_inn']==values[-1]
+    book=openpyxl.load_workbook(io.BytesIO(accounting(values)))
+    book.active['H2']='=1+1'; out=io.BytesIO();book.save(out)
+    assert 'формул' in parse_gtd_file(out.getvalue())[0]['withdrawal_error']
+
+
+@pytest.mark.asyncio
+async def test_exact_payload_from_accounting_and_shared_signer_lifecycle(store,svc):
+    backend,doc_id,values=await setup_ready(store,svc)
+    preview=backend.view(doc_id)['preview']
+    assert preview['number']=='PAPER-1' and preview['date']=='2026-12-01'
+    assert preview['rows'][0]['price']==5124 and preview['rows'][0]['quantity']==100
+    queued=await queue(backend,doc_id)
+    assert queued['job']['state']=='queued'
+    assert (await queue(backend,doc_id))['job']['id']==queued['job']['id']
+    job=backend.signer_next('A'*40)
+    assert job['detached'] and job['kind']=='report'
+    payload=base64.b64decode(job['payload_base64']);body=json.loads(payload)
+    assert body['inn']==values[-2] and body['buyer_inn']==values[-1]
+    assert body['document_number']=='PAPER-1' and body['document_date']=='2026-12-01'
+    assert body['document_type']=='OTHER' and body['primary_document_custom_name']=='УПД'
+    assert body['action']=='PRODUCTION_USE'
+    assert body['products'][0]['product_cost']==5124 # no extra VAT or multiplication by pack quantity
+    calls=[]; remote=str(uuid4())
+    def api(request):
+        calls.append(request)
+        if request.method=='POST':
+            envelope=json.loads(request.content)
+            assert envelope['type']=='LK_RECEIPT' and envelope['document_format']=='MANUAL'
+            assert base64.b64decode(envelope['product_document'])==payload
+            assert request.headers['Authorization']=='Bearer token1'
+            assert request.url.params['pg']=='radio'
+            return httpx.Response(200,json=remote)
+        return httpx.Response(200,json=[{'number':remote,'status':'CHECKED_OK'}])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
+        response=await backend.signer_result(result(job))
+        assert response['state']=='accepted'
+        with pytest.raises(WarehouseError): await backend.signer_result(result(job))
+        await backend.poll(queued['job']['id'])
+    assert backend.view(doc_id)['job']['state']=='done'
+    assert len([r for r in calls if r.method=='POST'])==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status',[500,400])
+async def test_failed_or_uncertain_dispatch_never_automatically_reposts(store,svc,status):
+    backend,doc_id,_=await setup_ready(store,svc)
+    await queue(backend,doc_id);job=backend.signer_next('A'*40)
+    calls=[]
+    def api(request): calls.append(request);return httpx.Response(status,json={'error_message':'test error'})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
+        await backend.signer_result(result(job))
+    assert backend.view(doc_id)['job']['state']==('unknown' if status==500 else 'rejected')
+    assert backend.signer_next('A'*40) is None and len(calls)==1
+    with pytest.raises(WarehouseError): backend.cancel(doc_id)
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_dispatch_releases_codes_and_invalidates_lease(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    await queue(backend,doc_id);job=backend.signer_next('A'*40)
+    backend.cancel(doc_id)
+    with pytest.raises(WarehouseError): await backend.signer_result(result(job))
+    assert (await queue(backend,doc_id))['job']['state']=='queued'
+
+
+@pytest.mark.asyncio
+async def test_queued_withdrawal_locks_document_edits(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    await queue(backend,doc_id)
+    with store.connection() as db:
+        with pytest.raises(WarehouseError,match='вывод'):
+            store._assert_split_unlocked(db,doc_id)
+    doc=store.get(doc_id)
+    with pytest.raises(WarehouseError): backend.configure(doc_id,False,doc['version'],doc['revision'])
+
+
+@pytest.mark.asyncio
+async def test_supplier_ownership_does_not_replace_accounting_from_inn(store,svc):
+    backend,doc_id,values=await setup_ready(store,svc)
+    original=svc.client.info
+    async def supplier(codes,token):
+        rows=await original(codes,token)
+        for r in rows:r['cisInfo']['ownerInn']='7805809291'
+        return rows
+    svc.client.info=supplier
+    await queue(backend,doc_id)
+    payload=json.loads(base64.b64decode(backend.signer_next('A'*40)['payload_base64']))
+    assert payload['inn']==values[-2] and payload['inn']!='7805809291'
+
+
+@pytest.mark.asyncio
+async def test_changed_price_invalidates_preview_and_signed_payload(store,svc):
+    backend,doc_id,values=await setup_ready(store,svc)
+    model=backend.view(doc_id)
+    import_bulk(store,excel(values),accounting(values,price=7.27))
+    with pytest.raises(WarehouseError,match='устарел'):
+        await backend.prepare(doc_id,model['version'],model['revision'],'PRODUCTION_USE',model['preview']['sha256'])
+    await queue(backend,doc_id);job=backend.signer_next('A'*40)
+    # Accounting report metadata may change independently from the warehouse version.
+    with store.connection(True) as db:
+        row=db.execute('SELECT rowid,report FROM warehouse_bulk_reports ORDER BY rowid DESC LIMIT 1').fetchone()
+        report=json.loads(row['report']);report['results'][0]['accounting_links'][0]['unit_price']='9.99'
+        db.execute('UPDATE warehouse_bulk_reports SET report=? WHERE rowid=?',(json.dumps(report),row['rowid']))
+    assert (await backend.signer_result(result(job)))['state']=='failed'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change',['no_edo','policy','not_ready','missing_price','from_inn','several_numbers'])
+async def test_ineligible_documents_are_blocked(store,svc,change):
+    backend,doc_id,values=await setup_ready(store,svc)
+    with store.connection(True) as db:
+        if change=='no_edo':db.execute('DELETE FROM paper_document_settings')
+        elif change=='policy':db.execute("UPDATE warehouse_marking_policies SET action='transfer'")
+        elif change=='not_ready':db.execute("UPDATE warehouse_documents SET gtd_state='pending' WHERE id=?",(doc_id,))
+        else:
+            row=db.execute('SELECT rowid,report FROM warehouse_bulk_reports ORDER BY rowid DESC LIMIT 1').fetchone()
+            report=json.loads(row['report']);links=report['results'][0]['accounting_links']
+            if change=='missing_price':links[0].pop('unit_price')
+            if change=='from_inn':links[0]['from_inn']='7805809291'
+            if change=='several_numbers':links.append({**links[0],'number':'SECOND'})
+            db.execute('UPDATE warehouse_bulk_reports SET report=? WHERE rowid=?',(json.dumps(report),row['rowid']))
+    model=backend.view(doc_id)
+    assert model['preview'] is None and model['message']
+
+
+@pytest.mark.asyncio
+async def test_routes_are_admin_only_and_read_only_until_explicit_submission(store,svc,monkeypatch):
+    backend,doc_id,_=await setup_ready(store,svc)
+    monkeypatch.setattr(main,'warehouse',store)
+    monkeypatch.setattr(main.svc,'paper_withdrawals',backend)
+    monkeypatch.setattr(main.settings,'admin_key','paper-test')
+    path=f'/api/admin/warehouse/documents/{doc_id}/paper-withdrawal'
+    with TestClient(main.app) as client:
+        assert client.get(path).status_code==403
+        view=client.get(path,headers={'X-Admin-Key':'paper-test'})
+        assert view.status_code==200 and view.json()['preview']['inn']==store.get(doc_id)['org_inn']
+        assert view.json()['job'] is None
+
+
+@pytest.mark.asyncio
+async def test_uncertain_job_can_only_be_linked_to_an_exact_remote_document(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    queued=await queue(backend,doc_id);job=backend.signer_next('A'*40)
+    payload=json.loads(base64.b64decode(job['payload_base64']))
+    backend.update(queued['job']['id'],'unknown','Lost response')
+    remote=str(uuid4());wrong=True;calls=[]
+    def api(request):
+        calls.append(request)
+        body={**payload,'buyer_inn':'9999999999'} if wrong else payload
+        return httpx.Response(200,json=[dict(number=remote,senderInn=payload['inn'],type='LK_RECEIPT',status='CHECKED_OK',body=body)])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
+        with pytest.raises(WarehouseError,match='не совпадает'):
+            await backend.reconcile(doc_id,remote)
+        assert backend.view(doc_id)['job']['state']=='unknown'
+        wrong=False
+        assert (await backend.reconcile(doc_id,remote))['job']['state']=='done'
+    assert all(r.method=='GET' for r in calls)
+
+
+@pytest.mark.asyncio
+async def test_policy_change_during_final_code_check_prevents_dispatch(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    await queue(backend,doc_id);job=backend.signer_next('A'*40)
+    original=backend.fresh
+    async def changed(manifest,inn):
+        await original(manifest,inn)
+        with store.connection(True) as db:db.execute("UPDATE warehouse_marking_policies SET action='transfer'")
+    backend.fresh=changed
+    assert (await backend.signer_result(result(job)))['state']=='failed'
+    with store.connection() as db:assert db.execute('SELECT count(*) FROM paper_withdrawal_codes').fetchone()[0]==0
+
+
+@pytest.mark.asyncio
+async def test_restart_after_dispatch_never_requeues_unknown_post(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    queued=await queue(backend,doc_id)
+    backend.update(queued['job']['id'],'sending')
+    backend.start()
+    import asyncio
+    await asyncio.sleep(.01)
+    await backend.aclose()
+    assert backend.view(doc_id)['job']['state']=='unknown'
+    assert backend.signer_next('A'*40) is None
+
+
+@pytest.mark.asyncio
+async def test_api_status_error_retains_claims_for_manual_review(store,svc):
+    backend,doc_id,_=await setup_ready(store,svc)
+    queued=await queue(backend,doc_id);remote=str(uuid4())
+    backend.update(queued['job']['id'],'accepted',remote_id=remote)
+    def api(request):return httpx.Response(200,json=[dict(number=remote,status='CHECKED_NOT_OK',errors=['One code rejected'])])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
+        await backend.poll(queued['job']['id'])
+    assert backend.view(doc_id)['job']['state']=='review'
+    assert (await queue(backend,doc_id))['job']['id']==queued['job']['id']
+    with store.connection() as db:assert db.execute('SELECT count(*) FROM paper_withdrawal_codes').fetchone()[0]==1

@@ -1,0 +1,60 @@
+/* Administrator-only paper-UPD withdrawal through the shared Windows signer. */
+class PaperWithdrawal {
+  constructor({json,refresh,message}) {
+    Object.assign(this,{json,refresh,message});this.$=id=>document.getElementById(id);
+    this.$('paper-withdrawal').addEventListener('toggle',()=>{if(this.$('paper-withdrawal').open)this.load();});
+    this.$('paper-no-edo').onchange=()=>this.run(async()=>{
+      this.model=await this.json(this.url(),{method:'PUT',body:{without_edo:this.$('paper-no-edo').checked,version:this.doc.version,revision:this.doc.revision}});
+      this.draw();
+    });
+    this.$('paper-reload').onclick=()=>this.run(()=>this.load(true));
+    this.$('paper-cancel').onclick=()=>this.run(async()=>{
+      this.model=await this.json(this.url()+'/cancel',{method:'POST'});this.draw();await this.refresh();
+    });
+    this.$('paper-link').onclick=()=>this.run(async()=>{
+      this.model=await this.json(this.url()+'/reconcile',{method:'POST',body:{remote_id:this.$('paper-remote-id').value.trim()}});this.draw();await this.refresh();
+    });
+    this.$('paper-submit').onclick=()=>this.run(async()=>{
+      const p=this.model?.preview;
+      if(!p)throw new Error('Сначала загрузите реквизиты бумажного УПД.');
+      const reason=this.$('paper-reason').value,label=this.$('paper-reason').selectedOptions[0].textContent;
+      if(!confirm(`Оформить вывод из оборота ${p.codes} КМ?\nПродавец: ${p.inn}\nПокупатель: ${p.buyer_inn}\nУПД № ${p.number} от ${p.date}\nПричина: ${label}\nДокумент будет подписан Windows-подписантом и отправлен в ЧЗ.`))return;
+      this.model=await this.json(this.url(),{method:'POST',body:{version:this.model.version,revision:this.model.revision,reason,preview_sha:p.sha256}});
+      this.draw();await this.refresh();
+    });
+  }
+  url(){return '/api/admin/warehouse/documents/'+this.doc.id+'/paper-withdrawal';}
+  update(doc){
+    const changed=this.doc?.id!==doc?.id;this.doc=doc;
+    this.$('paper-withdrawal').hidden=!doc||doc.kind!=='shipment';
+    if(changed){this.model=null;this.$('paper-withdrawal').open=false;this.$('paper-reason').value='PRODUCTION_USE';}
+    const key=JSON.stringify([doc?.id,doc?.version,doc?.revision,doc?.marking_policy?.action,doc?.paper_withdrawal?.updated_at]);
+    if(key!==this.key){this.key=key;if(this.$('paper-withdrawal').open)this.load();}
+  }
+  async run(fn){if(this.busy)return;this.busy=true;this.$('paper-fields').disabled=true;
+    try{await fn();}catch(e){this.message(e.message,true);this.$('paper-status').textContent=e.message;}
+    finally{this.busy=false;this.$('paper-fields').disabled=false;}}
+  async load(poll=false){
+    if(!this.doc||this.loading)return;
+    const id=this.doc.id;this.loading=true;
+    try{const model=await this.json(this.url()+(poll?'/refresh':''),poll?{method:'POST'}:undefined);
+      if(this.doc?.id===id){this.model=model;this.draw();}
+    }catch(e){if(this.doc?.id===id)this.$('paper-status').textContent=e.message;}
+    finally{this.loading=false;}
+  }
+  draw(){
+    const m=this.model;if(!m)return;
+    const job=m.job,p=m.preview;
+    const states={queued:'Ожидает подписи',leased:'Подписывается',sending:'Отправляется в ЧЗ',accepted:'Принят ЧЗ, ожидается обработка',done:'Вывод из оборота подтверждён ЧЗ',rejected:'ЧЗ отклонил отправку',failed:'Проверка не пройдена; не отправлен',unknown:'Результат отправки неизвестен — требуется проверка в ЛК ЧЗ',review:'ЧЗ обработал документ с ошибками — требуется разбор',cancelled:'Отменён до отправки'};
+    const active=job&&['queued','leased','sending','accepted','unknown','review','done'].includes(job.state);
+    this.$('paper-no-edo').checked=m.without_edo;this.$('paper-no-edo').disabled=!!active;
+    this.$('paper-status').textContent=[job?states[job.state]||job.state:'',job?.remote_id?'Документ ЧЗ: '+job.remote_id:'',job?.error||'',m.message||'',!m.enabled?'Прямой вывод требует настроенного Windows-подписанта в live-режиме.':''].filter(Boolean).join('\n');
+    this.$('paper-preview').textContent=p?`Продавец (FromINN): ${p.inn} → Покупатель: ${p.buyer_inn}\nБумажный УПД № ${p.number} от ${p.date}\nКМ: ${p.codes}`:'';
+    const rows=this.$('paper-prices');rows.replaceChildren();
+    for(const row of p?.rows||[]){const item=document.createElement('li');item.textContent=`${row.pn}: ${row.quantity} шт., ${row.codes} КМ; цена за единицу с НДС ${(row.price/100).toFixed(2)} ₽`;rows.append(item);}
+    this.$('paper-submit').disabled=!p||!m.enabled||!!active;
+    this.$('paper-reconcile').hidden=job?.state!=='unknown';
+    this.$('paper-cancel').hidden=!job||!['queued','leased'].includes(job.state);
+    this.$('paper-reason').disabled=!!active;
+  }
+}

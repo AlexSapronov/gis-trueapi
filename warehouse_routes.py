@@ -587,6 +587,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
     install_gtd_excel(app, admin, service_getter, store_getter)
     from upd_batch_routes import install_upd_batch
     install_upd_batch(admin,store_getter,service_getter)
+    from paper_withdrawal_routes import install_paper_withdrawal
+    install_paper_withdrawal(admin,lambda:service_getter().paper_withdrawals)
     app.include_router(admin)
 
 

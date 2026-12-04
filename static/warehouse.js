@@ -101,6 +101,7 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     return {downloadId:r.headers.get('X-Upd-Download-Id')};
   }
+  const paperWithdrawal = admin ? new PaperWithdrawal({json,refresh,message}) : null;
   const updEditor = admin ? new UpdEditor({request, json, download}) : null;
   const kmReport = admin ? new KmReport({json, download}) : null;
   const gtdExcel = admin ? new GtdExcel({json, download}) : null;
@@ -469,6 +470,7 @@
     }).join('') || '<tr><td colspan="5">Нет строк по выбранным фильтрам. Измените отбор над таблицей.</td></tr>';
   }
   function render() {
+    paperWithdrawal?.update(current);
     if (!current) return;
     const d = current, result = d.result;
     const incompleteReceipt = d.kind === 'receipt' && (result?.missing.length > 0 || (d.receipt_mode==='pn' && result?.rows.some(row=>row.remaining>0))) && !result.codes.some(c => c.errors.length);

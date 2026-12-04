@@ -178,7 +178,8 @@ def import_bulk(store, content, gtd_content=None):
             accounting_links = []
             if allocator and result['status'] in ('created', 'updated', 'unchanged'):
                 accounting_links = [dict(number=gtd_rows[i]['number'], good_id=gtd_rows[i]['good_id'],
-                                         declaration=gtd_rows[i]['declaration'], quantity=quantity)
+                                         declaration=gtd_rows[i]['declaration'], quantity=quantity,
+                                         **{key:gtd_rows[i][key] for key in ('from_inn','to_inn','document_date','unit_price','currency','is_return','withdrawal_error') if key in gtd_rows[i]})
                                     for i, quantity in taken]
                 allocator.commit(taken)
             current = store.get(result['document_id']) if result.get('document_id') else None

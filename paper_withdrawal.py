@@ -1,0 +1,391 @@
+"""Explicit paper-UPD withdrawal through the existing GIS Windows signer."""
+import asyncio
+import base64
+from collections import Counter, defaultdict
+from datetime import date, datetime
+from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+import sqlite3
+import time
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+
+from datamatrix import parse
+from warehouse_store import WarehouseError, now
+from warehouse_status import stage
+
+LOG = logging.getLogger(__name__)
+LOCKED = ('queued', 'leased', 'sending', 'accepted', 'unknown', 'review')
+
+
+def initialize(db):
+    db.executescript('''
+        CREATE TABLE IF NOT EXISTS paper_document_settings(
+            document_id TEXT PRIMARY KEY, without_edo INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS paper_withdrawals(
+            id TEXT PRIMARY KEY,document_id TEXT NOT NULL,version INTEGER NOT NULL,
+            body TEXT NOT NULL,sha256 TEXT NOT NULL,manifest TEXT NOT NULL,
+            state TEXT NOT NULL,remote_id TEXT,error TEXT NOT NULL DEFAULT '',
+            lease TEXT,lease_until REAL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS paper_withdrawal_document ON paper_withdrawals(document_id,created_at);
+        CREATE TABLE IF NOT EXISTS paper_withdrawal_codes(cis TEXT PRIMARY KEY,job_id TEXT NOT NULL);
+    ''')
+
+
+def public_job(row):
+    return {key:row[key] for key in ('id','state','remote_id','error','created_at','updated_at')} if row else None
+
+
+def latest(db, document_id):
+    return db.execute('SELECT * FROM paper_withdrawals WHERE document_id=? ORDER BY rowid DESC LIMIT 1', (document_id,)).fetchone()
+
+
+def locked(db, document_id):
+    return db.execute('SELECT 1 FROM paper_withdrawals WHERE document_id=? AND state IN (?,?,?,?,?,?) LIMIT 1',
+                      (document_id, *LOCKED)).fetchone() is not None
+
+
+def accounting_links(db, doc):
+    for row in db.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC'):
+        for item in json.loads(row['report']).get('results', []):
+            if item.get('document_id') == doc['id'] and item.get('status') in ('created','updated','unchanged'):
+                if (item.get('org_inn'),item.get('recipient_inn')) != (doc['org_inn'],doc['recipient_inn']):
+                    raise WarehouseError('ИНН сторон бухгалтерской накладной изменились. Повторите загрузку.',409)
+                return item.get('accounting_links') or []
+    return []
+
+
+def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None):
+    doc = store._snapshot(db, document_id, include_deleted=True)
+    setting = db.execute('SELECT without_edo FROM paper_document_settings WHERE document_id=?',(document_id,)).fetchone()
+    if not setting or not setting[0]:
+        raise WarehouseError('Для прямого вывода отметьте «Без ЭДО» в этой накладной',409)
+    if (doc.get('marking_policy') or {}).get('action') != 'withdraw':
+        raise WarehouseError('В справочнике покупателя должен быть выбран «Вывод из оборота»',409)
+    if doc['kind'] != 'shipment' or doc.get('deleted_at') or doc.get('archived_at') or stage(doc) != 'packing_ready':
+        raise WarehouseError('Вывод доступен после полной проверки КМ и распределения по ГТД',409)
+    if reason not in ('PRODUCTION_USE','OWN_USE'):
+        raise WarehouseError('Выберите допустимую причину вывода')
+    links = accounting_links(db,doc)
+    if not links:
+        raise WarehouseError('Загрузите бухгалтерскую накладную с Number, Date и Price',409)
+    if Counter((str(x['good_id']),x['declaration'],x['quantity']) for x in links) != Counter(
+            (str(x['good_id']),x['declaration'],x['quantity']) for x in doc['gtd_rows']):
+        raise WarehouseError('Бухгалтерская накладная не соответствует актуальной разбивке ГТД',409)
+    if any(x.get('withdrawal_error') for x in links):
+        raise WarehouseError(next(x['withdrawal_error'] for x in links if x.get('withdrawal_error')),409)
+    numbers = {str(x.get('number') or '').strip() for x in links}
+    dates = {x.get('document_date') for x in links}
+    if len(numbers) != 1 or not next(iter(numbers)) or len(dates) != 1 or None in dates:
+        raise WarehouseError('Нужны один номер Number и одна дата Date бумажного УПД на всю накладную',409)
+    number, document_date = next(iter(numbers)), next(iter(dates))
+    if len(number) > 255:
+        raise WarehouseError('Номер бумажного УПД длиннее 255 символов')
+    today = datetime.now(ZoneInfo('Europe/Moscow')).date()
+    if date.fromisoformat(document_date) > today:
+        raise WarehouseError('Дата бумажного УПД не может быть в будущем')
+    if not re.fullmatch(r'(?:\d{10}|\d{12})',doc['recipient_inn']):
+        raise WarehouseError('Для вывода нужен российский ИНН покупателя')
+    prices = defaultdict(set)
+    for link in links:
+        if link.get('from_inn') != doc['org_inn'] or link.get('to_inn') != doc['recipient_inn']:
+            raise WarehouseError('FromINN/ToINN бухгалтерского файла должны совпадать с продавцом и покупателем задания',409)
+        if link.get('currency') not in ('643','RUB','RUR') or link.get('is_return','0') not in ('0','0.0','False'):
+            raise WarehouseError('Для вывода нужна рублёвая отгрузка, не возврат',409)
+        if link.get('unit_price') is None:
+            raise WarehouseError('Нет Price в сохранённых данных. Повторно загрузите бухгалтерскую накладную.',409)
+        price = Decimal(link['unit_price'])
+        if not price.is_finite() or price < 0:
+            raise WarehouseError('Некорректная цена Price')
+        kop = int((price * 100).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
+        if kop > 99999999999999999:
+            raise WarehouseError('Цена превышает предел ЧЗ')
+        matches = {x['gtin'] for x in doc['shipment_items'] if str(x['good_id']) == str(link['good_id']) and x['gtin']}
+        if len(matches) != 1:
+            raise WarehouseError('Неоднозначное соответствие GoodId и GTIN бухгалтерской накладной',409)
+        prices[next(iter(matches))].add(kop)
+    if any(len(values) != 1 for values in prices.values()):
+        raise WarehouseError('У позиции разные цены в бухгалтерских строках; автоматический выбор цены невозможен',409)
+    pns = {line['gtin']:line['pn'] for line in doc['lines'] if line['gtin']}
+    details = {x['scan_id']:x for x in doc['result']['codes']}
+    manifest, products = [], []
+    for scan in doc['scans']:
+        parsed = parse(scan['full_code'])
+        key = scan.get('document_gtin') or scan['gtin']
+        detail = details.get(scan['id']) or {}
+        quantity = detail.get('quantity')
+        if (not parsed.structure_valid or parsed.normalized_cis != scan['cis'] or not prices.get(key)
+                or detail.get('cis') != scan['cis'] or detail.get('errors') or type(quantity) is not int or quantity <= 0):
+            raise WarehouseError('Нет достоверного сопоставления PN, цены и количества для каждого скана',409)
+        cost = next(iter(prices[key]))
+        manifest.append(dict(scan_id=scan['id'],cis=parsed.api_cis,quantity=quantity,pn=pns[key],price=cost))
+        products.append(dict(cis=parsed.api_cis,product_cost=cost))
+    if not products or len(products) > 30000 or len({x['cis'] for x in products}) != len(products):
+        raise WarehouseError('Для вывода требуется от 1 до 30000 уникальных КМ')
+    body = dict(inn=doc['org_inn'],buyer_inn=doc['recipient_inn'],action=reason,
+                action_date=action_date or today.isoformat(),document_type='OTHER',
+                document_number=number,document_date=document_date,primary_document_custom_name='УПД',products=products)
+    return doc, body, manifest
+
+
+def serialized(body):
+    return json.dumps(body,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+
+
+class PaperWithdrawals:
+    def __init__(self, store_getter, service_getter, *, enabled_getter=lambda:True):
+        self.store_getter, self.service_getter = store_getter, service_getter
+        self.enabled_getter = enabled_getter
+        self.task = None
+        self.guard = asyncio.Lock()
+
+    def view(self, document_id):
+        store = self.store_getter()
+        with store.connection() as db:
+            doc = store._snapshot(db,document_id,include_deleted=True)
+            row = latest(db,document_id)
+            try:
+                _, body, manifest = build_plan(db,store,document_id)
+                message = ''
+                groups = {}
+                for item in manifest:
+                    item_group = groups.setdefault((item['pn'],item['price']),dict(pn=item['pn'],price=item['price'],quantity=0,codes=0))
+                    item_group['quantity'] += item['quantity']; item_group['codes'] += 1
+                preview = dict(inn=body['inn'],buyer_inn=body['buyer_inn'],number=body['document_number'],
+                               date=body['document_date'],codes=len(manifest),rows=list(groups.values()),
+                               sha256=hashlib.sha256(serialized(body).encode()).hexdigest())
+            except WarehouseError as exc:
+                preview, message = None, exc.message
+            setting = db.execute('SELECT without_edo FROM paper_document_settings WHERE document_id=?',(document_id,)).fetchone()
+        return dict(without_edo=bool(setting and setting[0]),preview=preview,message=message,
+                    job=public_job(row),enabled=self.enabled_getter(),version=doc['version'],revision=doc['revision'])
+
+    def configure(self, document_id, without_edo, version, revision):
+        store = self.store_getter()
+        with store.connection(True) as db:
+            doc = store._doc(db,document_id)
+            if (doc['version'],doc['revision']) != (version,revision):
+                raise WarehouseError('Накладная изменилась. Обновите страницу.',409)
+            if doc['kind'] != 'shipment' or doc.get('archived_at') or locked(db,document_id):
+                raise WarehouseError('Нельзя изменить признак ЭДО этой накладной',409)
+            db.execute('INSERT OR REPLACE INTO paper_document_settings VALUES(?,?)',(document_id,int(without_edo)))
+        return self.view(document_id)
+
+    async def fresh(self, manifest, inn):
+        from service import _pair_info_records
+        service = self.service_getter()
+        token = service._org_token(inn)
+        codes = [item['cis'] for item in manifest]
+        try:
+            rows = _pair_info_records(await service.client.info(codes,token), codes)
+        except Exception as exc:
+            raise WarehouseError('Не удалось получить однозначную проверку КМ из ЧЗ: '+getattr(exc,'message',str(exc)),502) from exc
+        for item in manifest:
+            record = rows.get(item['cis']) or {}
+            row = record.get('cisInfo') or {}
+            if record.get('errorCode') or record.get('errorMessage'):
+                raise WarehouseError('ЧЗ не подтвердил сведения по одному из КМ',409)
+            if row.get('status') != 'INTRODUCED':
+                raise WarehouseError('Не все КМ сейчас в статусе INTRODUCED. Выполните проверку накладной.',409)
+            value = row.get('quantityInPack')
+            try: valid_quantity = value is not None and not isinstance(value,bool) and Decimal(str(value)) == item['quantity']
+            except Exception: valid_quantity = False
+            if not valid_quantity:
+                raise WarehouseError('Количество КМ в ЧЗ изменилось или не получено. Повторите складскую проверку.',409)
+            # Do not gate on ownerInn: ChZ applies its own transition-period rules.
+
+    async def prepare(self, document_id, version, revision, reason, preview_sha):
+        if not self.enabled_getter():
+            raise WarehouseError('Настройте Windows-подписант GIS для прямого вывода',409)
+        async with self.guard:
+            store = self.store_getter()
+            with store.connection() as db:
+                existing = latest(db,document_id)
+                if existing and existing['state'] in (*LOCKED,'done'):
+                    return self.view(document_id)
+                doc, body, manifest = build_plan(db,store,document_id,reason)
+                expected_body = {**body,'action':'PRODUCTION_USE'}
+                if not hmac.compare_digest(hashlib.sha256(serialized(expected_body).encode()).hexdigest(),preview_sha):
+                    raise WarehouseError('Предпросмотр бухгалтерских данных устарел. Обновите реквизиты.',409)
+                if (doc['version'],doc['revision']) != (version,revision):
+                    raise WarehouseError('Накладная изменилась. Обновите страницу.',409)
+            await self.fresh(manifest,body['inn'])
+            text = serialized(body)
+            with store.connection(True) as db:
+                current, fresh_body, fresh_manifest = build_plan(db,store,document_id,reason,body['action_date'])
+                if current['version'] != version or serialized(fresh_body) != text or manifest != fresh_manifest:
+                    raise WarehouseError('Накладная или бухгалтерские данные изменились во время проверки',409)
+                job_id, ts = uuid4().hex, now()
+                db.execute('INSERT INTO paper_withdrawals(id,document_id,version,body,sha256,manifest,state,created_at,updated_at) VALUES(?,?,?,?,?,?,\'queued\',?,?)',
+                           (job_id,document_id,version,text,hashlib.sha256(text.encode()).hexdigest(),json.dumps(manifest),ts,ts))
+                try:
+                    db.executemany('INSERT INTO paper_withdrawal_codes VALUES(?,?)',[(x['cis'],job_id) for x in manifest])
+                except sqlite3.IntegrityError:
+                    raise WarehouseError('КМ уже включён в другой документ вывода. Повторная отправка заблокирована.',409)
+            return self.view(document_id)
+
+    def cancel(self, document_id):
+        store = self.store_getter()
+        with store.connection(True) as db:
+            row = latest(db,document_id)
+            if not row or row['state'] not in ('queued','leased'):
+                raise WarehouseError('Отменить можно только документ, который ещё не отправлен в ЧЗ',409)
+            db.execute("UPDATE paper_withdrawals SET state='cancelled',lease=NULL,lease_until=NULL,updated_at=? WHERE id=?",(now(),row['id']))
+            db.execute('DELETE FROM paper_withdrawal_codes WHERE job_id=?',(row['id'],))
+        return self.view(document_id)
+
+    def signer_next(self, thumbprint):
+        store = self.store_getter()
+        with store.connection(True) as db:
+            db.execute("UPDATE paper_withdrawals SET state='queued',lease=NULL,lease_until=NULL WHERE state='leased' AND lease_until<?",(time.time(),))
+            row = db.execute("SELECT * FROM paper_withdrawals WHERE state='queued' ORDER BY created_at,id LIMIT 1").fetchone()
+            if not row: return None
+            lease = secrets.token_urlsafe(32)
+            db.execute("UPDATE paper_withdrawals SET state='leased',lease=?,lease_until=?,updated_at=? WHERE id=?",(lease,time.time()+180,now(),row['id']))
+            # report is the existing detached-document kind supported by the
+            # installed Windows signer; withdrawal: routes its result in GIS.
+            return dict(id='withdrawal:'+row['id'],kind='report',inn=json.loads(row['body'])['inn'],
+                        payload_base64=base64.b64encode(row['body'].encode()).decode(),sha256=row['sha256'],
+                        detached=True,thumbprint=thumbprint,lease=lease)
+
+    def update(self, job_id, state, error='', remote_id=None, release=False):
+        with self.store_getter().connection(True) as db:
+            db.execute('UPDATE paper_withdrawals SET state=?,error=?,remote_id=COALESCE(?,remote_id),lease=NULL,lease_until=NULL,updated_at=? WHERE id=?',
+                       (state,error[:4000],remote_id,now(),job_id))
+            if release: db.execute('DELETE FROM paper_withdrawal_codes WHERE job_id=?',(job_id,))
+
+    async def signer_result(self, result):
+        async with self.guard:
+            store = self.store_getter(); job_id = result.id.removeprefix('withdrawal:')
+            with store.connection() as db:
+                row = db.execute('SELECT * FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
+                if (not row or row['state'] != 'leased' or (row['lease_until'] or 0) < time.time()
+                        or not hmac.compare_digest(row['lease'] or '',result.lease)
+                        or not hmac.compare_digest(row['sha256'],result.sha256)):
+                    raise WarehouseError('Задание подписи уже обработано, отменено или истекло',409)
+                row = dict(row)
+            original = json.loads(row['body']); manifest = json.loads(row['manifest'])
+            try:
+                with store.connection() as db:
+                    doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
+                    if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
+                        raise WarehouseError('Данные отгрузки или бухгалтерской накладной изменились',409)
+                await self.fresh(manifest,original['inn'])
+                token = self.service_getter()._org_token(original['inn'])
+                with store.connection(True) as db:
+                    current = db.execute('SELECT state,lease,lease_until FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
+                    if current['state'] != 'leased' or current['lease'] != result.lease or current['lease_until'] < time.time():
+                        raise WarehouseError('Задание подписи отменено или истекло',409)
+                    doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
+                    if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
+                        raise WarehouseError('Данные изменились во время проверки ЧЗ. Документ не отправлен.',409)
+                    db.execute("UPDATE paper_withdrawals SET state='sending',lease=NULL,lease_until=NULL,updated_at=? WHERE id=?",(now(),job_id))
+            except Exception as exc:
+                with store.connection() as db:
+                    state = db.execute('SELECT state FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()[0]
+                if state in ('queued','leased'):
+                    self.update(job_id,'failed',getattr(exc,'message',str(exc)),release=True)
+                return dict(id=result.id,state=state if state not in ('queued','leased') else 'failed',message='Проверка перед отправкой не пройдена; документ не отправлен')
+            try:
+                client = self.service_getter().client
+                response = await client.http.post(client._url('/api/v3/true-api/lk/documents/create'),
+                    params={'pg':'radio'},headers={'Authorization':'Bearer '+token},
+                    json=dict(document_format='MANUAL',type='LK_RECEIPT',product_document=base64.b64encode(row['body'].encode()).decode(),signature=result.signature),timeout=60)
+                if response.status_code not in (200,201):
+                    definite = response.status_code in (400,401,403,404,413,415,422,429)
+                    self.update(job_id,'rejected' if definite else 'unknown',
+                                f'ЧЗ HTTP {response.status_code}: '+response.text[:3000],release=definite)
+                else:
+                    value = response.json()
+                    if isinstance(value,dict): value = value.get('value') or value.get('id')
+                    remote_id = str(UUID(value))
+                    self.update(job_id,'accepted',remote_id=remote_id)
+            except BaseException as exc:
+                self.update(job_id,'unknown','Ответ на отправку не получен или неоднозначен. Проверьте ЛК ЧЗ; автоматический повтор запрещён.')
+                if not isinstance(exc,Exception): raise
+            return dict(id=result.id,state=self.view(row['document_id'])['job']['state'])
+
+    async def poll(self, job_id):
+        store = self.store_getter()
+        with store.connection() as db:
+            row = db.execute('SELECT * FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
+            if not row or row['state'] not in ('accepted','review') or not row['remote_id']: return
+            row = dict(row)
+        client = self.service_getter().client
+        token = self.service_getter()._org_token(json.loads(row['body'])['inn'])
+        response = await client.http.get(client._url('/api/v4/true-api/doc/'+row['remote_id']+'/info'),
+            params={'pg':'radio'},headers={'Authorization':'Bearer '+token},timeout=30)
+        if response.status_code != 200: raise WarehouseError('Не удалось получить статус вывода из ЧЗ',502)
+        values = response.json()
+        if not isinstance(values,list) or len(values) != 1 or values[0].get('number') != row['remote_id']:
+            raise WarehouseError('Неоднозначный статус документа вывода из ЧЗ',502)
+        info = values[0]
+        if info.get('status') == 'CHECKED_OK' and not info.get('errors') and not info.get('commonErrors'):
+            self.update(job_id,'done')
+        elif info.get('status') in ('CHECKED_NOT_OK','PROCESSING_ERROR','PARSE_ERROR','CANCELLED'):
+            self.update(job_id,'review',json.dumps(info,ensure_ascii=False)[:4000])
+
+    async def reconcile(self, document_id, remote_id):
+        """Link an uncertain dispatch to its exact document in ChZ, read-only."""
+        remote_id = str(UUID(remote_id))
+        async with self.guard:
+            store = self.store_getter()
+            with store.connection() as db:
+                row = latest(db,document_id)
+                if not row or row['state'] != 'unknown':
+                    raise WarehouseError('Привязка доступна только при неизвестном результате отправки',409)
+                row = dict(row)
+            original = json.loads(row['body'])
+            client = self.service_getter().client
+            token = self.service_getter()._org_token(original['inn'])
+            response = await client.http.get(client._url('/api/v4/true-api/doc/'+remote_id+'/info'),
+                params={'pg':'radio','body':'true'},headers={'Authorization':'Bearer '+token},timeout=30)
+            if response.status_code != 200: raise WarehouseError('Не удалось получить документ из ЧЗ',502)
+            values = response.json()
+            if not isinstance(values,list) or len(values) != 1:
+                raise WarehouseError('ЧЗ вернул неоднозначный документ',409)
+            info = values[0]
+            body = info.get('body')
+            if isinstance(body,str): body = json.loads(body)
+            keys = ('inn','buyer_inn','action','action_date','document_number','document_date','document_type','primary_document_custom_name')
+            if (info.get('number') != remote_id or info.get('senderInn') != original['inn']
+                    or info.get('type') != 'LK_RECEIPT' or not isinstance(body,dict)
+                    or any(body.get(k) != original[k] for k in keys)
+                    or Counter((x.get('cis'),Decimal(str(x.get('product_cost')))) for x in body.get('products',[])) !=
+                       Counter((x['cis'],Decimal(str(x['product_cost']))) for x in original['products'])):
+                raise WarehouseError('Документ ЧЗ не совпадает с сохранёнными КМ, продавцом, покупателем или реквизитами',409)
+            self.update(row['id'],'accepted',remote_id=remote_id)
+            await self.poll(row['id'])
+            return self.view(document_id)
+
+    async def refresh(self, document_id):
+        job = self.view(document_id)['job']
+        if job: await self.poll(job['id'])
+        return self.view(document_id)
+
+    def start(self):
+        if not self.task or self.task.done(): self.task = asyncio.create_task(self.worker())
+
+    async def worker(self):
+        # A previous process may have dispatched before it stopped. Never replay.
+        with self.store_getter().connection(True) as db:
+            db.execute("UPDATE paper_withdrawals SET state='unknown',error='Сервис остановился во время отправки. Проверьте ЛК ЧЗ.',updated_at=? WHERE state='sending'",(now(),))
+        while True:
+            with self.store_getter().connection() as db:
+                ids = [r[0] for r in db.execute("SELECT id FROM paper_withdrawals WHERE state='accepted'")]
+            for job_id in ids:
+                try: await self.poll(job_id)
+                except Exception: LOG.exception('Withdrawal status poll failed: %s',job_id)
+            await asyncio.sleep(15)
+
+    async def aclose(self):
+        if self.task:
+            self.task.cancel()
+            try: await self.task
+            except asyncio.CancelledError: pass
+            self.task = None
