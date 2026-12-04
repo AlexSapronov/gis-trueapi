@@ -1,0 +1,14 @@
+[Unit]
+Description=Deliver completed GIS accounting XML files to MIND
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/mnt/mind-exceldata
+
+[Service]
+Type=oneshot
+User=gisapp
+Group=gisapp
+WorkingDirectory=/opt/gis-trueapi
+ExecStart=/usr/bin/python3 /opt/gis-trueapi/tools/deliver_accounting_exports.py --source /opt/gis-trueapi/data/accounting-exports --destination /mnt/mind-exceldata --ledger /opt/gis-trueapi/data/.accounting-delivery.sqlite3
+TimeoutStartSec=90
+UMask=0077

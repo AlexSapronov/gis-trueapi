@@ -1,0 +1,11 @@
+[Unit]
+Description=MIND ExcelData SMB share for accounting XML
+Wants=network-online.target
+After=network-online.target
+
+[Mount]
+What=//MIND/ExcelData
+Where=/mnt/mind-exceldata
+Type=cifs
+Options=credentials=/etc/gis-mind.credentials,uid=gisapp,gid=gisapp,file_mode=0660,dir_mode=0770,vers=3.0,nosuid,nodev
+TimeoutSec=20
