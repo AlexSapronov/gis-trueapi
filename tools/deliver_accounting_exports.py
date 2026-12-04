@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
 LOG = logging.getLogger(__name__)
@@ -77,6 +78,17 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest() if hasattr(hashlib, 'file_digest') else hashlib.sha256(stream.read()).hexdigest()
 
 
+def has_records(path):
+    """Use actual Item records, not file size or an untrusted Count attribute."""
+    found = False
+    with path.open('rb') as stream:
+        for _, element in ET.iterparse(stream):
+            if element.tag == 'Item':
+                found = True
+            element.clear()
+    return found
+
+
 @contextmanager
 def delivery_lock(ledger):
     ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -99,7 +111,7 @@ def deliver(folder, destination, ledger):
                 raise ValueError('Use a separate delivery ledger for a different destination')
             db.execute('INSERT OR IGNORE INTO settings VALUES(1,?)', (target,))
             db.commit()
-            sent, waiting = 0, 0
+            sent, waiting, empty = 0, 0, 0
             # Preserve FIFO within each stream: an inventory delta must not
             # overtake a failed full export. The other stream can still proceed.
             blocked = set()
@@ -114,6 +126,12 @@ def deliver(folder, destination, ledger):
                 temporary = None
                 try:
                     sha = digest(source)
+                    if not has_records(source):
+                        db.execute('INSERT INTO delivered VALUES(?,?,?)', (key, sha, name))
+                        db.commit()
+                        empty += 1
+                        LOG.info('Skipped empty XML %s (%s)', name, key)
+                        continue
                     target_file = destination / name
                     if target_file.exists() and digest(target_file) != sha:
                         LOG.warning('Waiting for consumption of %s: a different XML already uses this name', name)
@@ -136,7 +154,7 @@ def deliver(folder, destination, ledger):
                     db.commit()
                     sent += 1
                     LOG.info('Delivered %s (%s)', name, key)
-                except OSError:
+                except (OSError, ET.ParseError):
                     LOG.exception('Could not deliver %s; it will be retried', key)
                     blocked.add(stream)
                     waiting += 1
@@ -146,7 +164,7 @@ def deliver(folder, destination, ledger):
                             temporary.unlink(missing_ok=True)
                         except OSError:
                             LOG.warning('Could not remove temporary file %s', temporary)
-            LOG.info('Delivery complete: %d delivered, %d waiting', sent, waiting)
+            LOG.info('Delivery complete: %d delivered, %d waiting, %d empty skipped', sent, waiting, empty)
             return sent, waiting
 
 
