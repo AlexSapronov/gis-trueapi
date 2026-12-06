@@ -286,3 +286,14 @@ async def test_duplicate_ki_across_warehouse_tasks_blocks_both_invoices(store,sv
 def test_financial_rounding_preserves_even_small_totals():
     from invoice_excel import split_totals
     assert sum(Decimal(str(x)) for x in split_totals(.01,[1,1,1]))==Decimal('.01')
+
+
+@pytest.mark.asyncio
+async def test_warehouse_only_reload_preserves_last_valid_accounting_association(store, svc):
+    doc_id, values = imported(store)
+    await ready(store, svc, doc_id)
+    report = import_bulk(store, excel(row(quantity=100)))
+    assert not report['results'][0]['accounting_links']
+    assert store.get(doc_id)['warehouse_state'] == 'packing_ready'
+    rows, problems = table(enrich_invoices(store, source(values)))
+    assert len(rows) == 3 and len(problems) == 1
