@@ -26,7 +26,7 @@ test('closing a tab preserves unsent scans and independent writers do not overwr
 function flushSandbox(response) {
   const current={id:'invoice'},queue=[{id:'a',code:'bad'},{id:'b',code:'good'}],removed=[];
   const context=vm.createContext({current,queue,flushing:false,queueError:false,
-    $:()=>({open:false}),pendingState(){},savePending(){},message(){},focus:{focus(){}},maybeReload(){},
+    $:()=>({open:false}),pendingState(){},savePending(){},message(){},focus:{focus(){}},maybeReload(){},WarehouseGuide:{signal(){}},
     acknowledgePending(){removed.push(queue.shift().id);},
     json:response,refresh:async()=>{current.scan_rejection={id:'reject'};}});
   vm.runInContext(source.slice(source.indexOf('  async function flush()'),source.indexOf('  function updateDuplicateActions()')),context);

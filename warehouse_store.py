@@ -151,6 +151,9 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
               id TEXT PRIMARY KEY,document_id TEXT NOT NULL REFERENCES warehouse_documents(id),version INTEGER NOT NULL,
               result_at TEXT NOT NULL,reported_at TEXT NOT NULL,message TEXT NOT NULL,snapshot TEXT NOT NULL,
               resolved_at TEXT,resolution TEXT);
+            CREATE TABLE IF NOT EXISTS warehouse_help_requests (
+              document_id TEXT NOT NULL,request_id TEXT NOT NULL,issue_id TEXT NOT NULL,body TEXT NOT NULL,
+              PRIMARY KEY(document_id,request_id));
             CREATE INDEX IF NOT EXISTS warehouse_issues_doc ON warehouse_issues(document_id,resolved_at);
             CREATE TABLE IF NOT EXISTS warehouse_returns (
               id TEXT PRIMARY KEY,document_id TEXT NOT NULL REFERENCES warehouse_documents(id),

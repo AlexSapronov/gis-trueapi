@@ -64,6 +64,10 @@
   async function request(path, options = {}) {
     const headers = {...options.headers};
     if (admin) headers['X-Admin-Request'] = '1';
+    else {
+      headers['X-Warehouse-Device']=WarehouseGuide.identity();
+      headers['X-Warehouse-Operator']=encodeURIComponent($('warehouse-operator')?.value || '');
+    }
     if (options.body && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(options.body);
     }
@@ -188,7 +192,7 @@
     const id=current.id, issue=selectedIssue.id;
     const data=await json(apiBase + '/documents/' + id + '/issues/' + issue + '/events' + (append && eventsBefore ? '?before=' + eventsBefore : ''));
     if (current?.id !== id || selectedIssue?.id !== issue) return;
-    const labels={hidden_from_warehouse:'Склад передал груз в упаковку',shipped:'Отмечена отгруженной',shipment_cancelled:'Признак отгрузки снят',policy_changed:'Правила отгрузки изменены',created:'Документ создан',started:'Операция запущена',reopened:'Возобновлена',codes_appended:'КМ дозагружены',scan_added:'КМ добавлен',scan_removed:'КМ удалён',edited:'Реквизиты изменены',check_started:'Проверка запущена',checked:'Проверка завершена',completed:'Документ завершён',deleted:'Документ удалён',restored:'Документ восстановлен',archived:'Документ отправлен в архив',unarchived:'Документ возвращён из архива',issue_reported:'Обращение отправлено',issue_resolved:'Обращение разобрано',invoice_synced:'Накладная обновлена из Excel',recipient_selected:'Выбран ИНН получателя',returned_to_warehouse:'Возвращён на склад',warehouse_return_acknowledged:'Склад прочитал ответ'};
+    const labels={help_requested:'Склад запросил помощь',hidden_from_warehouse:'Склад передал груз в упаковку',shipped:'Отмечена отгруженной',shipment_cancelled:'Признак отгрузки снят',policy_changed:'Правила отгрузки изменены',created:'Документ создан',started:'Операция запущена',reopened:'Возобновлена',codes_appended:'КМ дозагружены',scan_added:'КМ добавлен',scan_removed:'КМ удалён',edited:'Реквизиты изменены',check_started:'Проверка запущена',checked:'Проверка завершена',completed:'Документ завершён',deleted:'Документ удалён',restored:'Документ восстановлен',archived:'Документ отправлен в архив',unarchived:'Документ возвращён из архива',issue_reported:'Обращение отправлено',issue_resolved:'Обращение разобрано',invoice_synced:'Накладная обновлена из Excel',recipient_selected:'Выбран ИНН получателя',returned_to_warehouse:'Возвращён на склад',warehouse_return_acknowledged:'Склад прочитал ответ'};
     const html=data.events.map(e => `<details class="wh-code"><summary>${esc(stamp(e.created_at))} · ${e.actor === 'admin' ? 'Администратор' : e.actor === 'sales' ? 'Менеджер ОП' : e.actor === 'system' ? 'Система' : 'Склад'} · ${esc(labels[e.action] || e.action)}</summary><pre>${esc(JSON.stringify(e.details,null,2))}</pre></details>`).join('');
     if (append) $('issue-events').insertAdjacentHTML('beforeend',html); else $('issue-events').innerHTML=html;
     eventsBefore=data.next_before; $('events-more').hidden=!eventsBefore; $('events-title').hidden=false;
@@ -199,11 +203,11 @@
     const id=current.id, issue=await json(apiBase + '/documents/' + id + '/issues/' + issueId);
     if (current?.id !== id || (passive && caseDraft())) return;
     selectedIssue=issue; returnRequestId=null; eventsBefore=null;
-    const snap=issue.snapshot, result=snap.result, rawCodes=new Map(snap.scans.map(s=>[s.id,s.raw_code]));
+    const snap=issue.snapshot, result=snap.result || {rows:[],codes:[],missing:[]}, rawCodes=new Map(snap.scans.map(s=>[s.id,s.raw_code]));
     const rows=result.rows.filter(r => r.remaining !== 0).map(r => `<p>${esc(r.gtin)}: требуется ${r.required}, проверено ${r.actual}, осталось ${r.remaining}</p>`).join('');
     const codes=result.codes.map(c => `<details class="wh-code"><summary>${c.errors.length ? 'Ошибка · ' : ''}${esc(c.cis)}</summary><p>${esc(c.owner_name || c.owner_inn || '')} ${esc(c.status || '')} · ${c.quantity ?? 'Количество неизвестно'}</p><p class="wh-bad">${esc(c.errors.join('; '))}</p>${c.owner_warning ? `<p class="wh-stale">${esc(c.owner_warning)}</p>` : ''}<pre>${esc(rawCodes.get(c.scan_id) || '')}</pre></details>`).join('');
     const missing=renderMissingCodes(result.missing);
-    $('issue-detail').innerHTML=`<h4>Проверка от ${esc(stamp(issue.result_at))} · версия ${issue.version}</h4><p>${esc(issue.message || 'Без комментария')}</p><p class="${issue.resolved_at ? 'wh-good' : 'wh-bad'}">${issue.resolved_at ? 'Разобрано: ' + esc(issue.resolution) : 'Требует внимания'}</p>${(issue.returns || []).map(r=>`<div class="wh-reply-history"><b>Передано на склад · ${esc(stamp(r.created_at))}</b><p>${esc(r.message)}</p><small>${r.acknowledged_at ? 'Склад ознакомился: '+esc(stamp(r.acknowledged_at)) : 'Ожидает ознакомления склада'}</small></div>`).join('')}${rows}${missing}<details open><summary>Коды в обращении: ${snap.scans.length}</summary>${codes}</details>`;
+    $('issue-detail').innerHTML=`<h4>Проверка от ${esc(stamp(issue.result_at))} · версия ${issue.version}</h4><p>${esc(issue.message || 'Без комментария')}</p><p class="${issue.resolved_at ? 'wh-good' : 'wh-bad'}">${issue.resolved_at ? 'Разобрано: ' + esc(issue.resolution) : 'Требует внимания'}</p>${(issue.returns || []).map(r=>`<div class="wh-reply-history"><b>Передано на склад · ${esc(stamp(r.created_at))}</b><p>${esc(r.message)}</p><small>${r.acknowledged_at ? 'Склад ознакомился: '+esc(stamp(r.acknowledged_at)) : 'Ожидает ознакомления склада'}</small></div>`).join('')}${snap.help_context ? `<p>Неподтверждённых сканов на ТСД: ${snap.help_context.pending_count}</p><p class="wh-code">${esc(snap.help_context.pending_code)}</p>` : ''}${rows}${missing}<details open><summary>Коды в обращении: ${snap.scans.length}</summary>${codes}</details>`;
     $('resolve-form').hidden=false; $('resolve-issue').hidden=!!issue.resolved_at;
     $('return-warehouse').disabled=current.status!=='active'||!!current.deleted_at||current.runtime_settings?.values.return_to_warehouse===false;
     $('return-hint').textContent=$('return-warehouse').disabled ? 'Возврат недоступен. Проверьте, что документ в работе и функция включена в настройках.' : 'Комментарий будет виден складу. Сканирование доступно до и после возврата.';
@@ -510,7 +514,12 @@
     let state = d.checking ? 'Проверка выполняется…' : !result ? 'КМ накапливаются. Проверка не выполнялась.' : !d.check_current ? 'Данные предыдущей проверки. Состав или правила изменены, требуется повторная проверка.' : result.ok ? 'Проверено. Документ полностью совпадает.' : incompleteReceipt ? 'Приёмка ещё не заполнена. Продолжайте сканирование.' : 'Проверено. Есть расхождения.';
     if (!admin) {
       state = d.checking ? 'Проверяем КМ…' : !result ? '' : !d.check_current ? 'Есть изменения. Проверьте ещё раз.' : result.ok ? 'Всё совпадает.' : incompleteReceipt ? 'Продолжайте сканирование.' : 'Есть ошибки в КМ. Проверьте результат ниже.';
-      $('worker-org').textContent = d.org_name;
+      $('worker-org').textContent = d.org_name + (d.recipient_name || d.recipient_inn ? ' → '+(d.recipient_name || d.recipient_inn) : '');
+      const progress=WarehouseGuide.summary(d);
+      $('worker-quantity').textContent=`${progress.quantity} / ${progress.total} шт.`;
+      $('worker-verification').textContent=progress.pending ? `Ожидают проверки количества: ${progress.pending} упаковок` : progress.errors ? `Ошибочных упаковок: ${progress.errors}` : '';
+      $('last-scan').hidden=!progress.last;
+      $('last-scan').textContent=progress.last ? `Последний сохранённый КМ …${progress.last.tail} · ${progress.last.pn} · ${progress.last.quantity ?? 'количество уточняется'}${progress.last.quantity==null ? '' : ' шт.'} · ${progress.last.verified ? 'проверен' : 'ожидает проверки'}` : '';
       $('worker-plan').textContent = d.receipt_mode==='pn' ? `Позиций PN: ${d.lines.length}` : d.kind === 'receipt' ? `По документу: ${d.expected.length} КМ` : `Товаров: ${d.lines.length}`;
       $('product-count').textContent = `(${d.lines.length})`;
       $('doc-status').textContent = `Дата: ${d.date} · ${$('doc-status').textContent}`;
@@ -530,7 +539,7 @@
       const splitPanel = $('split-panel');
       if (splitPanel) {
         const splitCards = activeSplits.filter(split => split.state === 'ready_to_rescan').map(split => {
-          return '<p><a class="btn primary" href="/api/warehouse/documents/' + esc(d.id) + '/splits/' + esc(split.id) + '/labels.pdf">Напечатать КМ</a></p>';
+          return '<p>Отложите выбранную упаковку отдельно. Распределите товар по количеству на новых этикетках, наклейте их и отсканируйте каждую часть и остаток.</p><ul>'+split.expected_codes.map(item=>'<li>'+esc(item.role==='source' ? 'Остаток исходной упаковки' : 'Новая упаковка')+': '+esc(item.quantity)+' шт.</li>').join('')+'</ul><p><a class="btn primary" href="/api/warehouse/documents/' + esc(d.id) + '/splits/' + esc(split.id) + '/labels.pdf">Напечатать КМ</a></p>';
         }).join('');
         const gtdMessage = d.kind === 'shipment' && d.gtd_required
           ? '<p class="wh-split-gtd">' + esc(activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.')) + '</p>' : '';
@@ -557,6 +566,7 @@
     if (d.check_current && !d.checking && result?.ok && ownerWarnings) {
       state = `Количество совпадает. Расхождения по владельцу КМ: ${ownerWarnings}.`;
     }
+    if(!admin && d.warehouse_state==='packing_ready' && !['transfer','withdraw'].includes(d.marking_policy?.action)) state='Маркировка проверена. Ответственный должен выбрать сценарий покупателя перед передачей в упаковку.';
     if(!admin && d.warehouse_state==='checking') state='Проверяем КМ…';
     if(!admin && d.warehouse_state==='collecting' && d.check_current) state='Продолжайте сканирование КМ.';
     if(!admin && d.warehouse_state==='needs_check' && !(result?.codes.some(code=>code.errors.length))) state='Отгрузка требует проверки. Обратитесь к ответственному.';
@@ -623,7 +633,8 @@
         if (isolationTarget!==target) { $('isolation-confirm').checked=false; $('isolation-acknowledge').disabled=true; }
         isolationTarget=target;
         $('isolation-message').textContent=d.scan_rejection.message;
-        if (!$('isolation-dialog').open) $('isolation-dialog').showModal();
+        $('isolation-help').hidden=d.runtime_settings?.values.report_issues===false;
+        if (!$('isolation-dialog').open && !$('report-dialog').open) $('isolation-dialog').showModal();
       } else {
         isolationTarget=null;
         if ($('isolation-dialog').open) $('isolation-dialog').close();
@@ -633,8 +644,8 @@
       const features = d.runtime_settings?.values || {};
       $('report-message').required=!!features.report_comment_required;
       $('report-message').placeholder=features.report_comment_required ? 'Опишите расхождение' : 'Что нужно уточнить? Необязательно';
-      $('report-issue').hidden=!(features.report_issues!==false && d.status==='active' && d.check_current && d.result && !d.result.ok && !d.checking);
-      $('report-issue').disabled=!!d.reported_current_result; $('report-issue').textContent=d.reported_current_result ? 'Уже сообщено' : 'Сообщить ответственному';
+      $('report-issue').hidden=features.report_issues===false || !['active','completed'].includes(d.status) || !!d.shipped_at || !!d.archived_at;
+      $('report-issue').disabled=false; $('report-issue').textContent='Нужна помощь';
       updateDuplicateActions();
       updateCompletionPrompt();
       pendingState();
@@ -752,23 +763,24 @@
         if (current?.id !== documentId || queue !== pendingQueue) break;
         acknowledgePending();
         if (data.rejected) {
+          WarehouseGuide.signal('error');
           queueError = true; savePending();
           await refresh();
           break;
         }
         if (data.duplicate) {
-          duplicateTarget = {documentId:current.id, scanId:data.scan.id};
-          $('duplicate-info').textContent = `КМ: ${data.scan.cis}. Ранее отсканирован: ${stamp(data.scan.scanned_at)}`;
-          $('duplicate-error').textContent = '';
-          updateDuplicateActions();
-          $('duplicate').showModal();
-          message('Повторный КМ не добавлен. Исходный КМ сохранён.');
-          break;
-        } else message(data.validated ? 'КМ проверен по API и документу, сохранён' : 'КМ сохранён на сервере');
+          WarehouseGuide.signal('duplicate');
+          message('Этот КМ уже в документе. Повторно не учтён. Продолжайте сканирование.');
+          $('scan-feedback').className='wh-stale';
+        } else {
+          WarehouseGuide.signal('accepted');
+          message(data.validated ? 'КМ проверен по API и документу, сохранён' : 'КМ сохранён на сервере. Проверка ещё требуется.');
+        }
       }
       await refresh();
     } catch (e) {
       if (current?.id === documentId && queue === pendingQueue) {
+        WarehouseGuide.signal('error');
         message(e.message + '\nКод остался в очереди. Нажмите «Повторить отправку» или удалите неподтверждённый код.', true);
         queueError = true;
       }
@@ -873,6 +885,12 @@
   };
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
+    $('warehouse-device').textContent='ТСД: '+WarehouseGuide.identity();
+    try { $('warehouse-operator').value=localStorage.getItem('warehouse-operator') || ''; } catch (_) {}
+    $('warehouse-operator').onchange=()=>{try {localStorage.setItem('warehouse-operator',$('warehouse-operator').value);} catch (_) {}};
+    try { $('warehouse-sound').checked=localStorage.getItem('warehouse-sound')==='true'; } catch (_) {}
+    document.addEventListener('pointerdown',()=>WarehouseGuide.enableSound($('warehouse-sound').checked),{once:true});
+    $('warehouse-sound').onchange=()=>WarehouseGuide.enableSound($('warehouse-sound').checked);
     $('hide-packed-document').onclick=()=>action(async()=>{
       if(queue.length || flushing || input?.value) throw new Error('Сначала сохраните все ожидающие сканы.');
       const target=current;
@@ -902,12 +920,19 @@
       await json('/api/warehouse/documents/'+current.id+'/returns/'+b.dataset.ackReturn+'/acknowledge',{method:'POST'});
       await refresh(); message('Ответ прочитан. Можно продолжать работу.');focus?.focus();
     });};
-    $('report-issue').onclick=()=>{reportSnapshot={id:current.id,version:current.version,result_at:current.result_at};$('report-message').value='';$('report-dialog').showModal();};
-    $('report-cancel').onclick=()=>{$('report-dialog').close();reportSnapshot=null;focus?.focus();};
+    $('report-issue').onclick=()=>{reportSnapshot={id:current.id,version:current.version,revision:current.revision,request_id:WarehousePending.create('').id,pending_count:queue.length,pending_code:queue[0]?.code || input.value};$('report-message').value='';$('report-error').textContent='';$('isolation-dialog').close();$('report-dialog').showModal();};
+    $('isolation-help').onclick=()=>$('report-issue').click();
+    $('report-dialog').addEventListener('close',()=>{reportSnapshot=null;if(current?.scan_rejection)render();focus?.focus();});
+    $('report-cancel').onclick=()=>{$('report-dialog').close();reportSnapshot=null;render();focus?.focus();};
     $('report-form').onsubmit=e=>{e.preventDefault();action(async()=>{
       const report=reportSnapshot;if(!report)return;
-      const result=await json('/api/warehouse/documents/'+report.id+'/issues',{method:'POST',body:{version:report.version,result_at:report.result_at,message:$('report-message').value}});
+      try {
+      const result=await json('/api/warehouse/documents/'+report.id+'/help',{method:'POST',body:{version:report.version,revision:report.revision,request_id:report.request_id,pending_count:report.pending_count,pending_code:report.pending_code,reason:$('report-reason').value,message:$('report-message').value}});
       $('report-dialog').close();reportSnapshot=null;await refresh();message(result.duplicate?'Обращение уже отправлено':'Сообщено ответственному');focus?.focus();
+      } catch(e) {
+        $('report-error').textContent=e.message;
+        if(e.status===409) {await refresh(); if(current?.id===report.id) {report.version=current.version;report.revision=current.revision;}}
+      }
     });};
     input.addEventListener('input', () => { savePending(); pendingState(); maybeReload(); });
     const submitScan = () => { const code = input.value; input.value = ''; enqueue(code); };
@@ -934,7 +959,7 @@
       } catch (e) { $('complete-error').textContent = e.message; await refresh(); }
       finally { completionBusy = false; updateCompletionPrompt(); }
     });
-    $('scans').onclick = e => { const b = e.target.closest('[data-delete]'); if (b && confirm('Удалить ранее добавленный КМ из документа?')) action(async () => { await json('/api/warehouse/documents/' + current.id + '/scans/' + b.dataset.delete, {method:'DELETE'}); await refresh(); }); };
+    $('scans').onclick = e => { const b = e.target.closest('[data-delete]'); if (b && confirm('Изымите упаковку из сборки. Подтверждаете, что она физически изъята и её КМ нужно удалить из документа?')) action(async () => { await json('/api/warehouse/documents/' + current.id + '/scans/' + b.dataset.delete, {method:'DELETE'}); await refresh(); }); };
     window.addEventListener('beforeunload', e => { savePending(); if (queue.length || input.value) { e.preventDefault(); e.returnValue=''; } });
   } else {
     $('login').onsubmit = e => { e.preventDefault(); action(async () => {
