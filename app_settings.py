@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -23,6 +24,9 @@ class ApplicationSettings(BaseModel):
     auto_pn: bool = Field(True, title='Получать PN из True API', description='Автоматически дополнять PN моделью/артикулом при импорте и проверке отгрузки.')
     report_comment_required: bool = Field(False, title='Комментарий склада обязателен', description='При отправке обращения сотрудник должен описать расхождение.')
     strict_owner_default: bool = Field(True, title='Строгое соответствие организации по умолчанию', description='Только для новых отгрузок. В карточке документа правило можно изменить отдельно.')
+    check_on_scan_default: bool = Field(False, title='Проверять каждый скан в новых заданиях', description='Режим задаёт администратор. Приёмка по PN всегда проверяется сразу; для остальных заданий режим можно изменить в карточке администратором.')
+    worker_confirm_shipment_pn: bool = Field(False, title='Разрешать складу новые соответствия GTIN → PN в отгрузках', description='По умолчанию новые соответствия утверждает ответственный в карточке задания. Существующие соответствия продолжают применяться.')
+    owner_mismatch_until: str = Field('2026-12-10T00:00:00+03:00',max_length=40,title='Расхождения владельца: предупреждение до',description='Явный переходный период, ISO 8601 с часовым поясом. Пустое поле — всегда блокировать расхождения. По истечении срока неотгруженные задания требуют повторной проверки, включая завершённые.')
     receipt_default_org: str = Field('', max_length=12, title='Организация приёмки по умолчанию', description='Подставляется в новый шаблон и форму импорта. Организацию в файле не заменяет.')
     receipt_missing_codes_threshold: int = Field(20, ge=0, le=10000, title='Порог показа отсутствующих КМ при приёмке', description='Показывать список, только если отсутствующих КМ меньше этого числа. Общее количество видно всегда. 0 — всегда скрывать список.')
     shipment_statuses: list[Status] = Field(default_factory=lambda: ['INTRODUCED'], min_length=1, max_length=3, title='Допустимые статусы отгрузки', description='Для всех незавершённых отгрузок. После изменения потребуется повторная проверка.')
@@ -38,6 +42,14 @@ class ApplicationSettings(BaseModel):
         if len(set(value)) != len(value):
             raise ValueError('Статусы не должны повторяться')
         return sorted(value)
+
+    @field_validator('owner_mismatch_until')
+    @classmethod
+    def owner_expiry(cls,value):
+        if value:
+            date=datetime.fromisoformat(value)
+            if date.tzinfo is None:raise ValueError('Укажите дату с часовым поясом, например +03:00')
+        return value
 
 
 def defaults():
@@ -102,9 +114,10 @@ class RuntimeSettings:
                           (revision, ts, json.dumps(values, ensure_ascii=False)))
                 c.execute('INSERT INTO application_settings_history VALUES (?,?,?)',
                           (revision, ts, json.dumps(changes, ensure_ascii=False)))
-                if 'shipment_statuses' in changes:
-                    ids = [r['id'] for r in c.execute("SELECT id FROM warehouse_documents WHERE kind='shipment' AND status!='completed'")]
+                if 'shipment_statuses' in changes or 'owner_mismatch_until' in changes:
+                    ids = [r['id'] for r in c.execute("SELECT id FROM warehouse_documents WHERE kind='shipment' AND shipped_at IS NULL AND deleted_at IS NULL")]
                     for document_id in ids:
                         self._bump(c, document_id)
-                        self._event(c, document_id, 'policy_changed', {'settings_revision': revision, 'changes': changes['shipment_statuses']}, actor='admin')
+                        c.execute("UPDATE warehouse_documents SET status='active',completed_at=NULL WHERE id=? AND status='completed' AND archived_at IS NULL",(document_id,))
+                        self._event(c, document_id, 'policy_changed', {'settings_revision': revision, 'changes': changes}, actor='admin')
         return self.application_settings()

@@ -11,7 +11,7 @@ class WarehouseIssues:
         from warehouse_store import now
         from warehouse_actor import current_actor
         if actor=='warehouse' and current_actor.get():
-            details={**(details or {}),'operator_claim':current_actor.get()}
+            details={**(details or {}),'device_id':current_actor.get()['device']}
         c.execute('INSERT INTO warehouse_events(document_id,created_at,actor,action,details) VALUES(?,?,?,?,?)',
                   (document_id, now(), actor, action, json.dumps(details or {}, ensure_ascii=False)))
 

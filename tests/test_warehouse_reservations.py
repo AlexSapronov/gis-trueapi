@@ -56,7 +56,7 @@ async def test_handoff_keeps_reservation_but_shipping_releases_it(store,svc):
     current=store.complete(first['id'])
     with pytest.raises(WarehouseError):
         store.add_scan(second['id'],scan_data(code()))
-    store.set_shipped(first['id'],current['version'],current['revision'],True)
+    store.set_shipped(first['id'],current['version'],current['revision'],True,override_reason='Фактическая отгрузка по бумажной накладной')
     store.add_scan(second['id'],scan_data(code()))
     shipped=store.get(first['id'])
     with pytest.raises(WarehouseError):

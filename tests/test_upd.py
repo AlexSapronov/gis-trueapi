@@ -96,7 +96,7 @@ def test_same_dt_one_row_and_crypto_not_exported():
 
 @pytest.mark.asyncio
 async def test_owner_warning_shipment_reconciles_and_exports_codes(monkeypatch, tmp_path):
-    monkeypatch.setattr(warehouse_store, 'shipment_owner_warning_active', lambda: True)
+    monkeypatch.setattr(warehouse_store, 'shipment_owner_warning_active', lambda *args: True)
     monkeypatch.setitem(registry._orgs, ORG, Organization(inn=ORG, name='Продавец'))
     tokens = FileTokenStore(tmp_path / 'tokens.json')
     tokens.set(ORG, 'token')

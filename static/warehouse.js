@@ -44,6 +44,7 @@
     return dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty()
       || (admin && $('division-organizations').value !== $('division-organizations').defaultValue)
       || batchUpd?.hasDraft() || scanLabels?.hasDraft() || gtdBusy || kmReport?.uploading || gtdExcel?.uploading || gtdExcel?.catalogBusy || updEditor?.hasDraft()
+      || (admin && ($('approval-gtin')?.value || $('shipment-override-reason')?.value))
       || (admin && ['import-file','import-number','import-date','bulk-shipment-file','bulk-gtd-file','marking-policy-file','append-codes-file','gtd-code','km-report-file','gtd-excel-file','gtd-catalog-file']
         .some(id => !!$(id)?.value));
   }
@@ -66,7 +67,6 @@
     if (admin) headers['X-Admin-Request'] = '1';
     else {
       headers['X-Warehouse-Device']=WarehouseGuide.identity();
-      headers['X-Warehouse-Operator']=encodeURIComponent($('warehouse-operator')?.value || '');
     }
     if (options.body && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(options.body);
@@ -373,7 +373,8 @@
     });
     const header = '<div class="wh-list-columns" aria-hidden="true"><span>Накладная / дата</span><span>Организация / получатель</span><span>Статус</span><span>Считано</span><span></span></div>';
     if (admin) updateFlarpSelection();
-    const html = documents.length ? header + documents.map(d => {
+    const html = documents.length ? header + documents.map(original => {
+      const d=admin ? original : {...original,open_issues:original.workflow_features?.reports===false ? 0 : original.open_issues,pending_returns:original.workflow_features?.returns===false ? 0 : original.pending_returns};
       const badge = d.deleted_at ? 'В корзине' : status(d);
       const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? d.date.split('-').reverse().join('.') : d.date;
       const select = admin ? `<label class="wh-export-select"><input type="checkbox" data-export-select="${esc(d.id)}" aria-label="Выбрать накладную ${esc(d.number)}" ${flarpSelected.has(d.id) ? 'checked' : ''} ${d.deleted_at || (d.kind !== 'shipment' && !d.scan_count) ? 'disabled' : ''}></label>` : '';
@@ -491,12 +492,13 @@
     paperWithdrawal?.update(current);
     if (!current) return;
     const d = current, result = d.result;
-    const incompleteReceipt = d.kind === 'receipt' && (result?.missing.length > 0 || (d.receipt_mode==='pn' && result?.rows.some(row=>row.remaining>0))) && !result.codes.some(c => c.errors.length);
+    const workflow=admin ? {reports:true,returns:true} : d.workflow_features || {reports:true,returns:true};
+    const incompleteReceipt = d.kind === 'receipt' && (result?.missing.length > 0 || (d.receipt_mode==='pn' && result?.rows.some(row=>row.remaining>0))) && !result.codes.some(c => c.errors.length && !c.verification_pending);
     $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':(d.warehouse_state || d.status);
     if(!admin) $('hide-packed-document').hidden=d.warehouse_state!=='packing_ready' || !!d.worker_hidden_at || !!d.checking;
     if(!admin) {
-      $('hide-packed-document').disabled=!['transfer','withdraw'].includes(d.marking_policy?.action);
-      $('hide-packed-document').title=$('hide-packed-document').disabled ? 'Для покупателя нужно выбрать передачу КМ или вывод из оборота' : '';
+      $('hide-packed-document').disabled=!d.packing_allowed;
+      $('hide-packed-document').title=d.unmarked_pending ? 'Подтвердите фактическое количество прочего товара' : $('hide-packed-document').disabled ? 'Для покупателя нужно выбрать передачу КМ или вывод из оборота' : '';
     }
     if(!admin) { $('warehouse-stage').textContent=d.warehouse_status || ''; $('warehouse-stage').dataset.status=d.warehouse_state || ''; $('warehouse-stage').hidden=!d.warehouse_status; }
     if(!admin && d.status==='completed' && $('complete-dialog').open) $('complete-dialog').close();
@@ -562,28 +564,31 @@
       }
       $('check-state').textContent = state;
     }
+    const verificationPending=result?.codes.filter(code=>code.verification_pending).length || 0;
     const ownerWarnings = result?.owner_mismatch_warnings || 0;
     if (d.check_current && !d.checking && result?.ok && ownerWarnings) {
       state = `Количество совпадает. Расхождения по владельцу КМ: ${ownerWarnings}.`;
     }
     if(!admin && d.warehouse_state==='packing_ready' && !['transfer','withdraw'].includes(d.marking_policy?.action)) state='Маркировка проверена. Ответственный должен выбрать сценарий покупателя перед передачей в упаковку.';
+    if(!admin && d.unmarked_pending && d.check_current && d.result?.ok) state='Маркировка проверена. Подтвердите фактическое количество прочего товара.';
     if(!admin && d.warehouse_state==='checking') state='Проверяем КМ…';
     if(!admin && d.warehouse_state==='collecting' && d.check_current) state='Продолжайте сканирование КМ.';
     if(!admin && d.warehouse_state==='needs_check' && !(result?.codes.some(code=>code.errors.length))) state='Отгрузка требует проверки. Обратитесь к ответственному.';
+    if(!admin && verificationPending && !d.checking) state='Проверка ЧЗ временно недоступна. КМ сохранены. Повторите проверку после восстановления доступа.';
     $('check-state').textContent = state;
     $('check-state').className = 'wh-check-state ' + (!d.check_current || d.checking || incompleteReceipt || (result?.ok && ownerWarnings) ? 'wh-stale' : result?.ok ? 'wh-good' : 'wh-bad');
-    if(!admin && ['collecting','checking','waiting_invoice','split_required','waiting_codes','rescan_codes'].includes(d.warehouse_state)) $('check-state').className='wh-check-state wh-stale';
-    $('warehouse-replies').innerHTML=(d.warehouse_replies || []).map(r=>`<section class="wh-reply"><span class="wh-eyebrow">Ответственный ответил · ${esc(stamp(r.created_at))}</span><h3>${admin?'Ответ передан на склад':'Можно продолжать работу'}</h3><p>${esc(r.message)}</p>${admin?'<small>Ожидает ознакомления склада</small>':`<button class="btn primary" data-ack-return="${esc(r.id)}">${d.status==='active'?'Продолжить работу':'Ответ прочитан'}</button>`}</section>`).join('');
-    $('issue-state').textContent = d.open_issues ? '⚠ Сообщено ответственному · открытых обращений: ' + d.open_issues : (d.issue_count ? 'Обращения разобраны' : '');
+    if(!admin && (verificationPending || ['collecting','checking','waiting_invoice','split_required','waiting_codes','rescan_codes'].includes(d.warehouse_state))) $('check-state').className='wh-check-state wh-stale';
+    $('warehouse-replies').innerHTML=(workflow.returns ? d.warehouse_replies || [] : []).map(r=>`<section class="wh-reply"><span class="wh-eyebrow">Ответственный ответил · ${esc(stamp(r.created_at))}</span><h3>${admin?'Ответ передан на склад':'Можно продолжать работу'}</h3><p>${esc(r.message)}</p>${admin?'<small>Ожидает ознакомления склада</small>':`<button class="btn primary" data-ack-return="${esc(r.id)}">${d.status==='active'?'Продолжить работу':'Ответ прочитан'}</button>`}</section>`).join('');
+    $('issue-state').textContent = !workflow.reports ? '' : d.open_issues ? '⚠ Сообщено ответственному · открытых обращений: ' + d.open_issues : (d.issue_count ? 'Обращения разобраны' : '');
     $('actual-label').textContent = d.kind === 'shipment' ? 'Собрано' : 'Принято';
     renderLines();
     renderScans();
-    $('check-errors').innerHTML = result ? (result.codes.some(c => c.errors.length) ? `<p class="wh-bad">Ошибочных КМ: ${result.codes.filter(c => c.errors.length).length}. Причины и владелец указаны в общем списке КМ ниже.</p>` : '') + (ownerWarnings ? `<p class="wh-stale">Расхождения по владельцу: ${ownerWarnings} КМ. Владельцы указаны в общем списке КМ.</p>` : '') + (result.warnings || []).map(w => `<p class="wh-stale">${esc(w)}</p>`).join('') + renderMissingCodes(result.missing) : '';
+    $('check-errors').innerHTML = result ? (result.codes.some(c => c.errors.length && !c.verification_pending) ? `<p class="wh-bad">Ошибочных КМ: ${result.codes.filter(c => c.errors.length && !c.verification_pending).length}. Причины и владелец указаны в общем списке КМ ниже.</p>` : '') + (ownerWarnings ? `<p class="wh-stale">Расхождения по владельцу: ${ownerWarnings} КМ. Владельцы указаны в общем списке КМ.</p>` : '') + (result.warnings || []).map(w => `<p class="wh-stale">${esc(w)}</p>`).join('') + renderMissingCodes(result.missing) : '';
     if (!admin) {
-      const errors = result?.codes.filter(c => c.errors.length).length || 0;
+      const errors = result?.codes.filter(c => c.errors.length && !c.verification_pending).length || 0;
       const missing = result?.missing.length || 0;
       $('worker-result').hidden = !result;
-      $('worker-result-label').textContent = !d.check_current ? 'Предыдущая проверка' : errors ? `Ошибочные КМ: ${errors}` : missing ? `Ещё не считано: ${missing} КМ` : 'Результат проверки';
+      $('worker-result-label').textContent = !d.check_current ? 'Предыдущая проверка' : verificationPending ? `Ожидают проверки ЧЗ: ${verificationPending} КМ` : errors ? `Ошибочные КМ: ${errors}` : missing ? `Ещё не считано: ${missing} КМ` : 'Результат проверки';
       const resultKey = d.id + ':' + d.result_at;
       if (workerResultSeen !== resultKey) { $('worker-result').open = !!(errors || ownerWarnings); workerResultSeen = resultKey; }
       if (errors) $('check-errors').insertAdjacentHTML('afterbegin', `<button class="btn wh-danger" data-show-errors>Показать ошибочные КМ (${errors})</button>`);
@@ -596,7 +601,14 @@
       $('append-codes-form').querySelector('button').disabled = !!d.checking || dirty;
       $('mark-shipped').hidden = d.kind !== 'shipment' || !!d.deleted_at;
       $('mark-shipped').textContent = d.shipped_at ? 'Снять признак отгрузки' : 'Отметить отгруженной';
-      $('mark-shipped').disabled = !!d.checking || !!d.split_locked;
+      $('mark-shipped').disabled = !!d.checking || !!d.split_locked || (!d.shipped_at && !d.shipping_allowed);
+      $('shipment-override').hidden=d.kind!=='shipment' || !!d.shipped_at || !!d.archived_at || !!d.deleted_at || !!d.split_locked;
+      $('shipment-pn-approval').hidden=d.kind!=='shipment' || d.status!=='active' || !!d.split_locked || !!d.deleted_at || !!d.archived_at;
+      $('approved-pn-bindings').innerHTML=(d.approved_pn_bindings || []).map(item=>'<p>'+esc(item.gtin)+' → '+esc(item.pn)+'</p>').join('');
+      const targets=d.lines.filter(line=>line.gtin && line.pn).map(line=>'<option value="'+esc(line.gtin)+'">'+esc(line.pn)+' · '+esc(line.gtin)+'</option>').join('');
+      if($('approval-target').dataset.options!==targets) {$('approval-target').innerHTML='<option value="">Выберите PN…</option>'+targets;$('approval-target').dataset.options=targets;}
+      $('check-on-scan').checked=!!d.check_on_scan;
+      $('check-on-scan').disabled=d.receipt_mode==='pn' || d.status!=='active' || !!d.split_locked || !!d.checking;
       $('start').hidden = !!d.shipped_at || d.status !== 'draft' || d.awaiting_invoice_inn; $('reopen').hidden = !!d.shipped_at || d.status !== 'completed' || !!d.archived_at;
       $('legacy-recipient-hint').hidden = !d.awaiting_invoice_inn || !!d.deleted_at || !!d.archived_at;
       $('export').hidden = d.status !== 'completed' || d.kind !== 'shipment';
@@ -622,10 +634,20 @@
 
       }
     } else {
+      $('scan-form').hidden=(d.status!=='active' || d.warehouse_state==='packing_ready') && !queue.length && !input.value;
+      if(d.check_current && d.result?.ok && $('scan-feedback').textContent==='КМ сохранён на сервере. Проверка ещё требуется.') $('scan-feedback').textContent='Маркировка проверена.';
       input.disabled = d.status !== 'active' || d.warehouse_state==='packing_ready' || (d.split_locked && !d.split_rescan_allowed);
       input.disabled = input.disabled || !!d.scan_rejection || selectingSplit || scanSettingsSaving;
       $('check-on-scan').checked = !!d.check_on_scan;
-      $('check-on-scan').disabled = d.receipt_mode==='pn' || d.status!=='active' || d.split_locked || !!d.scan_rejection || scanSettingsSaving;
+      $('check-on-scan').disabled=true;
+      $('scan-mode').textContent=d.check_on_scan ? 'Каждый КМ проверяется сразу. Режим задаёт администратор.' : 'КМ сохраняются для пакетной проверки. Режим задаёт администратор.';
+      const unmarked=d.lines.filter(line=>!line.gtin && line.line_id);
+      $('unmarked-confirmation').hidden=d.kind!=='shipment' || !d.unmarked_pending || !d.check_current || !d.result?.ok;
+      const physicalSignature=JSON.stringify([d.id,d.version]);
+      if($('unmarked-quantities').dataset.signature!==physicalSignature) {
+        $('unmarked-quantities').innerHTML=unmarked.map(line=>'<label>'+esc(line.pn)+' · требуется '+line.quantity+' шт.<input data-unmarked="'+esc(line.line_id)+'" type="number" min="1" step="1" required></label>').join('');
+        $('unmarked-quantities').dataset.signature=physicalSignature;
+      }
       const scanLabel=$('scan-form').querySelector('label');
       if (scanLabel) scanLabel.textContent=d.split_selection ? 'Считайте выбранный исходный КМ' : 'Сканируйте КМ';
       if (d.scan_rejection) {
@@ -886,8 +908,6 @@
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
     $('warehouse-device').textContent='ТСД: '+WarehouseGuide.identity();
-    try { $('warehouse-operator').value=localStorage.getItem('warehouse-operator') || ''; } catch (_) {}
-    $('warehouse-operator').onchange=()=>{try {localStorage.setItem('warehouse-operator',$('warehouse-operator').value);} catch (_) {}};
     try { $('warehouse-sound').checked=localStorage.getItem('warehouse-sound')==='true'; } catch (_) {}
     document.addEventListener('pointerdown',()=>WarehouseGuide.enableSound($('warehouse-sound').checked),{once:true});
     $('warehouse-sound').onchange=()=>WarehouseGuide.enableSound($('warehouse-sound').checked);
@@ -897,17 +917,12 @@
       await json('/api/warehouse/documents/'+target.id+'/hide-packed',{method:'POST',body:{version:target.version,revision:target.revision}});
       await returnToDocuments('Передано в упаковку. Накладная убрана из списка склада.');
     });
-    $('check-on-scan').onchange=()=>{
-      const documentId=current.id,enabled=$('check-on-scan').checked;
-      scanSettingsSaving=true; input.disabled=true; $('check-on-scan').disabled=true;
-      return action(async()=>{
-        try {
-          const updated=await json('/api/warehouse/documents/'+documentId+'/scan-settings',{
-            method:'POST',body:{enabled}});
-          if(current?.id===documentId) {current=updated; render();}
-        } finally {scanSettingsSaving=false; render(); await refresh();}
-      });
-    };
+    $('unmarked-form').onsubmit=e=>{e.preventDefault();action(async()=>{
+      if(queue.length || flushing || input.value)throw new Error('Сначала сохраните ожидающие сканы.');
+      const quantities=Object.fromEntries([...document.querySelectorAll('[data-unmarked]')].map(el=>[el.dataset.unmarked,Number(el.value)]));
+      current=await json('/api/warehouse/documents/'+current.id+'/confirm-unmarked',{method:'POST',body:{version:current.version,revision:current.revision,quantities}});
+      render();message('Количество прочего товара подтверждено.');
+    });};
     $('isolation-dialog').addEventListener('cancel',event=>event.preventDefault());
     $('isolation-confirm').onchange=()=>{ $('isolation-acknowledge').disabled=!$('isolation-confirm').checked; };
     $('isolation-acknowledge').onclick=()=>action(async()=>{
@@ -962,6 +977,22 @@
     $('scans').onclick = e => { const b = e.target.closest('[data-delete]'); if (b && confirm('Изымите упаковку из сборки. Подтверждаете, что она физически изъята и её КМ нужно удалить из документа?')) action(async () => { await json('/api/warehouse/documents/' + current.id + '/scans/' + b.dataset.delete, {method:'DELETE'}); await refresh(); }); };
     window.addEventListener('beforeunload', e => { savePending(); if (queue.length || input.value) { e.preventDefault(); e.returnValue=''; } });
   } else {
+    $('check-on-scan').onchange=()=>action(async()=>{
+      const target=current,enabled=$('check-on-scan').checked;
+      try {current=await json(apiBase+'/documents/'+target.id+'/scan-settings',{method:'POST',body:{enabled,version:target.version,revision:target.revision}});render();}
+      finally {await refresh();render();}
+    });
+    $('pn-approval-form').onsubmit=e=>{e.preventDefault();action(async()=>{
+      const target=current;
+      current=await json(apiBase+'/documents/'+target.id+'/pn-approval',{method:'POST',body:{version:target.version,revision:target.revision,gtin:$('approval-gtin').value,document_gtin:$('approval-target').value}});
+      $('approval-gtin').value='';render();message('Соответствие PN утверждено для этого задания.');
+    });};
+    $('shipment-override-form').onsubmit=e=>{e.preventDefault();action(async()=>{
+      const target=current;
+      if(!confirm('Зафиксировать уже состоявшуюся отгрузку с отклонениями? Причина будет сохранена в истории.'))return;
+      await json(apiBase+'/documents/'+target.id+'/shipped',{method:'POST',body:{version:target.version,revision:target.revision,shipped:true,override_reason:$('shipment-override-reason').value}});
+      $('shipment-override-reason').value='';await returnToDocuments('Фактическая отгрузка с отклонениями зафиксирована.');
+    });};
     $('login').onsubmit = e => { e.preventDefault(); action(async () => {
       await json('/api/admin/session', {method:'POST', body:{key:$('admin-key').value}});
       await authenticatedWorkspace();

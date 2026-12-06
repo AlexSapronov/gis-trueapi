@@ -27,11 +27,11 @@ def test_help_rejects_stale_snapshot_and_disabled_feature(store):
         store.request_help(doc['id'],doc['version'],doc['revision'],'other','','request')
 
 
-def test_help_records_device_and_operator_claim_in_audit(clients,store):
+def test_help_records_device_without_employee_login(clients,store):
     _,worker=clients;doc=document(store)
-    headers={'X-Warehouse-Device':'tsd-2','X-Warehouse-Operator':'%D0%98%D0%B2%D0%B0%D0%BD'}
+    headers={'X-Warehouse-Device':'tsd-2'}
     response=worker.post('/api/warehouse/documents/'+doc['id']+'/help',headers=headers,
         json={'version':doc['version'],'revision':doc['revision'],'reason':'connection','request_id':'request'})
     assert response.status_code==200,response.text
     event=store.issue_events(doc['id'],response.json()['id'])['events'][0]
-    assert event['details']['operator_claim']=={'device':'tsd-2','operator':'Иван'}
+    assert event['details']['device_id']=='tsd-2'

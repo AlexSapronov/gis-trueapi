@@ -10,12 +10,13 @@ import zipfile
 from upd_xml import parse_xml, parties, inspect_xml, decimal, check_document
 from upd_prepare import prepare_output
 from warehouse_store import WarehouseError
+from warehouse_status import attention_blocked
 
 
 def check_source(doc):
     check_document(doc)
     if (doc.get('archived_at') or doc.get('shipped_at') or doc.get('checking') or doc.get('split_locked')
-            or doc.get('scan_rejection') or doc.get('open_issues') or doc.get('pending_returns') or not doc['scans']
+            or doc.get('scan_rejection') or attention_blocked(doc) or not doc['scans']
             or (doc.get('gtd_required') and (doc.get('gtd_state')!='ready' or not (doc['result'].get('gtd') or {}).get('ok')))):
         raise WarehouseError('Отгрузка № '+doc['number']+' пока не готова к XML либо уже отгружена/архивирована',409)
 

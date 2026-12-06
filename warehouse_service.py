@@ -175,7 +175,7 @@ async def shipment_results(service, doc):
     marked = [line for line in doc['lines'] if line['gtin']]
     totals = {line['gtin']: 0 for line in marked}
     details, pns = [], {}
-    warn_on_owner_mismatch = warehouse_store.shipment_owner_warning_active()
+    warn_on_owner_mismatch = warehouse_store.shipment_owner_warning_active(policy.get('owner_mismatch_until'))
     for scan, r in zip(scans, results):
         reasons = []
         owner_mismatch = None
@@ -396,7 +396,8 @@ async def check_document(store, service, document_id):
                 result = receipt_results(doc)
             result['checked_at'] = datetime.now(timezone.utc).isoformat()
             result['policy'] = {'settings_revision': doc['runtime_settings']['revision'],
-                                'shipment_statuses': policy['shipment_statuses'], 'strict_owner': bool(doc['strict_owner'])}
+                                'shipment_statuses': policy['shipment_statuses'], 'strict_owner': bool(doc['strict_owner']),
+                                'owner_mismatch_until': policy['owner_mismatch_until']}
             checked=store.finish_check(document_id, check_id, check_version, result)
             if checked['can_complete'] and any(split.get('workflow') == 'selected' for split in checked['splits']):
                 return store.complete(document_id)
@@ -408,7 +409,7 @@ async def check_document(store, service, document_id):
 
 
 async def select_split_source(store, service, document_id, raw_code, selection_id, version):
-    check_id,doc=store.begin_check(document_id)
+    check_id,doc=store.begin_check(document_id,invalidate_result=False)
     try:
         selection=(doc.get('result') or {}).get('gtd',{}).get('selection')
         if (not doc['check_current'] or not selection or selection['id'] != selection_id or doc['version'] != version
@@ -445,6 +446,18 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
             return await add_pn_receipt_scan(store,service,doc,raw_code,pn_line_id)
         if doc.get('scan_rejection'):
             raise warehouse_store.WarehouseError('Подтвердите изъятие ошибочной позиции для проверки.',409,code='isolation_required')
+        if (doc['kind']=='shipment' and not doc['runtime_settings']['values']['worker_confirm_shipment_pn']):
+            try:parsed=scan_data(raw_code)
+            except warehouse_store.WarehouseError as exc:
+                if doc['check_on_scan']:return store.reject_scan(document_id,raw_code,exc.message)
+                raise
+            marked={line['gtin'] for line in doc['lines'] if line['gtin']}
+            remembered=store.remembered_shipment_pn(document_id,parsed['gtin'])
+            if parsed['gtin'] not in marked and not remembered:
+                raise warehouse_store.WarehouseError(f'GTIN {parsed["gtin"]} отсутствует в задании. Новое соответствие PN должен утвердить ответственный. '
+                    'Отложите упаковку отдельно и обратитесь к администратору.',409,code='pn_approval_required')
+            if document_gtin and parsed['gtin'] not in marked and remembered and document_gtin!=remembered['document_gtin']:
+                raise warehouse_store.WarehouseError('Используйте утверждённое ответственным соответствие PN.',409,code='pn_approval_required')
         if not doc['check_on_scan']:
             return store.add_scan(document_id,scan_data(raw_code),document_gtin,pn_confirmed)
         added = None

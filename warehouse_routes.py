@@ -83,6 +83,20 @@ class DocumentVersion(BaseModel):
 
 class ShipmentBody(DocumentVersion):
     shipped: bool
+    override_reason: str | None = Field(default=None,min_length=10,max_length=2000)
+
+
+class UnmarkedConfirmation(DocumentVersion):
+    quantities: dict[str,Annotated[int,Field(strict=True,ge=1)]] = Field(max_length=50000)
+
+
+class PnApproval(DocumentVersion):
+    gtin: str = Field(pattern=r'^[0-9]{14}$')
+    document_gtin: str = Field(pattern=r'^[0-9]{14}$')
+
+
+class AdminScanSettings(DocumentVersion):
+    enabled: bool
 
 
 class ShippedDocument(DocumentVersion):
@@ -218,8 +232,12 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @router.post('/api/warehouse/documents/{document_id}/scan-settings')
     def scan_settings(document_id: str, body: ScanSettingsBody):
+        raise WarehouseError('Режим проверки задаёт администратор в карточке задания.',403)
+
+    @router.post('/api/warehouse/documents/{document_id}/confirm-unmarked')
+    def confirm_unmarked(document_id: str,body: UnmarkedConfirmation):
         visible(document_id)
-        return store_getter().set_check_on_scan(document_id,body.enabled)
+        return store_getter().confirm_unmarked(document_id,**body.model_dump())
 
     @router.post('/api/warehouse/documents/{document_id}/rejections/{rejection_id}/acknowledge')
     def acknowledge_rejection(document_id: str, rejection_id: str, body: IsolationBody):
@@ -283,6 +301,14 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return store_getter().acknowledge_return(document_id,reply_id)
 
     admin = APIRouter(prefix='/api/admin/warehouse', dependencies=[Depends(auth)])
+
+    @admin.post('/documents/{document_id}/pn-approval')
+    def approve_pn(document_id: str,body: PnApproval):
+        return store_getter().approve_shipment_pn(document_id,**body.model_dump())
+
+    @admin.post('/documents/{document_id}/scan-settings')
+    def admin_scan_settings(document_id: str,body: AdminScanSettings):
+        return store_getter().set_check_on_scan(document_id,body.enabled,version=body.version,revision=body.revision)
 
     @admin.get('/marking-policies')
     def marking_policy_summary():
@@ -463,7 +489,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @admin.post('/documents/{document_id}/shipped')
     def mark_shipped(document_id: str, body: ShipmentBody):
-        return store_getter().set_shipped(document_id, body.version, body.revision, body.shipped)
+        return store_getter().set_shipped(document_id, body.version, body.revision, body.shipped,override_reason=body.override_reason)
 
     @admin.post('/documents/{document_id}/archive')
     def archive_document(document_id: str, body: ArchiveBody):

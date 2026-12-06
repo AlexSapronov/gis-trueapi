@@ -69,19 +69,12 @@ uvicorn.run(main.app,host='127.0.0.1',port=PORT,log_level='warning')
             worker=context.new_page();worker.on('pageerror',lambda error:errors.append(str(error)))
             worker.goto(base+'/warehouse?kind=shipment&doc='+doc_id)
             expect(worker.locator('#check-on-scan')).not_to_be_checked()
-            worker.evaluate('''() => {
-                const original=window.fetch.bind(window);
-                window.fetch=(url,options)=>String(url).includes('/scan-settings')
-                    ? new Promise((resolve,reject)=>setTimeout(()=>original(url,options).then(resolve,reject),700))
-                    : original(url,options);
-            }''')
-            worker.locator('#worker-device-settings summary').click()
-            with worker.expect_response(lambda response:'/scan-settings' in response.url and response.request.method=='POST'):
-                worker.locator('#check-on-scan').check()
-                expect(worker.locator('#wh-scan')).to_be_disabled()
-            expect(worker.locator('#check-on-scan')).to_be_enabled()
-            expect(worker.locator('#check-on-scan')).to_be_checked()
-            assert context.request.get(base+'/api/warehouse/documents/'+doc_id).json()['check_on_scan']
+            assert context.request.post(base+'/api/warehouse/documents/'+doc_id+'/scan-settings',data={'enabled':True}).status==403
+            snapshot=context.request.get(base+'/api/warehouse/documents/'+doc_id).json()
+            response=context.request.post(base+'/api/admin/warehouse/documents/'+doc_id+'/scan-settings',headers={'X-Admin-Request':'1'},data={'enabled':True,'version':snapshot['version'],'revision':snapshot['revision']})
+            assert response.ok,response.text()
+            expect(worker.locator('#check-on-scan')).to_be_disabled()
+            expect(worker.locator('#check-on-scan')).to_be_checked(timeout=10000)
             worker.locator('#wh-scan').evaluate('(input)=>input.value="garbage"')
             worker.locator('#wh-scan').press('Enter')
             expect(worker.locator('#isolation-dialog')).to_be_visible()

@@ -128,7 +128,7 @@ async def test_shared_accounting_number_lists_each_ready_unshipped_task_across_i
     store.upd_finish(doc2,upload,b'filled','filled.xml',[],{})
     assert {row[1] for row in queue(store,first)}=={'TASK1','TASK2','TASK3'}
     shipped=store.get(doc2)
-    store.set_shipped(doc2,shipped['version'],shipped['revision'],True)
+    store.set_shipped(doc2,shipped['version'],shipped['revision'],True,override_reason='Факт отгрузки подтверждён первичным документом')
     assert {row[1] for row in queue(store,other)}=={'TASK1','TASK3'}
 
 
@@ -160,7 +160,7 @@ async def test_download_endpoint_uses_current_database_state_and_requires_admin(
     assert response.status_code==200
     assert openpyxl.load_workbook(io.BytesIO(response.content)).worksheets[1].max_row==2
     shipped=store.get(doc_id)
-    store.set_shipped(doc_id,shipped['version'],shipped['revision'],True)
+    store.set_shipped(doc_id,shipped['version'],shipped['revision'],True,override_reason='Факт отгрузки подтверждён первичным документом')
     response=client.get(url,headers={'X-Admin-Key':'test-admin'})
     assert openpyxl.load_workbook(io.BytesIO(response.content)).worksheets[1].max_row==1
 
@@ -191,7 +191,7 @@ async def test_all_ready_tasks_are_repeated_in_any_report_until_marked_shipped(s
     store.hide_packed_from_worker(doc1,current['version'],current['revision'])
     assert {row[2] for row in queue(store,second)}=={'1','2'}
     current=store.get(doc1)
-    store.set_shipped(doc1,current['version'],current['revision'],True)
+    store.set_shipped(doc1,current['version'],current['revision'],True,override_reason='Факт отгрузки подтверждён первичным документом')
     assert {row[2] for row in queue(store,first)}=={'2'}
     current=store.get(doc1)
     store.set_shipped(doc1,current['version'],current['revision'],False)

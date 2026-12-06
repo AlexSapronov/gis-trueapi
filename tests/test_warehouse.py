@@ -181,7 +181,7 @@ def test_only_introduced_allowed(store, svc, status, ok):
                                                  (ORG2, False, False), ('7777777777', False, True),
                                                  (None, False, False)])
 def test_owner_policy(store, svc, monkeypatch, during_window, owner, strict, mismatch):
-    monkeypatch.setattr(warehouse_store, 'shipment_owner_warning_active', lambda: during_window)
+    monkeypatch.setattr(warehouse_store, 'shipment_owner_warning_active', lambda *args: during_window)
     d = document(store)
     d = store.edit(d['id'], d['version'], strict_owner=strict)
     add(store, d)
@@ -293,8 +293,8 @@ def test_scan_rejects_unplanned_gtin_without_changing_current_check(clients, sto
         events = c.execute('SELECT count(*) FROM warehouse_events').fetchone()[0]
     response = worker.post('/api/warehouse/documents/' + d['id'] + '/scans',
                            json={'code': code().replace(GTIN, '04646063126927')})
-    assert response.status_code == 422
-    assert response.json()['code'] == 'gtin_not_in_document'
+    assert response.status_code == (409 if kind=='shipment' else 422)
+    assert response.json()['code'] == ('pn_approval_required' if kind=='shipment' else 'gtin_not_in_document')
     assert '04646063126927' in response.json()['message']
     assert store.get(d['id']) == before
     with store.connection() as c:
@@ -1584,7 +1584,7 @@ async def test_runtime_verdict_applies_single_batch_but_never_masks_api_or_struc
 
 
 @pytest.mark.asyncio
-async def test_policy_change_invalidates_unfinished_shipment_preserves_receipt_and_completed(store, svc):
+async def test_policy_change_invalidates_unshipped_documents_preserves_receipt(store, svc):
     shipped = document(store); add(store, shipped)
     completed = await check_document(store, svc, shipped['id']); store.complete(shipped['id'])
     receipt = document(store, 'receipt'); add(store, receipt)
@@ -1605,8 +1605,8 @@ async def test_policy_change_invalidates_unfinished_shipment_preserves_receipt_a
     # APPLIED fixture has a different quantity, so do not loosen quantity matching.
     assert not checked['result']['codes'][0]['errors']
     assert store.get(receipt['id'])['check_current']
-    assert store.get(shipped['id'])['status'] == 'completed'
-    assert store.get(shipped['id'])['check_current']
+    assert store.get(shipped['id'])['status'] == 'active'
+    assert not store.get(shipped['id'])['check_current']
     assert len(checked['scans']) == 1
 
 
@@ -1947,7 +1947,7 @@ def test_admin_shipped_flag_hides_preserves_and_can_be_cleared(clients, store):
     admin,worker=clients
     d=document(store);add(store,d);d=store.get(d['id'])
     path='/api/admin/warehouse/documents/'+d['id']+'/shipped'
-    body={'version':d['version'],'revision':d['revision'],'shipped':True}
+    body={'version':d['version'],'revision':d['revision'],'shipped':True,'override_reason':'Фактическая отгрузка по бумажной накладной'}
     assert worker.post(path,json=body).status_code==403
     headers={'X-Admin-Key':'test-admin'}
     response=admin.post(path,headers=headers,json=body)
@@ -1975,7 +1975,7 @@ def test_shipped_invoice_reimport_cannot_reopen_or_change_scans(store):
     report=import_bulk(store,excel(row(invoice=8356430)))
     key=report['results'][0]['document_id'];d=store.get(key)
     add(store,d);d=store.get(key)
-    shipped=store.set_shipped(key,d['version'],d['revision'],True)
+    shipped=store.set_shipped(key,d['version'],d['revision'],True,override_reason='Фактическая отгрузка по бумажной накладной')
     report=import_bulk(store,excel(row(invoice=8356430,quantity=200)))
     assert report['results'][0]['status']=='skipped'
     assert store.get(key)==shipped
@@ -1998,7 +1998,7 @@ def test_shipped_flag_rejects_receipts_and_check_in_progress(store):
 def test_shipped_completed_document_keeps_exports_and_original_result(store,svc):
     d=document(store);add(store,d)
     asyncio.run(check_document(store,svc,d['id']));d=store.complete(d['id'])
-    shipped=store.set_shipped(d['id'],d['version'],d['revision'],True)
+    shipped=store.set_shipped(d['id'],d['version'],d['revision'],True,override_reason='Фактическая отгрузка по бумажной накладной')
     assert shipped['status']=='completed' and shipped['check_current']
     assert shipped['result']==d['result'] and shipped['completed_at']==d['completed_at']
     assert export_flarp(shipped) and export_shipment(shipped)
@@ -2006,9 +2006,14 @@ def test_shipped_completed_document_keeps_exports_and_original_result(store,svc)
     check_xml(shipped)
 
 
-def test_mass_shipped_admin_only_and_atomic_when_one_document_is_locked(clients,store):
+def test_mass_shipped_admin_only_and_atomic_when_one_document_is_locked(clients,store,svc):
     admin,worker=clients
-    docs=[document(store) for _ in range(2)]
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
+    docs=[]
+    for index in range(2):
+        d=document(store);add(store,d,code('INTRODUCEDQ100M'+str(index)))
+        asyncio.run(check_document(store,svc,d['id']))
+        docs.append(store.complete(d['id']))
     path='/api/admin/warehouse/documents/shipped'
     body={'documents':[{'document_id':d['id'],'version':d['version'],'revision':d['revision']} for d in docs]}
     assert worker.post(path,json=body).status_code==403
