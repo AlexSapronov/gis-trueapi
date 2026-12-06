@@ -44,7 +44,7 @@
     return dirty || caseDraft() || tokenDraft() || settingsEditor?.isDirty()
       || (admin && $('division-organizations').value !== $('division-organizations').defaultValue)
       || batchUpd?.hasDraft() || scanLabels?.hasDraft() || gtdBusy || kmReport?.uploading || gtdExcel?.uploading || gtdExcel?.catalogBusy || updEditor?.hasDraft()
-      || (admin && ($('approval-gtin')?.value || $('shipment-override-reason')?.value))
+      || (admin && $('approval-gtin')?.value)
       || (admin && ['import-file','import-number','import-date','bulk-shipment-file','bulk-gtd-file','marking-policy-file','append-codes-file','gtd-code','km-report-file','gtd-excel-file','gtd-catalog-file']
         .some(id => !!$(id)?.value));
   }
@@ -498,7 +498,7 @@
     if(!admin) $('hide-packed-document').hidden=d.warehouse_state!=='packing_ready' || !!d.worker_hidden_at || !!d.checking;
     if(!admin) {
       $('hide-packed-document').disabled=!d.packing_allowed;
-      $('hide-packed-document').title=d.unmarked_pending ? 'Подтвердите фактическое количество прочего товара' : $('hide-packed-document').disabled ? 'Для покупателя нужно выбрать передачу КМ или вывод из оборота' : '';
+      $('hide-packed-document').title=$('hide-packed-document').disabled ? 'Дождитесь успешной проверки КМ' : '';
     }
     if(!admin) { $('warehouse-stage').textContent=d.warehouse_status || ''; $('warehouse-stage').dataset.status=d.warehouse_state || ''; $('warehouse-stage').hidden=!d.warehouse_status; }
     if(!admin && d.status==='completed' && $('complete-dialog').open) $('complete-dialog').close();
@@ -569,8 +569,6 @@
     if (d.check_current && !d.checking && result?.ok && ownerWarnings) {
       state = `Количество совпадает. Расхождения по владельцу КМ: ${ownerWarnings}.`;
     }
-    if(!admin && d.warehouse_state==='packing_ready' && !['transfer','withdraw'].includes(d.marking_policy?.action)) state='Маркировка проверена. Ответственный должен выбрать сценарий покупателя перед передачей в упаковку.';
-    if(!admin && d.unmarked_pending && d.check_current && d.result?.ok) state='Маркировка проверена. Подтвердите фактическое количество прочего товара.';
     if(!admin && d.warehouse_state==='checking') state='Проверяем КМ…';
     if(!admin && d.warehouse_state==='collecting' && d.check_current) state='Продолжайте сканирование КМ.';
     if(!admin && d.warehouse_state==='needs_check' && !(result?.codes.some(code=>code.errors.length))) state='Отгрузка требует проверки. Обратитесь к ответственному.';
@@ -602,7 +600,6 @@
       $('mark-shipped').hidden = d.kind !== 'shipment' || !!d.deleted_at;
       $('mark-shipped').textContent = d.shipped_at ? 'Снять признак отгрузки' : 'Отметить отгруженной';
       $('mark-shipped').disabled = !!d.checking || !!d.split_locked || (!d.shipped_at && !d.shipping_allowed);
-      $('shipment-override').hidden=d.kind!=='shipment' || !!d.shipped_at || !!d.archived_at || !!d.deleted_at || !!d.split_locked;
       $('shipment-pn-approval').hidden=d.kind!=='shipment' || d.status!=='active' || !!d.split_locked || !!d.deleted_at || !!d.archived_at;
       $('approved-pn-bindings').innerHTML=(d.approved_pn_bindings || []).map(item=>'<p>'+esc(item.gtin)+' → '+esc(item.pn)+'</p>').join('');
       const targets=d.lines.filter(line=>line.gtin && line.pn).map(line=>'<option value="'+esc(line.gtin)+'">'+esc(line.pn)+' · '+esc(line.gtin)+'</option>').join('');
@@ -641,13 +638,6 @@
       $('check-on-scan').checked = !!d.check_on_scan;
       $('check-on-scan').disabled=true;
       $('scan-mode').textContent=d.check_on_scan ? 'Каждый КМ проверяется сразу. Режим задаёт администратор.' : 'КМ сохраняются для пакетной проверки. Режим задаёт администратор.';
-      const unmarked=d.lines.filter(line=>!line.gtin && line.line_id);
-      $('unmarked-confirmation').hidden=d.kind!=='shipment' || !d.unmarked_pending || !d.check_current || !d.result?.ok;
-      const physicalSignature=JSON.stringify([d.id,d.version]);
-      if($('unmarked-quantities').dataset.signature!==physicalSignature) {
-        $('unmarked-quantities').innerHTML=unmarked.map(line=>'<label>'+esc(line.pn)+' · требуется '+line.quantity+' шт.<input data-unmarked="'+esc(line.line_id)+'" type="number" min="1" step="1" required></label>').join('');
-        $('unmarked-quantities').dataset.signature=physicalSignature;
-      }
       const scanLabel=$('scan-form').querySelector('label');
       if (scanLabel) scanLabel.textContent=d.split_selection ? 'Считайте выбранный исходный КМ' : 'Сканируйте КМ';
       if (d.scan_rejection) {
@@ -917,12 +907,6 @@
       await json('/api/warehouse/documents/'+target.id+'/hide-packed',{method:'POST',body:{version:target.version,revision:target.revision}});
       await returnToDocuments('Передано в упаковку. Накладная убрана из списка склада.');
     });
-    $('unmarked-form').onsubmit=e=>{e.preventDefault();action(async()=>{
-      if(queue.length || flushing || input.value)throw new Error('Сначала сохраните ожидающие сканы.');
-      const quantities=Object.fromEntries([...document.querySelectorAll('[data-unmarked]')].map(el=>[el.dataset.unmarked,Number(el.value)]));
-      current=await json('/api/warehouse/documents/'+current.id+'/confirm-unmarked',{method:'POST',body:{version:current.version,revision:current.revision,quantities}});
-      render();message('Количество прочего товара подтверждено.');
-    });};
     $('isolation-dialog').addEventListener('cancel',event=>event.preventDefault());
     $('isolation-confirm').onchange=()=>{ $('isolation-acknowledge').disabled=!$('isolation-confirm').checked; };
     $('isolation-acknowledge').onclick=()=>action(async()=>{
@@ -986,12 +970,6 @@
       const target=current;
       current=await json(apiBase+'/documents/'+target.id+'/pn-approval',{method:'POST',body:{version:target.version,revision:target.revision,gtin:$('approval-gtin').value,document_gtin:$('approval-target').value}});
       $('approval-gtin').value='';render();message('Соответствие PN утверждено для этого задания.');
-    });};
-    $('shipment-override-form').onsubmit=e=>{e.preventDefault();action(async()=>{
-      const target=current;
-      if(!confirm('Зафиксировать уже состоявшуюся отгрузку с отклонениями? Причина будет сохранена в истории.'))return;
-      await json(apiBase+'/documents/'+target.id+'/shipped',{method:'POST',body:{version:target.version,revision:target.revision,shipped:true,override_reason:$('shipment-override-reason').value}});
-      $('shipment-override-reason').value='';await returnToDocuments('Фактическая отгрузка с отклонениями зафиксирована.');
     });};
     $('login').onsubmit = e => { e.preventDefault(); action(async () => {
       await json('/api/admin/session', {method:'POST', body:{key:$('admin-key').value}});

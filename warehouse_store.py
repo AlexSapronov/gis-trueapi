@@ -1143,10 +1143,6 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             if (d['kind']!='shipment' or d['warehouse_state']!='packing_ready'
                     or d['checking'] or d['shipped_at'] or d['archived_at']):
                 raise WarehouseError('Скрыть можно только накладную в статусе «Можно паковать»',409)
-            if (d.get('marking_policy') or {}).get('action') not in ('transfer','withdraw'):
-                raise WarehouseError('Для покупателя не выбран сценарий работы с КМ: передача или вывод из оборота. Уточните у менеджера.',409,code='marking_action_required')
-            if d['unmarked_pending']:
-                raise WarehouseError('Подтвердите фактическое количество немаркируемых позиций.',409,code='unmarked_confirmation_required')
             from warehouse_reservations import require_document_available
             require_document_available(c,d)
             if not d['worker_hidden_at']:
@@ -1154,7 +1150,7 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 self._event(c,document_id,'hidden_from_warehouse',actor='warehouse')
         return {'hidden':True}
 
-    def _set_shipped(self, c, document_id, version, revision, shipped, *, actor='admin',override_reason=None):
+    def _set_shipped(self, c, document_id, version, revision, shipped, *, actor='admin'):
         self._assert_split_unlocked(c, document_id)
         d = self._snapshot(c, document_id)
         if d['kind'] != 'shipment':
@@ -1168,20 +1164,17 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
         if shipped and d['archived_at']:
             raise WarehouseError('Сначала верните накладную из архива.',409)
         if shipped and not d['shipping_allowed']:
-            if not override_reason or len(override_reason.strip())<10:
-                raise WarehouseError('Отгрузка не готова: завершите проверку, разберите обращения, подтвердите прочий товар и сценарий покупателя. '
-                    'Если груз уже фактически отгружен, используйте отдельное действие с причиной отклонения.',409,code='shipment_not_ready')
+            raise WarehouseError('Отгрузка не готова: выполните актуальную проверку КМ через API без расхождений.',409,code='shipment_not_ready')
         from warehouse_reservations import require_document_available
         require_document_available(c,d)
         ts = now()
         c.execute('UPDATE warehouse_documents SET shipped_at=?,updated_at=?,revision=revision+1 WHERE id=?',
                   (ts if shipped else None, ts, document_id))
-        details={'override_reason':override_reason.strip(),'warehouse_state':d['warehouse_state']} if shipped and override_reason else {}
-        self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled',details,actor=actor)
+        self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled',actor=actor)
 
-    def set_shipped(self, document_id, version, revision, shipped, *, override_reason=None):
+    def set_shipped(self, document_id, version, revision, shipped):
         with self.connection(True) as c:
-            self._set_shipped(c, document_id, version, revision, shipped,override_reason=override_reason)
+            self._set_shipped(c, document_id, version, revision, shipped)
         return self.get(document_id)
 
     def set_shipped_many(self, documents):

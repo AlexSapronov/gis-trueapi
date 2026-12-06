@@ -1943,11 +1943,11 @@ def test_bulk_flarp_does_not_require_quantity_pn_or_completed_status(clients, st
     assert list(book.active.values)==[('InvoiceId','КМ'),(None,'01'+GTIN+'21INTRODUCEDQ100')]
 
 
-def test_admin_shipped_flag_hides_preserves_and_can_be_cleared(clients, store):
+def test_admin_shipped_flag_hides_preserves_and_can_be_cleared(clients, store, svc):
     admin,worker=clients
-    d=document(store);add(store,d);d=store.get(d['id'])
+    d=document(store);add(store,d);d=asyncio.run(check_document(store,svc,d['id']))
     path='/api/admin/warehouse/documents/'+d['id']+'/shipped'
-    body={'version':d['version'],'revision':d['revision'],'shipped':True,'override_reason':'Фактическая отгрузка по бумажной накладной'}
+    body={'version':d['version'],'revision':d['revision'],'shipped':True}
     assert worker.post(path,json=body).status_code==403
     headers={'X-Admin-Key':'test-admin'}
     response=admin.post(path,headers=headers,json=body)
@@ -1975,7 +1975,10 @@ def test_shipped_invoice_reimport_cannot_reopen_or_change_scans(store):
     report=import_bulk(store,excel(row(invoice=8356430)))
     key=report['results'][0]['document_id'];d=store.get(key)
     add(store,d);d=store.get(key)
-    shipped=store.set_shipped(key,d['version'],d['revision'],True,override_reason='Фактическая отгрузка по бумажной накладной')
+    # Legacy already-shipped records may predate successful API checks.
+    with store.connection(True) as c:
+        c.execute('UPDATE warehouse_documents SET shipped_at=? WHERE id=?',('2026-12-06T10:00:00+00:00',key))
+    shipped=store.get(key)
     report=import_bulk(store,excel(row(invoice=8356430,quantity=200)))
     assert report['results'][0]['status']=='skipped'
     assert store.get(key)==shipped
@@ -1998,7 +2001,7 @@ def test_shipped_flag_rejects_receipts_and_check_in_progress(store):
 def test_shipped_completed_document_keeps_exports_and_original_result(store,svc):
     d=document(store);add(store,d)
     asyncio.run(check_document(store,svc,d['id']));d=store.complete(d['id'])
-    shipped=store.set_shipped(d['id'],d['version'],d['revision'],True,override_reason='Фактическая отгрузка по бумажной накладной')
+    shipped=store.set_shipped(d['id'],d['version'],d['revision'],True)
     assert shipped['status']=='completed' and shipped['check_current']
     assert shipped['result']==d['result'] and shipped['completed_at']==d['completed_at']
     assert export_flarp(shipped) and export_shipment(shipped)

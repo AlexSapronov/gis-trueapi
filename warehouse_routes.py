@@ -83,11 +83,6 @@ class DocumentVersion(BaseModel):
 
 class ShipmentBody(DocumentVersion):
     shipped: bool
-    override_reason: str | None = Field(default=None,min_length=10,max_length=2000)
-
-
-class UnmarkedConfirmation(DocumentVersion):
-    quantities: dict[str,Annotated[int,Field(strict=True,ge=1)]] = Field(max_length=50000)
 
 
 class PnApproval(DocumentVersion):
@@ -233,11 +228,6 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @router.post('/api/warehouse/documents/{document_id}/scan-settings')
     def scan_settings(document_id: str, body: ScanSettingsBody):
         raise WarehouseError('Режим проверки задаёт администратор в карточке задания.',403)
-
-    @router.post('/api/warehouse/documents/{document_id}/confirm-unmarked')
-    def confirm_unmarked(document_id: str,body: UnmarkedConfirmation):
-        visible(document_id)
-        return store_getter().confirm_unmarked(document_id,**body.model_dump())
 
     @router.post('/api/warehouse/documents/{document_id}/rejections/{rejection_id}/acknowledge')
     def acknowledge_rejection(document_id: str, rejection_id: str, body: IsolationBody):
@@ -489,7 +479,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @admin.post('/documents/{document_id}/shipped')
     def mark_shipped(document_id: str, body: ShipmentBody):
-        return store_getter().set_shipped(document_id, body.version, body.revision, body.shipped,override_reason=body.override_reason)
+        return store_getter().set_shipped(document_id, body.version, body.revision, body.shipped)
 
     @admin.post('/documents/{document_id}/archive')
     def archive_document(document_id: str, body: ArchiveBody):
