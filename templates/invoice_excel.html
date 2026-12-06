@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>КИ в Excel</title>
+<link rel="stylesheet" href="/static/style.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/warehouse.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/admin.css?v={{ build_id }}">
+<script src="/static/theme.js?v={{ build_id }}"></script>
+<script defer src="/static/admin-nav.js?v={{ build_id }}"></script>
+<script defer src="/static/invoice-excel.js?v={{ build_id }}"></script>
+</head>
+<body class="warehouse-page" data-admin="true">
+<header class="wh-header"><div><span class="wh-eyebrow">Честный ЗНАК · Администрирование</span><h1>КИ в Excel</h1></div><button id="theme-btn" class="icon-btn" type="button" aria-label="Тема">☾</button></header>
+<main class="wh-main"><div class="admin-layout">
+{% include '_admin_nav.html' %}
+<div class="admin-content"><section class="wh-card">
+<h2>Заполнить накладные кодами</h2>
+<p>Загрузите бухгалтерские накладные XLSX. Коды берутся только из заданий в статусе «Можно паковать». На каждый скан создаётся строка с количеством товара и КИ.</p>
+<p>Результат можно загрузить повторно: заполненные КИ сохраняются, накладные, готовые к упаковке после предыдущей загрузки, дозаполняются. Если состав, ГТД или количество расходятся, накладная остаётся без новых КИ, а причины появляются на втором листе «Проблемы».</p>
+<form id="invoice-excel-form">
+<label for="invoice-excel-file">Исходный или ранее заполненный файл (.xlsx, до 10 МБ)</label>
+<input id="invoice-excel-file" name="file" type="file" accept=".xlsx" required>
+<button id="invoice-excel-submit" class="btn primary" type="submit">Заполнить и скачать</button>
+</form>
+<p id="invoice-excel-status" role="status" aria-live="polite"></p>
+<p id="invoice-excel-error" class="wh-bad" role="alert" hidden></p>
+<a id="invoice-excel-download" class="btn" hidden>Скачать результат повторно</a>
+</section></div></div></main>
+</body></html>

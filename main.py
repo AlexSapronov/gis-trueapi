@@ -416,3 +416,7 @@ from paper_withdrawal import PaperWithdrawals
 paper_withdrawals = PaperWithdrawals(lambda:warehouse, lambda:svc,
     enabled_getter=lambda:bool(settings.signer_token and settings.signer_thumbprint and not settings.is_mock))
 svc.paper_withdrawals = paper_withdrawals
+
+
+from invoice_excel_routes import install_invoice_excel
+install_invoice_excel(app, lambda: warehouse, templates)
