@@ -4,6 +4,7 @@
   const admin = document.body.dataset.admin === 'true';
   GisTheme.bind($('theme-btn'));
   let authenticated = false;
+  let flow = null;
   let listedDocuments = [];
   const flarpSelected = new Set();
   const viewKey = 'warehouse-document-view-' + (admin ? 'admin' : 'worker');
@@ -33,11 +34,14 @@
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const stamp = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
   const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.warehouse_status || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
-  function message(s, error = false) {
+  function message(s, error = false, code = '') {
     clearTimeout(noticeTimer);
     const target = !admin && current ? $('scan-feedback') : $('notice');
     $('notice').textContent = '';
-    target.textContent = s;
+    const help=!admin && current && error ? WarehouseGuide.explain(s,code) : null;
+    target.textContent=help ? [help.title,help.action].filter(Boolean).join('\n') : s;
+    if(!admin) {$('scan-diagnostics').hidden=!help?.detail;$('scan-diagnostics-text').textContent=help?.detail || '';}
+    flow?.render();
     target.className = error ? 'wh-bad' : 'wh-good';
   }
   function navigationDraft() {
@@ -60,7 +64,7 @@
     if (reveal && count) $('advanced-filters').open = true;
   }
   function maybeReload() {
-    if (pendingReload && !busy && !flushing && !queue.length && !input?.value && !navigationDraft() && !kmReport?.busy && !gtdExcel?.busy && !document.querySelector('dialog[open]')) location.reload();
+    if (pendingReload && !flow?.busy() && !busy && !flushing && !queue.length && !input?.value && !navigationDraft() && !kmReport?.busy && !gtdExcel?.busy && !document.querySelector('dialog[open]')) location.reload();
   }
   async function request(path, options = {}) {
     const headers = {...options.headers};
@@ -71,7 +75,9 @@
     if (options.body && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(options.body);
     }
-    const response = await fetch(path, {...options, headers, cache:'no-store'});
+    let response;
+    try {response=await fetch(path, {...options, headers, cache:'no-store'});}
+    catch(error) {error.code='network';throw error;}
     if (!response.ok) {
       let d; try { d = await response.json(); } catch (_) { d = {}; }
       if (admin && response.status === 403 && path !== '/api/admin/session') requireLogin();
@@ -91,7 +97,7 @@
     if(button?.dataset.busy==='true')return;
     if(button){button.dataset.busy='true';button.setAttribute('aria-busy','true');}
     busy++; $('busy-state').hidden=false;
-    try { return await fn(); } catch (e) { message(e.message || 'Ошибка соединения', true); }
+    try { return await fn(); } catch (e) { message(e.message || 'Ошибка соединения', true,e.code); }
     finally {
       if(button){delete button.dataset.busy;button.removeAttribute('aria-busy');}
       busy--; $('busy-state').hidden=!busy; maybeReload();
@@ -128,14 +134,21 @@
     if (queue.length && queueError && !flushing) {
       $('pending').innerHTML = `Ожидают сохранения: ${queue.length} <button class="btn" id="retry-pending">Повторить отправку</button> <button class="btn" id="discard-pending">Удалить первый неподтверждённый код</button>`;
       $('retry-pending').onclick = () => { queueError=false; flush(); };
-      $('discard-pending').onclick = () => { if (confirm('Удалить первый код из очереди? На сервер он не подтверждён.')) { acknowledgePending(); queueError = false; pendingState(); flush(); } };
+      $('discard-pending').onclick = () => { if (confirm('Удалить первый код из очереди? На сервер он не подтверждён.')) { const item=queue[0];acknowledgePending();flow?.record(item,{discarded:true}); queueError = false; pendingState(); flush(); } };
     } else $('pending').textContent = queue.length ? `Ожидают сохранения на сервере: ${queue.length}` : '';
     $('check').disabled = !current || current.status !== 'active' || current.split_locked || current.scan_rejection || current.checking || queue.length > 0 || flushing;
     $('complete').disabled = !current?.can_complete || queue.length > 0 || flushing || !!input.value;
+    flow?.render();
   }
   const settingsEditor = admin ? AdminSettings.create({json, action, message, onSaved:config=>{defaultReceiptOrg=config.runtime.values.receipt_default_org;}}) : null;
   const focus = input ? ScannerFocus.create({input, active:() => !!current && current.status === 'active' && (!current.split_locked || current.split_rescan_allowed) && current.warehouse_state !== 'packing_ready' && !current.scan_rejection && !selectingSplit && !scanSettingsSaving && !$('duplicate').open,
     submit:code => enqueue(code), resume:() => refresh()}) : null;
+
+  if (!admin) flow=WarehouseFlow.create({
+    getState:()=>({current,queue,flushing,queueError,kind,listedDocuments}),json,refresh,
+    openDocument:async doc=>{requireSavedNavigation();if(kind!==doc.kind){kind=doc.kind;loadFilters();}await open(doc.id);},
+    retryQueue:()=>{queueError=false;flush();},focusScan:()=>{input.focus({preventScroll:true});focus?.focus();}
+  });
 
   function caseDraft() { return admin && !!$('issue-resolution').value; }
   function filterValues() {
@@ -336,7 +349,7 @@
     } else if (section === 'settings') await settingsEditor.load();
     else if (section === 'token') await tokenStatus();
     else if (section === 'policies') await policyStatus();
-    $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';
+    $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';flow?.render();
     if (section === 'upd-batch') await batchUpd.resume(true);
     gtdExcel.resume();
     kmReport.resume();
@@ -353,7 +366,7 @@
     document.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('primary', b.dataset.kind === kind));
     listedDocuments = data.documents;
     if (admin) for (const d of listedDocuments) if (d.deleted_at || (d.kind !== 'shipment' && !d.scan_count)) flarpSelected.delete(d.id);
-    renderDocumentList();
+    renderDocumentList();flow?.render();
   }
   function renderDocumentList() {
     const container = $('document-list');
@@ -412,7 +425,8 @@
     $('mark-selected-shipped').disabled = !flarpSelected.size;
   }
 
-  async function returnToDocuments(text) {
+  async function returnToDocuments(text,done=null) {
+    flow?.afterDone(queue.length || input?.value ? null : done);
     if (!admin && current && (queue.length || input.value)) {
       savePending(); queue = []; input.value = '';
       text += ' Неподтверждённые сканы сохранены в браузере для этого документа.';
@@ -421,13 +435,13 @@
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     $('document').hidden = true; $('document-list').hidden = false;
     history.replaceState(null, '', location.pathname + '?kind=' + kind);
-    showSection(); await list(); message(text);
+    showSection(); await list(); message(text);flow?.focusList();
   }
   async function open(id) {
     if (queue.length || flushing || input?.value) { message('Сначала сохраните ожидающие КМ и завершите ввод.', true); return; }
     const d = await json(apiBase + '/documents/' + id);
     if (!admin && d.status === 'completed' && (d.kind==='receipt' || d.warehouse_visible===false)) { await returnToDocuments('Документ уже завершён. Выберите следующий документ.'); return; }
-    current = d; dirty = false; queue = []; queueError=false; section = 'documents'; selectedIssue=null; eventsBefore=null;
+    current = d;flow?.opened(d); dirty = false; queue = []; queueError=false; section = 'documents'; selectedIssue=null; eventsBefore=null;
     if (!admin) { workerResultSeen = null; $('composition-details').open = false; $('document-meta').open = false; $('scan-details').open = false; }
     scanLabels?.reset();
     $('scan-query').value=''; $('scan-errors-only').checked=false;
@@ -520,8 +534,6 @@
       const progress=WarehouseGuide.summary(d);
       $('worker-quantity').textContent=`${progress.quantity} / ${progress.total} шт.`;
       $('worker-verification').textContent=progress.pending ? `Ожидают проверки количества: ${progress.pending} упаковок` : progress.errors ? `Ошибочных упаковок: ${progress.errors}` : '';
-      $('last-scan').hidden=!progress.last;
-      $('last-scan').textContent=progress.last ? `Последний сохранённый КМ …${progress.last.tail} · ${progress.last.pn} · ${progress.last.quantity ?? 'количество уточняется'}${progress.last.quantity==null ? '' : ' шт.'} · ${progress.last.verified ? 'проверен' : 'ожидает проверки'}` : '';
       $('worker-plan').textContent = d.receipt_mode==='pn' ? `Позиций PN: ${d.lines.length}` : d.kind === 'receipt' ? `По документу: ${d.expected.length} КМ` : `Товаров: ${d.lines.length}`;
       $('product-count').textContent = `(${d.lines.length})`;
       $('doc-status').textContent = `Дата: ${d.date} · ${$('doc-status').textContent}`;
@@ -680,21 +692,21 @@
           const changed = signature(current) !== signature(next);
           current = next;
           if (!admin && next.status === 'completed' && (next.kind === 'receipt' || next.warehouse_visible === false)) {
-            await returnToDocuments('Документ завершён. Выберите следующий документ.');
+            await returnToDocuments('Документ завершён. Выберите следующий документ.',current);
           } else if (changed) {render(); if(admin&&selectedIssue&&!$('issues-panel').hidden)await openIssue(selectedIssue.id,true);}
         }
       } else await list();
-      $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';
+      $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';flow?.render();
     } catch (e) {
       if (e.status === 404 && current) {
         if (!admin) { input.disabled = true; $('check').disabled = true; $('complete').disabled = true; current.status = 'deleted'; $('report-issue').hidden=true; }
         else { current = null; dirty = false; history.replaceState(null, '', '/admin?kind=' + kind); showSection(); await list(); }
-        if (!admin) $('doc-status').textContent = e.message;
+        if (!admin && $('doc-status')) $('doc-status').textContent = e.message;
         message(e.message, true);
         $('connection').textContent = 'Документ недоступен'; $('connection').dataset.state='pending'; return;
       }
       if(e.status===403 && admin){$('connection').textContent='Сессия завершена — войдите снова';$('connection').dataset.state='pending';}
-      else {$('connection').textContent='Синхронизация недоступна: '+e.message;$('connection').dataset.state='offline';}
+      else {$('connection').textContent='Синхронизация недоступна: '+e.message;$('connection').dataset.state='offline';flow?.render();}
     }
   }
   function enqueue(code) {
@@ -750,7 +762,7 @@
     flushing = true; queueError = false; pendingState();
     try {
       while (queue.length && current?.id === documentId && queue === pendingQueue) {
-        let data;
+        let data;const pendingItem=queue[0];
         try {
           data = await json('/api/warehouse/documents/' + documentId + '/scans', {method:'POST', body:{code:queue[0].code,...(queue[0].mapping || {})}});
         } catch (e) {
@@ -769,11 +781,11 @@
             data = await json('/api/warehouse/documents/' + documentId + '/scans', {
               method:'POST', body:{code:queue[0].code,...queue[0].mapping}});
           } else {
-            acknowledgePending(); message(e.message, true); continue;
+            acknowledgePending();flow?.record(pendingItem,{discarded:true}); message(e.message, true); continue;
           }
         }
         if (current?.id !== documentId || queue !== pendingQueue) break;
-        acknowledgePending();
+        acknowledgePending();flow?.record(pendingItem,data);
         if (data.rejected) {
           WarehouseGuide.signal('error');
           queueError = true; savePending();
@@ -793,7 +805,7 @@
     } catch (e) {
       if (current?.id === documentId && queue === pendingQueue) {
         WarehouseGuide.signal('error');
-        message(e.message + '\nКод остался в очереди. Нажмите «Повторить отправку» или удалите неподтверждённый код.', true);
+        message(e.message + '\nКод остался в очереди. Нажмите «Повторить отправку» или удалите неподтверждённый код.', true,e.code);
         queueError = true;
       }
     } finally {
@@ -897,6 +909,7 @@
   };
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
+    $('worker-task-qr').onclick=()=>action(()=>download('/api/warehouse/documents/'+current.id+'/task-label.pdf','QR-задания.pdf'));
     $('warehouse-device').textContent='ТСД: '+WarehouseGuide.identity();
     try { $('warehouse-sound').checked=localStorage.getItem('warehouse-sound')==='true'; } catch (_) {}
     document.addEventListener('pointerdown',()=>WarehouseGuide.enableSound($('warehouse-sound').checked),{once:true});
@@ -905,7 +918,7 @@
       if(queue.length || flushing || input?.value) throw new Error('Сначала сохраните все ожидающие сканы.');
       const target=current;
       await json('/api/warehouse/documents/'+target.id+'/hide-packed',{method:'POST',body:{version:target.version,revision:target.revision}});
-      await returnToDocuments('Передано в упаковку. Накладная убрана из списка склада.');
+      await returnToDocuments('Передано в упаковку. Накладная убрана из списка склада.',target);
     });
     $('isolation-dialog').addEventListener('cancel',event=>event.preventDefault());
     $('isolation-confirm').onchange=()=>{ $('isolation-acknowledge').disabled=!$('isolation-confirm').checked; };
@@ -954,13 +967,14 @@
       completionBusy = true; updateCompletionPrompt();
       try {
         await json('/api/warehouse/documents/' + id + '/complete', {method:'POST'});
-        await returnToDocuments('Документ завершён. Выберите следующий документ.');
+        await returnToDocuments('Документ завершён. Выберите следующий документ.',current);
       } catch (e) { $('complete-error').textContent = e.message; await refresh(); }
       finally { completionBusy = false; updateCompletionPrompt(); }
     });
     $('scans').onclick = e => { const b = e.target.closest('[data-delete]'); if (b && confirm('Изымите упаковку из сборки. Подтверждаете, что она физически изъята и её КМ нужно удалить из документа?')) action(async () => { await json('/api/warehouse/documents/' + current.id + '/scans/' + b.dataset.delete, {method:'DELETE'}); await refresh(); }); };
     window.addEventListener('beforeunload', e => { savePending(); if (queue.length || input.value) { e.preventDefault(); e.returnValue=''; } });
   } else {
+    $('admin-task-qr').onclick=()=>action(()=>download(apiBase+'/documents/'+current.id+'/task-label.pdf','QR-задания.pdf'));
     $('check-on-scan').onchange=()=>action(async()=>{
       const target=current,enabled=$('check-on-scan').checked;
       try {current=await json(apiBase+'/documents/'+target.id+'/scan-settings',{method:'POST',body:{enabled,version:target.version,revision:target.revision}});render();}

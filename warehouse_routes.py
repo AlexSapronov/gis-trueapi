@@ -44,6 +44,12 @@ class ScanSettingsBody(BaseModel):
     enabled: bool
 
 
+class DocumentLookup(BaseModel):
+    code: str = Field(min_length=1,max_length=4096)
+    kind: Literal['receipt','shipment']
+    org_inn: str | None = Field(default=None,pattern=r'^(?:[0-9]{10}|[0-9]{12})$')
+
+
 class ScanLabelBody(BaseModel):
     pn: str | None = Field(default=None, max_length=1000)
     quantity: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
@@ -216,6 +222,20 @@ def install_warehouse(app, service_getter, store_getter, templates):
             doc = visible(document_id)
         return doc
 
+    @router.post('/api/warehouse/resolve-document')
+    def resolve_document(body: DocumentLookup):
+        from warehouse_lookup import resolve_document
+        return resolve_document(store_getter(),body.code,body.kind,body.org_inn)
+
+    @router.get('/api/warehouse/documents/{document_id}/task-label.pdf')
+    def task_label(document_id: str):
+        from warehouse_lookup import task_label_pdf
+        from warehouse_status import visible_to_worker
+        doc=visible(document_id)
+        if not visible_to_worker(doc):raise WarehouseError('Задание недоступно складу.',404)
+        return Response(task_label_pdf(doc),media_type='application/pdf',headers={
+            'Content-Disposition':"attachment; filename=warehouse-task-qr.pdf",'Cache-Control':'no-store'})
+
     @router.post('/api/warehouse/documents/{document_id}/hide-packed')
     def hide_packed(document_id: str, body: DocumentVersion):
         return store_getter().hide_packed_from_worker(document_id,body.version,body.revision)
@@ -291,6 +311,12 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return store_getter().acknowledge_return(document_id,reply_id)
 
     admin = APIRouter(prefix='/api/admin/warehouse', dependencies=[Depends(auth)])
+
+    @admin.get('/documents/{document_id}/task-label.pdf')
+    def admin_task_label(document_id: str):
+        from warehouse_lookup import task_label_pdf
+        return Response(task_label_pdf(store_getter().get(document_id)),media_type='application/pdf',headers={
+            'Content-Disposition':"attachment; filename=warehouse-task-qr.pdf",'Cache-Control':'no-store'})
 
     @admin.post('/documents/{document_id}/pn-approval')
     def approve_pn(document_id: str,body: PnApproval):
