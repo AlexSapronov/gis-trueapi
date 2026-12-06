@@ -37,6 +37,7 @@ def completed(store,number='WH1',quantities=(1,2),pn='PN',buyer=BUYER):
         recipient_inn=buyer,recipient_name='Покупатель'),[dict(gtin=GTIN,pn=pn,quantity=sum(quantities),pn_source='manual')],[])
     scans=[];details=[]
     with store.connection(True) as c:
+        c.execute("INSERT OR IGNORE INTO warehouse_marking_policies VALUES (?,'transfer','Утверждённый покупатель',0)",(buyer,))
         for i,qty in enumerate(quantities):
             sid=uuid4().hex;cis=GTIN+sid[:20]
             c.execute('INSERT INTO warehouse_scans VALUES (?,?,?,?,?,?,?,?)',(sid,doc['id'],cis,'raw','full',GTIN,1,f'2026-12-03T00:00:{i:02d}+00:00'))

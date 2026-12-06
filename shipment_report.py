@@ -13,7 +13,7 @@ XML_READY_FROM = date(2026, 12, 1)
 
 def ready_for_xml(document):
     """The accounting queue follows packing readiness until admin shipment."""
-    from warehouse_status import stage
+    from warehouse_status import stage, attention_blocked
     if (document.get('kind') != 'shipment' or document.get('deleted_at')
             or document.get('shipped_at')):
         return False
@@ -28,8 +28,7 @@ def ready_for_xml(document):
     return bool(document.get('scans') and any(line['gtin'] for line in document['lines'])
                 and document.get('gtd_state') == 'ready' and (result.get('gtd') or {}).get('ok')
                 and not document.get('checking') and not document.get('split_locked') and all(s['state'] == 'done' for s in document.get('splits', []))
-                and not document.get('scan_rejection') and not document.get('open_issues')
-                and not document.get('pending_returns')
+                and not document.get('scan_rejection') and not attention_blocked(document)
                 and not any(code.get('errors') for code in result.get('codes', []))
                 and not any(row.get('remaining') != 0 for row in result.get('rows', [])))
 

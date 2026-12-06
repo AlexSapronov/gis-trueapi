@@ -12,7 +12,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
-from warehouse_status import attach_stage, visible_to_worker, timestamp
+from warehouse_status import attach_stage, visible_to_worker, timestamp, attention_blocked
 
 from warehouse_issues import WarehouseIssues
 from upd_store import UpdStore
@@ -21,6 +21,7 @@ from app_settings import RuntimeSettings
 from receipt_bridge import ReceiptBridgeStore
 from marking_policy import MarkingPolicies
 from warehouse_workflow import WarehouseWorkflow
+from warehouse_readiness import WarehouseReadiness
 
 
 class WarehouseError(Exception):
@@ -34,19 +35,21 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def shipment_owner_warning_active():
-    # 10 December 2026, 00:00 Moscow time.
-    return datetime.now(timezone.utc) < datetime(2026, 12, 9, 21, tzinfo=timezone.utc)
+def shipment_owner_warning_active(until=None):
+    if until is None:
+        from app_settings import defaults
+        until=defaults()['owner_mismatch_until']
+    return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
 
 
 def _check_current(doc):
     result = doc['result']
     return (result is not None and doc['result_version'] == doc['version']
-            and (doc['status'] == 'completed' or not result.get('owner_mismatch_warnings')
-                 or shipment_owner_warning_active()))
+            and (doc.get('shipped_at') or not result.get('owner_mismatch_warnings')
+                 or shipment_owner_warning_active((result.get('policy') or {}).get('owner_mismatch_until'))))
 
 
-class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdStore, GtdExcelStore):
+class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdStore, GtdExcelStore):
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -184,6 +187,10 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 c.execute("ALTER TABLE warehouse_documents ADD COLUMN gtd_message TEXT NOT NULL DEFAULT ''")
             if 'check_on_scan' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN check_on_scan INTEGER NOT NULL DEFAULT 0')
+            if 'unmarked_confirmed_version' not in columns:
+                c.execute('ALTER TABLE warehouse_documents ADD COLUMN unmarked_confirmed_version INTEGER')
+            if 'unmarked_confirmed_at' not in columns:
+                c.execute('ALTER TABLE warehouse_documents ADD COLUMN unmarked_confirmed_at TEXT')
             split_columns = {r[1] for r in c.execute('PRAGMA table_info(warehouse_splits)')}
             if 'backend' not in split_columns:
                 c.execute("ALTER TABLE warehouse_splits ADD COLUMN backend TEXT NOT NULL DEFAULT 'external'")
@@ -373,6 +380,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 if header['kind'] != 'receipt' or not lines:
                     raise WarehouseError('Приёмка по PN должна содержать позиции')
                 c.execute("UPDATE warehouse_documents SET receipt_mode='pn',check_on_scan=1 WHERE id=?",(document_id,))
+            elif self._settings(c)['values']['check_on_scan_default']:
+                c.execute('UPDATE warehouse_documents SET check_on_scan=1 WHERE id=?',(document_id,))
             for line in lines:
                 if header.get('receipt_mode') == 'pn':
                     c.execute('INSERT INTO warehouse_receipt_pn_lines VALUES (?,?,?,?)',
@@ -605,6 +614,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             if not source:
                 c.execute('INSERT INTO warehouse_shipment_sources VALUES (?,?,?)',
                           (header['org_inn'], invoice_id, document_id))
+            if outcome=='created' and self._settings(c)['values']['check_on_scan_default']:
+                c.execute('UPDATE warehouse_documents SET check_on_scan=1 WHERE id=?',(document_id,))
             c.execute("""UPDATE warehouse_documents SET number=?,
                 recipient_name=CASE WHEN ? != '' THEN ? WHEN recipient_inn=? THEN recipient_name ELSE '' END,
                 recipient_inn=?,status='active',
@@ -641,6 +652,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         if d['receipt_mode'] == 'pn':
             d['lines'] = [dict(row) for row in c.execute("SELECT id AS pn_line_id,'' AS gtin,pn,quantity,'excel' AS pn_source FROM warehouse_receipt_pn_lines WHERE document_id=? ORDER BY rowid",(document_id,))]
         d['pn_bindings'] = [dict(row) for row in c.execute('SELECT gtin,line_id FROM warehouse_receipt_pn_bindings WHERE document_id=?',(document_id,))]
+        d['approved_pn_bindings']=[dict(row) for row in c.execute('SELECT gtin,document_gtin,pn FROM warehouse_shipment_pn_bindings WHERE document_id=?',(document_id,))]
         d['gtd_required'] = bool(d.get('gtd_required'))
         d['gtd_rows'] = [dict(r) for r in c.execute(
             'SELECT good_id,gtin,quantity,declaration,source_sheet,source_row FROM warehouse_gtd_rows WHERE document_id=? ORDER BY position',
@@ -659,6 +671,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         d['lines'] += [dict(r) for r in c.execute(
             "SELECT id AS line_id,'' AS gtin,pn,'excel' AS pn_source,quantity FROM warehouse_unmarked_lines WHERE document_id=? ORDER BY rowid",
             (document_id,))]
+        d['unmarked_count']=sum(bool(line.get('line_id')) for line in d['lines'])
         d['scans'] = [dict(r) for r in c.execute(
             '''SELECT s.*,p.document_gtin,p.pn AS confirmed_pn,p.confirmed_at AS pn_confirmed_at,v.result AS verification_result
                FROM warehouse_scans s LEFT JOIN warehouse_scan_pn_confirmations p ON p.scan_id=s.id
@@ -677,6 +690,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             if d['result'] and (d['result'].get('gtd') or {}).get('state') == 'pending':
                 d['result']['gtd']['message'] = d['gtd_message']
         d['runtime_settings'] = self._settings(c)
+        d['workflow_features']={'reports':d['runtime_settings']['values']['report_issues'],
+            'returns':d['runtime_settings']['values']['report_issues'] and d['runtime_settings']['values']['return_to_warehouse']}
         d['checking'] = bool(d['check_id'] and (d['check_until'] or 0) > time.time())
         d['check_current'] = _check_current(d)
         d['check_on_scan'] = bool(d.get('check_on_scan'))
@@ -742,11 +757,15 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 (SELECT count(*) FROM warehouse_issues i WHERE i.document_id=d.id) AS issue_count,
                 (SELECT count(*) FROM warehouse_issues i WHERE i.document_id=d.id AND i.resolved_at IS NULL) AS open_issues
                 ,(SELECT count(*) FROM warehouse_returns r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL) AS pending_returns
+                ,(SELECT count(*) FROM warehouse_unmarked_lines u WHERE u.document_id=d.id) AS unmarked_count
                 FROM warehouse_documents d) WHERE '''
-            rows = c.execute(sql + ' AND '.join(clauses) + ' ORDER BY pending_returns>0 DESC,open_issues>0 DESC,created_at DESC,id', args)
+            values=self._settings(c)['values']
+            features={'reports':values['report_issues'],'returns':values['report_issues'] and values['return_to_warehouse']}
+            rows = c.execute(sql + ' AND '.join(clauses) + ' ORDER BY CASE WHEN ? THEN pending_returns>0 ELSE 0 END DESC,CASE WHEN ? THEN open_issues>0 ELSE 0 END DESC,created_at DESC,id', args+[int(admin or features['returns']),int(admin or features['reports'])])
             result = []
             for r in rows:
                 d = dict(r)
+                d['workflow_features']=features
                 d['awaiting_invoice_inn'] = self._awaiting_invoice_inn(d)
                 d['marking_policy'] = self._marking_policy(c, d)
                 d.pop('recipient_choice_key', None)
@@ -1050,7 +1069,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             self._event(c, document_id, 'edited', {'pns':pns,'quantities':quantities,'strict_owner':strict_owner}, actor='admin')
         return self.get(document_id)
 
-    def begin_check(self, document_id):
+    def begin_check(self, document_id, *, invalidate_result=True):
         with self.connection(True) as c:
             d = self._doc(c, document_id)
             self._active(d)
@@ -1059,8 +1078,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             from warehouse_reservations import require_document_available
             require_document_available(c,d)
             check_id = uuid.uuid4().hex
-            c.execute('UPDATE warehouse_documents SET check_id=?,check_until=? WHERE id=?',
-                      (check_id, time.time() + 600, document_id))
+            c.execute('UPDATE warehouse_documents SET check_id=?,check_until=?,result_version=CASE WHEN ? THEN NULL ELSE result_version END WHERE id=?',
+                      (check_id, time.time() + 600, int(invalidate_result), document_id))
             self._event(c, document_id, 'check_started', {'version':d['version']})
             return check_id, self._snapshot(c, document_id)
 
@@ -1126,6 +1145,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 raise WarehouseError('Скрыть можно только накладную в статусе «Можно паковать»',409)
             if (d.get('marking_policy') or {}).get('action') not in ('transfer','withdraw'):
                 raise WarehouseError('Для покупателя не выбран сценарий работы с КМ: передача или вывод из оборота. Уточните у менеджера.',409,code='marking_action_required')
+            if d['unmarked_pending']:
+                raise WarehouseError('Подтвердите фактическое количество немаркируемых позиций.',409,code='unmarked_confirmation_required')
             from warehouse_reservations import require_document_available
             require_document_available(c,d)
             if not d['worker_hidden_at']:
@@ -1133,7 +1154,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 self._event(c,document_id,'hidden_from_warehouse',actor='warehouse')
         return {'hidden':True}
 
-    def _set_shipped(self, c, document_id, version, revision, shipped, *, actor='admin'):
+    def _set_shipped(self, c, document_id, version, revision, shipped, *, actor='admin',override_reason=None):
         self._assert_split_unlocked(c, document_id)
         d = self._snapshot(c, document_id)
         if d['kind'] != 'shipment':
@@ -1144,16 +1165,23 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             raise WarehouseError('Дождитесь завершения проверки КМ', 409)
         if bool(d['shipped_at']) == shipped:
             return
+        if shipped and d['archived_at']:
+            raise WarehouseError('Сначала верните накладную из архива.',409)
+        if shipped and not d['shipping_allowed']:
+            if not override_reason or len(override_reason.strip())<10:
+                raise WarehouseError('Отгрузка не готова: завершите проверку, разберите обращения, подтвердите прочий товар и сценарий покупателя. '
+                    'Если груз уже фактически отгружен, используйте отдельное действие с причиной отклонения.',409,code='shipment_not_ready')
         from warehouse_reservations import require_document_available
         require_document_available(c,d)
         ts = now()
         c.execute('UPDATE warehouse_documents SET shipped_at=?,updated_at=?,revision=revision+1 WHERE id=?',
                   (ts if shipped else None, ts, document_id))
-        self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled', actor=actor)
+        details={'override_reason':override_reason.strip(),'warehouse_state':d['warehouse_state']} if shipped and override_reason else {}
+        self._event(c, document_id, 'shipped' if shipped else 'shipment_cancelled',details,actor=actor)
 
-    def set_shipped(self, document_id, version, revision, shipped):
+    def set_shipped(self, document_id, version, revision, shipped, *, override_reason=None):
         with self.connection(True) as c:
-            self._set_shipped(c, document_id, version, revision, shipped)
+            self._set_shipped(c, document_id, version, revision, shipped,override_reason=override_reason)
         return self.get(document_id)
 
     def set_shipped_many(self, documents):
@@ -1187,7 +1215,7 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                     or not result or not result.get('ok')
                     or result.get('missing')
                     or any(code.get('errors') for code in result.get('codes', []))
-                    or d['open_issues'] or d['pending_returns']):
+                    or attention_blocked(d)):
                 raise WarehouseError('Архив доступен только для завершённого документа без расхождений и открытых обращений', 409)
             ts = now()
             c.execute('''UPDATE warehouse_documents SET archived_at=?, revision=revision+1,

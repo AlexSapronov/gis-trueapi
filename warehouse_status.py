@@ -27,12 +27,25 @@ def timestamp(value):
         return None
 
 
+def workflow_features(document):
+    if 'workflow_features' in document:return document['workflow_features']
+    settings=(document.get('runtime_settings') or {}).get('values',{})
+    reports=settings.get('report_issues',True)
+    return {'reports':reports,'returns':reports and settings.get('return_to_warehouse',True)}
+
+
+def attention_blocked(document):
+    features=workflow_features(document)
+    return bool((features['reports'] and document.get('open_issues'))
+                or (features['returns'] and document.get('pending_returns')))
+
+
 def stage(document):
     if document['kind'] != 'shipment' or document['status'] == 'draft':
         return None
     if document.get('checking'):
         return 'checking'
-    if document.get('scan_rejection') or document.get('open_issues') or document.get('pending_returns'):
+    if document.get('scan_rejection') or attention_blocked(document):
         return 'needs_check'
     splits = document.get('splits', [])
     pending = [item for item in splits if item['state'] != 'done']
@@ -49,7 +62,7 @@ def stage(document):
         return 'needs_check'
     rows = result.get('rows', [])
     if not rows and document['status']=='completed':
-        return None
+        return 'packing_ready' if document.get('unmarked_count') and result.get('ok') else None
     if any(row.get('remaining',0) < 0 for row in rows):
         return 'needs_check'
     full = bool(rows) and all(row.get('remaining') == 0 for row in rows)
@@ -75,7 +88,8 @@ def attach_stage(document):
     document['packing_ready_at'] = ((document.get('completed_at') or document.get('result_at'))
                                      if value == 'packing_ready' else None)
     document['warehouse_visible'] = visible_to_worker(document)
-    return document
+    from warehouse_readiness import readiness
+    return readiness(document)
 
 
 def visible_to_worker(document, at=None):
@@ -85,4 +99,4 @@ def visible_to_worker(document, at=None):
         return document['status'] == 'active'
     if document.get('warehouse_state') == 'packing_ready':
         return True
-    return document['status'] == 'active' or bool(document.get('open_issues') or document.get('pending_returns'))
+    return document['status'] == 'active' or attention_blocked(document)

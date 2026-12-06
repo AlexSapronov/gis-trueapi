@@ -34,9 +34,12 @@ class WarehouseWorkflow:
                      (document_id,)).fetchone():
             raise WarehouseError('Подтвердите, что ошибочная позиция изъята для проверки.',409,code='isolation_required')
 
-    def set_check_on_scan(self, document_id, enabled):
+    def set_check_on_scan(self, document_id, enabled, *, version=None,revision=None):
         from warehouse_store import WarehouseError
         with self.connection(True) as c:
+            doc=self._doc(c,document_id)
+            if version is not None and (doc['version'],doc['revision'])!=(version,revision):
+                raise WarehouseError('Задание изменилось. Обновите карточку.',409)
             if self._doc(c,document_id).get('receipt_mode')=='pn' and not enabled:
                 raise WarehouseError('Для приёмки по PN проверка каждого КМ обязательна',409)
             self._active(self._doc(c,document_id))
@@ -44,7 +47,7 @@ class WarehouseWorkflow:
             self._assert_split_unlocked(c,document_id)
             c.execute('UPDATE warehouse_documents SET check_on_scan=?,revision=revision+1 WHERE id=?',
                       (int(enabled),document_id))
-            self._event(c,document_id,'check_on_scan_changed',{'enabled':bool(enabled)})
+            self._event(c,document_id,'check_on_scan_changed',{'enabled':bool(enabled)},actor='admin')
         return self.get(document_id)
 
     def reject_scan(self, document_id, raw_code, message, cis=None):
