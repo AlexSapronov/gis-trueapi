@@ -57,6 +57,12 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             first=page();held=[]
             first.route('**/api/warehouse/documents/*/scans',lambda route:held.append(route))
             first.goto(url)
+            expect(first.locator('#worker-quantity')).to_have_text('0 / 300 шт.')
+            expect(first.locator('#worker-org')).to_contain_text('Получатель')
+            first.locator('#report-issue').click()
+            first.locator('#report-reason').select_option('label')
+            first.locator('#report-form button[type=submit], #report-form button:not([type])').first.click()
+            expect(first.locator('#report-dialog')).not_to_be_visible()
             scan(first,data['bad']);scan(first,data['good'])
             expect(first.locator('#pending')).to_contain_text('2')
             assert len(held)==1
@@ -79,9 +85,26 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             third=page();third.goto(url)
             expect(third.locator('#doc-count')).to_contain_text('2 КМ')
             expect(third.locator('#pending')).to_be_empty()
+            expect(third.locator('#worker-quantity')).to_have_text('200 / 300 шт.')
+            expect(third.locator('#last-scan')).to_contain_text('PN-1')
+            scan(third,data['later'])
+            expect(third.locator('#scan-feedback')).to_contain_text('Повторно не учтён')
+            expect(third.locator('#duplicate')).not_to_be_visible()
+            expect(third.locator('#doc-count')).to_contain_text('2 КМ')
+            assert third.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            if os.getenv('WAREHOUSE_SCREENSHOT_DIR'):
+                preview=Path(os.environ['WAREHOUSE_SCREENSHOT_DIR']);preview.mkdir(parents=True,exist_ok=True)
+                third.screenshot(path=str(preview/'warehouse-mobile.png'),full_page=True)
+                third.set_viewport_size({'width':1440,'height':1000})
+                third.screenshot(path=str(preview/'warehouse-desktop.png'),full_page=True)
             saved=context.request.get(base+'/api/warehouse/documents/'+data['id']).json()
             assert {item['cis'] for item in saved['scans']}=={scan_data(data['good'])['cis'],scan_data(data['later'])['cis']}
             assert not saved['scan_rejection']
+            assert context.request.post(base+'/api/admin/session',data={'key':'pending-test'}).ok
+            admin=page();admin.goto(base+'/admin?kind=shipment&doc='+data['id'])
+            admin.locator('#show-issues').click()
+            admin.locator('#issues-list button').first.click()
+            expect(admin.locator('#issue-detail')).to_contain_text('Проблема с этикеткой')
             assert not errors,errors
             browser.close()
     finally:

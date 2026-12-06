@@ -75,6 +75,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=PORT,log_level='warning')
                     ? new Promise((resolve,reject)=>setTimeout(()=>original(url,options).then(resolve,reject),700))
                     : original(url,options);
             }''')
+            worker.locator('#worker-device-settings summary').click()
             with worker.expect_response(lambda response:'/scan-settings' in response.url and response.request.method=='POST'):
                 worker.locator('#check-on-scan').check()
                 expect(worker.locator('#wh-scan')).to_be_disabled()

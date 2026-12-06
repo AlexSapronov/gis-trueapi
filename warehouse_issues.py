@@ -9,6 +9,9 @@ class WarehouseIssues:
     @staticmethod
     def _event(c, document_id, action, details=None, actor='warehouse'):
         from warehouse_store import now
+        from warehouse_actor import current_actor
+        if actor=='warehouse' and current_actor.get():
+            details={**(details or {}),'operator_claim':current_actor.get()}
         c.execute('INSERT INTO warehouse_events(document_id,created_at,actor,action,details) VALUES(?,?,?,?,?)',
                   (document_id, now(), actor, action, json.dumps(details or {}, ensure_ascii=False)))
 
@@ -39,6 +42,35 @@ class WarehouseIssues:
                 c.execute('UPDATE warehouse_documents SET result_version=version WHERE id=?',(document_id,))
             self._event(c, document_id, 'restored', actor='admin')
         return self.get(document_id)
+
+    def request_help(self, document_id, version, revision, reason, message, request_id, pending_count=0, pending_code=''):
+        from warehouse_store import WarehouseError, now
+        labels={'shortage':'Не хватает товара','label':'Проблема с этикеткой',
+                'wrong_product':'Не тот товар / PN','connection':'Нет связи / проверки ЧЗ',
+                'damaged':'Повреждён товар','other':'Нужна помощь'}
+        with self.connection(True) as c:
+            values=self.require_feature(c,'report_issues')
+            if reason not in labels:raise WarehouseError('Выберите причину обращения')
+            if values['report_comment_required'] and not message.strip():raise WarehouseError('Добавьте комментарий')
+            previous=c.execute('SELECT * FROM warehouse_help_requests WHERE document_id=? AND request_id=?',
+                               (document_id,request_id)).fetchone()
+            body=json.dumps([reason,message,pending_count,pending_code],ensure_ascii=False)
+            if previous:
+                if previous['body']!=body:raise WarehouseError('Этот запрос уже использован для другого обращения',409)
+                return {'id':previous['issue_id'],'duplicate':True}
+            doc=self._snapshot(c,document_id)
+            if (doc['version'],doc['revision'])!=(version,revision):raise WarehouseError('Задание изменилось. Обновите его и повторите обращение.',409)
+            if doc['status'] not in ('active','completed') or doc['shipped_at'] or doc['archived_at']:
+                raise WarehouseError('Задание недоступно для обращения',409)
+            snapshot={**doc,'help_context':{'reason':reason,'pending_count':pending_count,'pending_code':pending_code}}
+            issue_id,ts=uuid.uuid4().hex,now()
+            text=labels[reason]+(': '+message.strip() if message.strip() else '')
+            c.execute('INSERT INTO warehouse_issues VALUES (?,?,?,?,?,?,?,?,?)',
+                (issue_id,document_id,version,doc['result_at'] or '',ts,text,json.dumps(snapshot,ensure_ascii=False),None,None))
+            c.execute('INSERT INTO warehouse_help_requests VALUES (?,?,?,?)',(document_id,request_id,issue_id,body))
+            c.execute('UPDATE warehouse_documents SET revision=revision+1,updated_at=?,worker_hidden_at=NULL WHERE id=?',(ts,document_id))
+            self._event(c,document_id,'help_requested',{'issue_id':issue_id,'reason':reason,'pending_count':pending_count})
+            return {'id':issue_id,'duplicate':False}
 
     def report_issue(self, document_id, version, result_at, message=''):
         from warehouse_store import WarehouseError, now

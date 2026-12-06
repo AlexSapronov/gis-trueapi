@@ -127,6 +127,14 @@ class ReportBody(BaseModel):
     message: str = Field(default='',max_length=2000)
 
 
+class HelpBody(DocumentVersion):
+    reason: Literal['shortage','label','wrong_product','connection','damaged','other']
+    message: str = Field(default='',max_length=2000)
+    request_id: str = Field(min_length=1,max_length=64,pattern=r'^[a-zA-Z0-9_-]+$')
+    pending_count: int = Field(default=0,ge=0,le=50000)
+    pending_code: str = Field(default='',max_length=4096)
+
+
 class ResolveBody(BaseModel):
     resolution: str = Field(min_length=1,max_length=2000)
 
@@ -136,7 +144,8 @@ class ReturnBody(ResolveBody):
 
 
 def install_warehouse(app, service_getter, store_getter, templates):
-    router = APIRouter()
+    from warehouse_actor import request_actor
+    router = APIRouter(dependencies=[Depends(request_actor)])
 
     def auth(request: Request):
         if not authorized(request, settings.admin_key):
@@ -262,6 +271,11 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def report_issue(document_id: str, body: ReportBody):
         visible(document_id)
         return store_getter().report_issue(document_id,body.version,body.result_at,body.message)
+
+    @router.post('/api/warehouse/documents/{document_id}/help')
+    def request_help(document_id: str, body: HelpBody):
+        visible(document_id)
+        return store_getter().request_help(document_id,**body.model_dump())
 
     @router.post('/api/warehouse/documents/{document_id}/returns/{reply_id}/acknowledge')
     def acknowledge_return(document_id: str,reply_id: str):
