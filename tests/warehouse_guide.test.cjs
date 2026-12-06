@@ -34,6 +34,12 @@ test('next task skips completed, hidden, pending and packing tasks',()=>{
   assert.equal(guide.nextTask(tasks,{id:'4',kind:'shipment'}),null);
   assert.equal(guide.nextTask(tasks,{id:'done',kind:'receipt'}),null);
 });
+test('a recent scan on another TSD appears ahead of older local events',()=>{
+  const doc={lines:[{pn:'PART',gtin:'a',quantity:100}],scans:[{id:'other',gtin:'a',cis:'1',
+    scanned_at:'2026-12-06T12:00:00Z',validation:{quantity:100,errors:[]}}]};
+  const rows=guide.recent(doc,[{id:'old',state:'duplicate',createdAt:1}],[]);
+  assert.equal(rows[0].id,'other');assert.equal(rows[1].id,'old');
+});
 test('progress counts goods inside each package and excludes unmarked plan',()=>{
   const d={lines:[{gtin:'a',pn:'PART',quantity:300},{gtin:'',quantity:1000}],
     scans:[{id:'1',gtin:'a',cis:'cis1',validation:{quantity:40,errors:[]}},{id:'2',gtin:'a',cis:'cis2',validation:{quantity:60,errors:[]}}]};

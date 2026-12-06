@@ -57,7 +57,8 @@ window.WarehouseGuide = {
       return item;
     });
     const covered=new Set(events.map(item=>item.scanId).filter(Boolean));
-    return [...events,...rows.slice().reverse().filter(row=>!covered.has(row.id))].slice(0,5);
+    const other=rows.filter(row=>!covered.has(row.id)).map(row=>({...row,createdAt:Date.parse(row.serverAt) || 0}));
+    return [...events,...other].sort((a,b)=>(b.createdAt || 0)-(a.createdAt || 0)).slice(0,5);
   },
   explain(message,code='') {
     const text=String(message || 'Не удалось выполнить действие');

@@ -439,7 +439,11 @@
   }
   async function open(id) {
     if (queue.length || flushing || input?.value) { message('Сначала сохраните ожидающие КМ и завершите ввод.', true); return; }
+    const openingFrom=current?.id,openingKind=kind;
     const d = await json(apiBase + '/documents/' + id);
+    // A late response cannot replace a task already opened or swallow new input.
+    if(current?.id!==openingFrom || kind!==openingKind)return;
+    if(queue.length || flushing || input?.value) {message('Сначала сохраните ожидающие КМ и завершите ввод.',true);return;}
     if (!admin && d.status === 'completed' && (d.kind==='receipt' || d.warehouse_visible===false)) { await returnToDocuments('Документ уже завершён. Выберите следующий документ.'); return; }
     current = d;flow?.opened(d); dirty = false; queue = []; queueError=false; section = 'documents'; selectedIssue=null; eventsBefore=null;
     if (!admin) { workerResultSeen = null; $('composition-details').open = false; $('document-meta').open = false; $('scan-details').open = false; }

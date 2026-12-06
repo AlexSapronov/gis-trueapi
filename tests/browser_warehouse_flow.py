@@ -67,10 +67,18 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(page.locator('#document-scan-choices button')).to_have_count(2)
             expect(page.locator('#document')).not_to_be_visible()
             expect(page.locator('#document-scan-choices')).to_contain_text('Второй получатель')
+            # A slow response for an earlier choice must not replace a newly opened QR task.
+            held=[]
+            page.route('**/api/warehouse/documents/'+data['main'],lambda route:held.append(route))
+            with page.expect_request('**/api/warehouse/documents/'+data['main']):
+                page.locator('#document-scan-choices button').filter(has_not_text='Второй получатель').click()
             # Unique task QR switches from shipment to receipt without guessing by number.
             lookup('GIS-WH:'+data['receipt'])
             expect(page.locator('#doc-title')).to_contain_text('Тест/001')
             assert 'kind=receipt' in page.url
+            with page.expect_response('**/api/warehouse/documents/'+data['main']):held[0].continue_()
+            assert data['receipt'] in page.url
+            page.unroute('**/api/warehouse/documents/'+data['main'])
             page.locator('#back').click()
             expect(page.locator('#document-scan')).to_be_visible()
             lookup(']Q3GIS-WH:'+data['main'])
