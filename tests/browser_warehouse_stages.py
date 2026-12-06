@@ -144,6 +144,17 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             shipping.locator('#flarp-select-all').check()
             expect(shipping.locator('[data-export-select]:checked')).to_have_count(2)
             shipping.locator('#mark-selected-shipped').click()
+            expect(shipping.locator('#notice')).to_contain_text('Ни одна накладная не изменена')
+            expect(shipping.locator('[data-doc]')).to_have_count(2)
+            assert all(not context.request.get(base+'/api/admin/warehouse/documents/'+key).json()['shipped_at'] for key in ids)
+            # These fixtures intentionally include an unresolved split and buyer policy.
+            # Recording an already completed physical dispatch requires an explicit reason.
+            for key in ids:
+                snapshot=context.request.get(base+'/api/admin/warehouse/documents/'+key).json()
+                response=context.request.post(base+'/api/admin/warehouse/documents/'+key+'/shipped',
+                    headers={'X-Admin-Request':'1'},data={'version':snapshot['version'],'revision':snapshot['revision'],
+                    'shipped':True,'override_reason':'Груз фактически выдан по бумажной накладной'})
+                assert response.ok,response.text()
             expect(shipping.locator('[data-doc]')).to_have_count(0)
             expect(page.locator('[data-doc]')).to_have_count(0,timeout=10000)
             restored=context.request.get(base+'/api/admin/warehouse/documents/'+ids[1]).json()
