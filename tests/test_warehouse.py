@@ -1359,6 +1359,7 @@ def test_report_rejects_stale_unchecked_and_successful_results(store,svc):
     with pytest.raises(WarehouseError):store.report_issue(d['id'],d['version'],'none')
     add(store,d);ok=asyncio.run(check_document(store,svc,d['id']))
     with pytest.raises(WarehouseError):store.report_issue(d['id'],ok['version'],ok['result_at'])
+    store.delete_scan(d['id'],ok['scans'][0]['id'])
     failed=failed_check(store,svc)
     add(store,failed,code('INTRODUCEDQ50'))
     with pytest.raises(WarehouseError):store.report_issue(failed['id'],failed['version'],failed['result_at'])
@@ -1894,7 +1895,7 @@ def test_bulk_flarp_exports_selected_only_without_api_and_deduplicates(clients, 
         d = document(store)
         with store.connection(True) as c:
             c.execute('INSERT INTO warehouse_shipment_sources VALUES (?,?,?)',(ORG,invoice,d['id']))
-        scan = scan_data(code())
+        scan = scan_data(code('INTRODUCEDQ100'+invoice[-4:]))
         store.add_scan(d['id'], scan, verification={'cis':scan['cis'], 'quantity':100})
         ids.append(d['id'])
     async def unavailable(*args):

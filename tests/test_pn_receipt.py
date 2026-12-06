@@ -103,9 +103,11 @@ async def test_pn_receipt_api_failure_never_adds_scan(store,svc,monkeypatch):
     d=create(store)
     async def unavailable(*args):raise RuntimeError('API unavailable')
     monkeypatch.setattr(svc,'scan_batch',unavailable)
-    result=await add_warehouse_scan(store,svc,d['id'],code(),pn_line_id=d['lines'][0]['pn_line_id'])
-    assert result['rejected'] and not store.get(d['id'])['scans']
-    assert store.get(d['id'])['scan_rejection']
+    with pytest.raises(WarehouseError) as failure:
+        await add_warehouse_scan(store,svc,d['id'],code(),pn_line_id=d['lines'][0]['pn_line_id'])
+    assert failure.value.code=='scan_verification_unavailable'
+    assert not store.get(d['id'])['scans']
+    assert not store.get(d['id'])['scan_rejection']
 
 
 @pytest.mark.asyncio

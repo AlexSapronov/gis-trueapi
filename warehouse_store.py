@@ -145,6 +145,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
               id INTEGER PRIMARY KEY AUTOINCREMENT, document_id TEXT NOT NULL REFERENCES warehouse_documents(id),
               created_at TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,details TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS warehouse_events_doc ON warehouse_events(document_id,id);
+            CREATE INDEX IF NOT EXISTS warehouse_scans_cis ON warehouse_scans(cis,document_id);
+            CREATE INDEX IF NOT EXISTS warehouse_splits_source ON warehouse_splits(source_cis,document_id);
             CREATE TABLE IF NOT EXISTS warehouse_issues (
               id TEXT PRIMARY KEY,document_id TEXT NOT NULL REFERENCES warehouse_documents(id),version INTEGER NOT NULL,
               result_at TEXT NOT NULL,reported_at TEXT NOT NULL,message TEXT NOT NULL,snapshot TEXT NOT NULL,
@@ -799,6 +801,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             raise WarehouseError('Недопустимый переход статуса', 409)
         if self._awaiting_invoice_inn(d):
             raise WarehouseError('Повторно загрузите накладную из выгрузки с ИНН получателя', 409)
+        from warehouse_reservations import require_document_available
+        require_document_available(c,d)
         c.execute('''UPDATE warehouse_documents SET status='active',started_at=?,
             completed_at=NULL, worker_hidden_at=NULL, version=version+1, revision=revision+1, updated_at=? WHERE id=?''',
             (now(), now(), document_id))
@@ -848,6 +852,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                                  (document_id, scan['cis'])).fetchone()
             if existing:
                 return {'duplicate': True, 'scan': dict(existing)}
+            from warehouse_reservations import require_available
+            require_available(c,doc,scan['cis'])
             if doc.get('check_on_scan') and checked_version is None:
                 raise WarehouseError('Скан должен пройти немедленную проверку',409,code='scan_requires_check')
             if checked_version is not None and doc['version'] != checked_version:
@@ -1047,6 +1053,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             self._active(d)
             if d['check_id'] and (d['check_until'] or 0) > time.time():
                 raise WarehouseError('Проверка уже выполняется', 409)
+            from warehouse_reservations import require_document_available
+            require_document_available(c,d)
             check_id = uuid.uuid4().hex
             c.execute('UPDATE warehouse_documents SET check_id=?,check_until=? WHERE id=?',
                       (check_id, time.time() + 600, document_id))
@@ -1057,6 +1065,9 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
         with self.connection(True) as c:
             d = self._doc(c, document_id)
             body = json.dumps(result, ensure_ascii=False)
+            if result['ok']:
+                from warehouse_reservations import require_document_available
+                require_document_available(c,d)
             c.execute('INSERT INTO warehouse_checks VALUES (?,?,?,?,?)',
                       (check_id, document_id, version, now(), body))
             if d['check_id'] == check_id:
@@ -1092,6 +1103,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             d = self._snapshot(c, document_id)
             if not d['can_complete']:
                 raise WarehouseError('Завершение запрещено: выполните актуальную проверку без расхождений', 409)
+            from warehouse_reservations import require_document_available
+            require_document_available(c,d)
             finished=timestamp(ready_at) if automatic else None
             finished=finished.astimezone(timezone.utc).isoformat() if finished else now()
             c.execute("UPDATE warehouse_documents SET status='completed',revision=revision+1,completed_at=?,updated_at=? WHERE id=?",
@@ -1110,6 +1123,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 raise WarehouseError('Скрыть можно только накладную в статусе «Можно паковать»',409)
             if (d.get('marking_policy') or {}).get('action') not in ('transfer','withdraw'):
                 raise WarehouseError('Для покупателя не выбран сценарий работы с КМ: передача или вывод из оборота. Уточните у менеджера.',409,code='marking_action_required')
+            from warehouse_reservations import require_document_available
+            require_document_available(c,d)
             if not d['worker_hidden_at']:
                 c.execute('UPDATE warehouse_documents SET worker_hidden_at=? WHERE id=?',(now(),document_id))
                 self._event(c,document_id,'hidden_from_warehouse',actor='warehouse')
@@ -1126,6 +1141,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
             raise WarehouseError('Дождитесь завершения проверки КМ', 409)
         if bool(d['shipped_at']) == shipped:
             return
+        from warehouse_reservations import require_document_available
+        require_document_available(c,d)
         ts = now()
         c.execute('UPDATE warehouse_documents SET shipped_at=?,updated_at=?,revision=revision+1 WHERE id=?',
                   (ts if shipped else None, ts, document_id))
@@ -1186,6 +1203,8 @@ class WarehouseStore(WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, War
                 raise WarehouseError('Документ изменён. Обновите карточку.', 409)
             if not d['archived_at']:
                 raise WarehouseError('Документ не находится в архиве', 409)
+            from warehouse_reservations import require_document_available
+            require_document_available(c,d)
             ts = now()
             c.execute('''UPDATE warehouse_documents SET archived_at=NULL, revision=revision+1,
                          updated_at=? WHERE id=?''', (ts, document_id))
