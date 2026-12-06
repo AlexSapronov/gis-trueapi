@@ -10,6 +10,7 @@ import openpyxl
 from organizations import registry
 from warehouse_excel import MAX_FILE_SIZE, MAX_ROWS, make_xlsx, positive_integer, scan_data, read_excel_strings
 from warehouse_store import WarehouseError, now
+from warehouse_verification import pending, unavailable
 
 
 def import_pn_receipt(content, org_inn, number, document_date):
@@ -77,6 +78,7 @@ async def verify_codes(service, doc, scans):
             pn_line_id=scan.get('document_gtin'),quantity=quantity,errors=errors,
             status=result.status if result else None,owner_inn=result.owner_inn if result else None,
             owner_name=result.owner_name if result else None))
+        details[-1]['verification_pending'] = pending(result)
     return details
 
 
@@ -135,10 +137,11 @@ async def add_pn_receipt_scan(store, service, doc, raw, selected=None):
     try:
         async with asyncio.timeout(doc['runtime_settings']['values']['check_timeout_seconds']):
             detail=(await verify_codes(service,doc,[{**scan,'id':'candidate','document_gtin':line_id}]))[0]
+        if detail.get('verification_pending'):raise unavailable()
         if detail['errors']:raise WarehouseError('; '.join(detail['errors']))
         return save_scan(store,doc,scan,line_id,detail)
     except WarehouseError as exc:
-        if exc.status==409:raise
+        if exc.status in (409,503):raise
         return store.reject_scan(doc['id'],raw,exc.message,scan['cis'])
     except Exception:
-        return store.reject_scan(doc['id'],raw,'Не удалось проверить КМ через API ЧЗ. Изымите позицию для проверки.',scan['cis'])
+        raise unavailable()

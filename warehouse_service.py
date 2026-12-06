@@ -10,6 +10,7 @@ from organizations import registry
 from datamatrix import strip_ai30
 from warehouse_excel import import_xlsx, positive_integer, scan_data
 from warehouse_workflow import split_selection
+from warehouse_verification import pending, unavailable
 import warehouse_store
 from warehouse_division.errors import DivisionError
 
@@ -214,6 +215,7 @@ async def shipment_results(service, doc):
                             scanned_at=scan['scanned_at'], status=r.status, owner_inn=r.owner_inn,
                             owner_name=r.owner_name, quantity=quantity, errors=reasons,
                             api=r.as_dict(include_raw_api=True)))
+        details[-1]['verification_pending'] = pending(r)
         if owner_mismatch and warn_on_owner_mismatch:
             details[-1]['owner_warning'] = owner_mismatch
     rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
@@ -370,6 +372,9 @@ async def check_document(store, service, document_id):
             if doc['kind'] == 'shipment':
                 doc = await refresh_gtd_splits(store, service, doc)
                 result, pns = await shipment_results(service, doc)
+                with store.connection() as c:
+                    from warehouse_reservations import require_document_available
+                    require_document_available(c,doc)
                 if ((result.get('gtd') or {}).get('split_required')
                         and all(split['state'] == 'done' for split in doc['splits'])):
                     selection = split_selection(doc,result)
@@ -470,6 +475,8 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
             async with asyncio.timeout(doc['runtime_settings']['values']['check_timeout_seconds']):
                 result,_=await shipment_results(service,{**doc,'scans':doc['scans']+[candidate]})
             detail=next(item for item in result['codes'] if item['scan_id']=='candidate')
+            if detail.get('verification_pending'):
+                raise unavailable()
             errors=list(detail['errors'])
             target=document_gtin if pn_confirmed else scan['gtin']
             if any(row['gtin']==target and row['remaining']<0 for row in result['rows']):
@@ -495,11 +502,11 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
                 return added
             if exc.code=='scan_version_changed' and attempt==0:
                 continue
-            if exc.status==409 or exc.code=='gtin_not_in_document':
+            if exc.status in (409,503) or exc.code=='gtin_not_in_document':
                 raise
             return store.reject_scan(document_id,raw_code,exc.message)
         except TimeoutError:
             if added is not None:
                 return added
-            return store.reject_scan(document_id,raw_code,'Не удалось завершить проверку КМ через API вовремя')
+            raise unavailable()
     raise warehouse_store.WarehouseError('Документ изменился. Повторите сканирование.',409)

@@ -30,6 +30,9 @@ class WarehouseIssues:
                 raise WarehouseError('Документ не находится в корзине', 409)
             if d['version'] != version or d['revision'] != revision:
                 raise WarehouseError('Документ изменён. Обновите карточку.', 409)
+            if not d.get('shipped_at'):
+                from warehouse_reservations import require_document_available
+                require_document_available(c,d)
             c.execute('UPDATE warehouse_documents SET deleted_at=NULL WHERE id=?', (document_id,))
             self._bump(c, document_id)
             if d['status']=='completed' and d['result'] and json.loads(d['result']).get('ok'):

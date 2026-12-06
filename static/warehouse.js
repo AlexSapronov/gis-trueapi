@@ -115,12 +115,16 @@
     try { sessionStorage.setItem(pendingKey(), JSON.stringify({queue, partial:input.value})); }
     catch (_) { message('Не удалось сохранить неподтверждённый ввод в браузере. Не закрывайте страницу до отправки.', true); }
   }
+  function acknowledgePending() {
+    WarehousePending.remove(queue[0]);
+    queue.shift(); savePending(); pendingState();
+  }
   function pendingState() {
     if (admin) return;
     if (queue.length && queueError && !flushing) {
       $('pending').innerHTML = `Ожидают сохранения: ${queue.length} <button class="btn" id="retry-pending">Повторить отправку</button> <button class="btn" id="discard-pending">Удалить первый неподтверждённый код</button>`;
-      $('retry-pending').onclick = () => flush();
-      $('discard-pending').onclick = () => { if (confirm('Удалить первый код из очереди? На сервер он не подтверждён.')) { queue.shift(); queueError = false; savePending(); pendingState(); flush(); } };
+      $('retry-pending').onclick = () => { queueError=false; flush(); };
+      $('discard-pending').onclick = () => { if (confirm('Удалить первый код из очереди? На сервер он не подтверждён.')) { acknowledgePending(); queueError = false; pendingState(); flush(); } };
     } else $('pending').textContent = queue.length ? `Ожидают сохранения на сервере: ${queue.length}` : '';
     $('check').disabled = !current || current.status !== 'active' || current.split_locked || current.scan_rejection || current.checking || queue.length > 0 || flushing;
     $('complete').disabled = !current?.can_complete || queue.length > 0 || flushing || !!input.value;
@@ -418,7 +422,7 @@
     if (queue.length || flushing || input?.value) { message('Сначала сохраните ожидающие КМ и завершите ввод.', true); return; }
     const d = await json(apiBase + '/documents/' + id);
     if (!admin && d.status === 'completed' && (d.kind==='receipt' || d.warehouse_visible===false)) { await returnToDocuments('Документ уже завершён. Выберите следующий документ.'); return; }
-    current = d; dirty = false; queue = []; section = 'documents'; selectedIssue=null; eventsBefore=null;
+    current = d; dirty = false; queue = []; queueError=false; section = 'documents'; selectedIssue=null; eventsBefore=null;
     if (!admin) { workerResultSeen = null; $('composition-details').open = false; $('document-meta').open = false; $('scan-details').open = false; }
     scanLabels?.reset();
     $('scan-query').value=''; $('scan-errors-only').checked=false;
@@ -428,8 +432,17 @@
     if ($('import-box')) $('import-box').hidden = true;
     history.replaceState(null, '', location.pathname + '?kind=' + kind + '&doc=' + encodeURIComponent(id));
     if (!admin) {
-      try { const cached = JSON.parse(sessionStorage.getItem(pendingKey()) || '{}'); queue = cached.queue || []; input.value = cached.partial || ''; }
-      catch (_) { queue = []; }
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(pendingKey()) || '{}');
+        for (const value of cached.queue || []) {
+          const item=typeof value==='string' ? WarehousePending.create(value) : value;
+          WarehousePending.save(id,item);
+        }
+        queue=WarehousePending.read(id); input.value=cached.partial || ''; savePending();
+      } catch (e) {
+        queueError=true; input.disabled=true;
+        throw new Error('Не удалось восстановить очередь сканов. Не очищайте данные браузера. '+e.message);
+      }
     }
     render(); showSection(); focus?.focus();
     if (queue.length) flush();
@@ -680,7 +693,15 @@
       input.value = code; savePending(); message('Документ недоступен для сканирования. Код не сохранён.', true); return;
     }
     if (current.split_locked && !current.split_rescan_allowed) { message('Ожидайте КМ. Накладная временно заблокирована.', true); return; }
-    queue.push(code); queueError = false; savePending(); pendingState(); flush();
+    try {
+      const item=WarehousePending.create(code);
+      WarehousePending.save(current.id,item);
+      queue.push(item); savePending(); pendingState();
+      if (!queueError) flush();
+    } catch (_) {
+      input.value=code; savePending();
+      message('Не удалось сохранить скан в браузере. Освободите место или сообщите ответственному. Код оставлен в поле ввода.',true);
+    }
   }
   function confirmScanPn(text, lines) {
     const dialog = $('pn-confirm-dialog');
@@ -701,18 +722,18 @@
     });
   }
   async function flush() {
-    if (flushing || !queue.length || !current || $('duplicate').open) return;
+    if (flushing || queueError || !queue.length || !current || current.scan_rejection || $('duplicate').open) return;
     const documentId = current.id, pendingQueue = queue;
     flushing = true; queueError = false; pendingState();
     try {
       while (queue.length && current?.id === documentId && queue === pendingQueue) {
         let data;
         try {
-          data = await json('/api/warehouse/documents/' + documentId + '/scans', {method:'POST', body:{code:queue[0]}});
+          data = await json('/api/warehouse/documents/' + documentId + '/scans', {method:'POST', body:{code:queue[0].code,...(queue[0].mapping || {})}});
         } catch (e) {
           if (e.code === 'split_document_locked') {
-            queue.shift(); savePending(); pendingState(); message(e.message + ' Скан не добавлен.', true);
-            await refresh(); continue;
+            queueError=true; message(e.message + ' Очередь сохранена. Повторите отправку после завершения операции.', true);
+            await refresh(); break;
           }
           if (e.status !== 422 || !['gtin_not_in_document','pn_selection_required'].includes(e.code)) throw e;
           if (current?.id !== documentId || queue !== pendingQueue) break;
@@ -720,16 +741,18 @@
           const target = lines.length ? await confirmScanPn(e.message, lines) : null;
           if (current?.id !== documentId || queue !== pendingQueue) break;
           if (target) {
+            queue[0].mapping=current.receipt_mode==='pn' ? {pn_line_id:target} : {document_gtin:target,pn_confirmed:true};
+            WarehousePending.save(documentId,queue[0]);
             data = await json('/api/warehouse/documents/' + documentId + '/scans', {
-              method:'POST', body:{code:queue[0], ...(current.receipt_mode==='pn' ? {pn_line_id:target} : {document_gtin:target,pn_confirmed:true})}});
+              method:'POST', body:{code:queue[0].code,...queue[0].mapping}});
           } else {
-            queue.shift(); savePending(); pendingState(); message(e.message, true); continue;
+            acknowledgePending(); message(e.message, true); continue;
           }
         }
         if (current?.id !== documentId || queue !== pendingQueue) break;
-        queue.shift(); savePending(); pendingState();
+        acknowledgePending();
         if (data.rejected) {
-          queue = []; savePending();
+          queueError = true; savePending();
           await refresh();
           break;
         }
@@ -873,7 +896,7 @@
       if(!current?.scan_rejection || !$('isolation-confirm').checked)return;
       current=await json('/api/warehouse/documents/'+current.id+'/rejections/'+current.scan_rejection.id+'/acknowledge',{
         method:'POST',body:{confirmed:true}});
-      render(); focus?.focus();
+      queueError=false; render(); pendingState(); flush(); focus?.focus();
     });
     $('warehouse-replies').onclick=e=>{const b=e.target.closest('[data-ack-return]');if(b)action(async()=>{
       await json('/api/warehouse/documents/'+current.id+'/returns/'+b.dataset.ackReturn+'/acknowledge',{method:'POST'});
