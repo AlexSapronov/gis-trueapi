@@ -72,7 +72,12 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
                 page.locator('#invoice-excel-submit').click()
             second = openpyxl.load_workbook(io.BytesIO(Path(event.value.path()).read_bytes()))
             assert list(first.active.values) == list(second.active.values)
-            assert list(first['Проблемы'].values) == list(second['Проблемы'].values)
+            # Problems refer to rows in the current input: splitting the first
+            # invoice moves the pending invoice from row 3 to row 4 on re-upload.
+            old_problem = list(first['Проблемы'].values)[1]
+            new_problem = list(second['Проблемы'].values)[1]
+            assert old_problem[1] == 3 and new_problem[1] == 4
+            assert old_problem[:1] + old_problem[2:] == new_problem[:1] + new_problem[2:]
             page.locator('#invoice-excel-file').set_input_files({'name':'bad.xlsx','mimeType':
                 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':b'invalid'})
             page.locator('#invoice-excel-submit').click()

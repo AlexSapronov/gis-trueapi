@@ -81,6 +81,10 @@ async def test_second_upload_fills_newly_ready_invoice_and_refreshes_problems(st
     rows, problems = table(output)
     assert len(rows) == 4 and rows[-1][-1] is None and len(problems) == 2
     assert 'Можно паковать' in problems[1][-1]
+    repeated_rows, repeated_problems = table(enrich_invoices(store, output))
+    assert repeated_rows == rows
+    assert problems[1][1] == 3 and repeated_problems[1][1] == 4
+    assert problems[1][2:] == repeated_problems[1][2:]
     await ready(store, svc, second)
     final, problems = table(enrich_invoices(store, output))
     assert len(final) == 5 and len(problems) == 1
