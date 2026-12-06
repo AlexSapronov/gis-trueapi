@@ -49,7 +49,8 @@ window.WarehouseFlow = {
         : document.activeElement===input ? doc ? 'Готов к сканированию КМ' : 'Готов к скану накладной' : 'Поле сканирования не в фокусе';
       $('scanner-state').textContent=text;
       const pendingCheck=doc ? WarehouseGuide.summary(doc).pending : 0;
-      $('scanner-sync').textContent=`Не сохранено: ${s.queue.length}${doc?.checking ? ' · ЧЗ: проверяем' : pendingCheck ? ' · Ожидают проверки: '+pendingCheck : ''}`;
+      const checking=doc?.checking || (s.flushing && doc?.check_on_scan);
+      $('scanner-sync').textContent=`Не сохранено: ${s.queue.length}${checking ? ' · ЧЗ: проверяем' : pendingCheck ? ' · Ожидают проверки: '+pendingCheck : ''}`;
       const button=$('scanner-resume');
       const retry=s.queueError && s.queue.length && !doc?.scan_rejection && !doc?.split_locked && !dialog;
       button.hidden=resolving || dialog || (!retry && (blocked || document.activeElement===input));
