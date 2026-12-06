@@ -147,19 +147,13 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(shipping.locator('#notice')).to_contain_text('Ни одна накладная не изменена')
             expect(shipping.locator('[data-doc]')).to_have_count(2)
             assert all(not context.request.get(base+'/api/admin/warehouse/documents/'+key).json()['shipped_at'] for key in ids)
-            # These fixtures intentionally include an unresolved split and buyer policy.
-            # Recording an already completed physical dispatch requires an explicit reason.
-            for key in ids:
-                snapshot=context.request.get(base+'/api/admin/warehouse/documents/'+key).json()
-                response=context.request.post(base+'/api/admin/warehouse/documents/'+key+'/shipped',
-                    headers={'X-Admin-Request':'1'},data={'version':snapshot['version'],'revision':snapshot['revision'],
-                    'shipped':True,'override_reason':'Груз фактически выдан по бумажной накладной'})
-                assert response.ok,response.text()
-            expect(shipping.locator('[data-doc]')).to_have_count(0)
-            expect(page.locator('[data-doc]')).to_have_count(0,timeout=10000)
-            restored=context.request.get(base+'/api/admin/warehouse/documents/'+ids[1]).json()
-            assert context.request.post(base+'/api/admin/warehouse/documents/'+ids[1]+'/shipped',
-                headers={'X-Admin-Request':'1'},data={'version':restored['version'],'revision':restored['revision'],'shipped':False}).ok
+            # Only the checked shipment is eligible; no customer policy is needed.
+            shipping.locator('#flarp-select-all').uncheck()
+            shipping.locator('[data-export-select="'+ids[0]+'"]').check()
+            shipping.locator('#mark-selected-shipped').click()
+            expect(shipping.locator('[data-doc]')).to_have_count(1)
+            expect(page.locator('[data-doc]')).to_have_count(1,timeout=10000)
+            assert not context.request.get(base+'/api/admin/warehouse/documents/'+ids[1]).json()['shipped_at']
             shipping.locator('#filter-trash').select_option('shipped')
             shipped_row=shipping.locator('[data-doc="'+ids[0]+'"]')
             expect(shipped_row).to_contain_text('Отгружено')
@@ -176,7 +170,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(second).to_have_count(1)
             first.click()
             expect(page.locator('#hide-packed-document')).to_have_text('Передано в упаковку')
-            expect(page.locator('#hide-packed-document')).to_be_disabled()
+            expect(page.locator('#hide-packed-document')).to_be_enabled()
             policies=make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,'Передача КМ']]})
             response=context.request.post(base+'/api/admin/warehouse/marking-policies',headers={'X-Admin-Request':'1'},
                 multipart={'file':{'name':'policies.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':policies}})

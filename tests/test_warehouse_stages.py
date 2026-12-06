@@ -265,23 +265,15 @@ def test_worker_cannot_hide_unready_invoice_or_receipt(store,svc):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action',['Передача КМ','Вывод из оборота'])
-async def test_packing_handoff_requires_selected_customer_scenario(store,svc,monkeypatch,action):
+@pytest.mark.parametrize('action',[None,'Уточнить','Передача КМ','Вывод из оборота'])
+async def test_packing_handoff_does_not_require_customer_scenario(store,svc,monkeypatch,action):
+    if action:choose_action(store,action=action)
     doc=document(store);store.add_scan(doc['id'],scan_data(code()))
     await coordinator(store,svc).process(doc['id'])
     ready=store.get(doc['id'])
     monkeypatch.setattr(main,'warehouse',store)
     client=TestClient(main.app);path='/api/warehouse/documents/'+doc['id']+'/hide-packed'
-    body={'version':ready['version'],'revision':ready['revision']}
-    response=client.post(path,json=body)
-    assert response.status_code==409 and response.json()['code']=='marking_action_required'
-    assert not store.get(doc['id'])['worker_hidden_at'] and store.list()
-    choose_action(store,action='Уточнить')
-    assert client.post(path,json=body).status_code==409
-    choose_action(store,inn='9876543210',action=action)
-    assert client.post(path,json=body).status_code==409
-    choose_action(store,action=action)
-    assert client.post(path,json=body).status_code==200
+    assert client.post(path,json={'version':ready['version'],'revision':ready['revision']}).status_code==200
     assert store.get(doc['id'])['worker_hidden_at']
 
 

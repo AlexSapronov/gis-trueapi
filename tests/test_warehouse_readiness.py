@@ -15,32 +15,29 @@ def buyer_policy(store):
 
 
 @pytest.mark.asyncio
-async def test_unmarked_goods_need_independent_physical_confirmation(store,svc):
-    buyer_policy(store)
+@pytest.mark.parametrize('completed',[False,True])
+@pytest.mark.parametrize('customer',['unknown','clarify'])
+async def test_checked_mixed_shipment_can_pack_and_ship_without_extra_confirmation(store,svc,completed,customer):
+    if customer=='clarify':
+        store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Уточнить']]}),'buyers.xlsx')
     doc=document(store,rows=[['PN-1',GTIN,100],['BOLT','',2]])
     add(store,doc)
-    await check_document(store,svc,doc['id'])
-    current=store.complete(doc['id'])
-    assert current['unmarked_pending'] and not current['packing_allowed'] and not current['shipping_allowed']
-    with pytest.raises(WarehouseError):store.hide_packed_from_worker(doc['id'],current['version'],current['revision'])
-    line=next(line for line in current['lines'] if not line['gtin'])
-    with pytest.raises(WarehouseError):store.confirm_unmarked(doc['id'],current['version'],current['revision'],{line['line_id']:1})
-    ready=store.confirm_unmarked(doc['id'],current['version'],current['revision'],{line['line_id']:2})
-    assert ready['packing_allowed'] and ready['shipping_allowed']
+    current=await check_document(store,svc,doc['id'])
+    if completed:current=store.complete(doc['id'])
+    assert current['packing_allowed'] and current['shipping_allowed']
+    assert current['marking_policy']['action']=='clarify'
+    assert current['warehouse_status']=='Можно паковать'
+    store.hide_packed_from_worker(doc['id'],current['version'],current['revision'])
+    ready=store.get(doc['id'])
     assert store.set_shipped(doc['id'],ready['version'],ready['revision'],True)['shipped_at']
 
 
-def test_normal_shipping_blocks_unchecked_but_explicit_exception_is_audited(store):
-    doc=document(store)
-    with pytest.raises(WarehouseError) as error:store.set_shipped(doc['id'],doc['version'],doc['revision'],True)
-    assert error.value.code=='shipment_not_ready'
-    reason='Груз фактически выдан по бумажной накладной'
-    shipped=store.set_shipped(doc['id'],doc['version'],doc['revision'],True,override_reason=reason)
-    assert shipped['shipped_at'] and shipped['status']=='active' and shipped['result'] is None
-    with store.connection() as c:
-        import json
-        event=c.execute("SELECT details FROM warehouse_events WHERE document_id=? AND action='shipped'",(doc['id'],)).fetchone()
-    assert json.loads(event['details'])['override_reason']==reason
+def test_unchecked_shipment_is_not_authorized_by_a_reason(clients,store):
+    admin,_=clients;doc=document(store)
+    response=admin.post('/api/admin/warehouse/documents/'+doc['id']+'/shipped',headers={'X-Admin-Key':'test-admin'},
+        json={'version':doc['version'],'revision':doc['revision'],'shipped':True,'override_reason':'Историческая причина не заменяет проверку API'})
+    assert response.status_code==409 and response.json()['code']=='shipment_not_ready'
+    assert not store.get(doc['id'])['shipped_at']
 
 
 @pytest.mark.asyncio
@@ -112,15 +109,26 @@ async def test_failed_recheck_does_not_reauthorize_previous_success(store,svc):
 
 
 @pytest.mark.asyncio
-async def test_changes_invalidate_unmarked_confirmation(store,svc):
-    buyer_policy(store)
+async def test_stale_marking_check_still_blocks_mixed_shipment(store,svc):
     doc=document(store,rows=[['PN-1',GTIN,100],['BOLT','',2]])
     add(store,doc);await check_document(store,svc,doc['id'])
-    current=store.complete(doc['id']);line=next(line for line in current['lines'] if not line['gtin'])
-    confirmed=store.confirm_unmarked(doc['id'],current['version'],current['revision'],{line['line_id']:2})
-    assert confirmed['packing_allowed'] and confirmed['unmarked_confirmed_at']
+    current=store.complete(doc['id'])
+    assert current['packing_allowed']
     reopened=store.start(doc['id'],reopen=True)
-    assert reopened['unmarked_pending'] and not reopened['packing_allowed']
+    assert not reopened['packing_allowed'] and not reopened['shipping_allowed']
+    checked=await check_document(store,svc,doc['id'])
+    assert checked['packing_allowed'] and checked['shipping_allowed']
+
+
+@pytest.mark.asyncio
+async def test_legacy_unmarked_confirmation_is_ignored(store,svc):
+    doc=document(store,rows=[['PN-1',GTIN,100],['BOLT','',2]])
+    add(store,doc);await check_document(store,svc,doc['id'])
+    with store.connection(True) as c:
+        c.execute('UPDATE warehouse_documents SET unmarked_confirmed_version=-1,unmarked_confirmed_at=? WHERE id=?',('2099-01-01',doc['id']))
+    current=store.get(doc['id'])
+    assert current['packing_allowed'] and current['shipping_allowed']
+    assert current['packing_ready_at']==current['result_at']
 
 
 @pytest.mark.asyncio

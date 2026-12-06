@@ -1,4 +1,4 @@
-"""Administrator PN approval, physical unmarked counts and guarded dispatch."""
+"""Checked marking permits mixed dispatch without counts or customer policy."""
 import json
 import os
 from pathlib import Path
@@ -30,7 +30,6 @@ from warehouse_excel import make_xlsx
 main.svc.tokens.set('0000000001','mock')
 config=main.warehouse.application_settings()
 main.warehouse.update_settings(config['revision'],{**config['values'],'report_issues':False,'return_to_warehouse':False})
-main.warehouse.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
 doc=document(main.warehouse,rows=[['PART',GTIN,100],['BOLT','',2]])
 extra=document(main.warehouse,quantity=50)
 from pathlib import Path
@@ -67,20 +66,13 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             admin.locator('#pn-approval-form button').click()
             expect(admin.locator('#approved-pn-bindings')).to_contain_text(FOREIGN)
             worker.locator('#retry-pending').click()
-            expect(worker.locator('#unmarked-confirmation')).to_be_visible(timeout=15000)
-            expect(worker.locator('#hide-packed-document')).to_be_disabled()
+            expect(worker.locator('#hide-packed-document')).to_be_enabled(timeout=15000)
             expect(worker.locator('#worker-quantity')).to_have_text('100 / 100 шт.')
+            assert worker.locator('#unmarked-confirmation').count()==0
             assert worker.evaluate('document.documentElement.scrollWidth <= innerWidth')
             if os.getenv('WAREHOUSE_SCREENSHOT_DIR'):
                 preview=Path(os.environ['WAREHOUSE_SCREENSHOT_DIR']);preview.mkdir(parents=True,exist_ok=True)
-                worker.screenshot(path=str(preview/'warehouse-unmarked.png'),full_page=True)
-            worker.locator('[data-unmarked]').fill('1')
-            worker.locator('#unmarked-form button').click()
-            expect(worker.locator('#scan-feedback')).to_contain_text('должно совпасть с планом')
-            expect(worker.locator('#hide-packed-document')).to_be_disabled()
-            worker.locator('[data-unmarked]').fill('2')
-            worker.locator('#unmarked-form button').click()
-            expect(worker.locator('#hide-packed-document')).to_be_enabled()
+                worker.screenshot(path=str(preview/'warehouse-marking-ready.png'),full_page=True)
             worker.locator('#hide-packed-document').click()
             expect(worker.locator('#document-list')).to_be_visible()
             expect(admin.locator('#mark-shipped')).to_be_enabled(timeout=10000)
@@ -88,16 +80,11 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             admin.locator('#mark-shipped').click()
             expect(admin.locator('#document-list')).to_be_visible()
             saved=context.request.get(base+'/api/admin/warehouse/documents/'+key).json()
-            assert saved['shipped_at'] and saved['unmarked_confirmed_version']==saved['version']
+            assert saved['shipped_at'] and saved['result']['ok'] and saved['marking_policy']['action']=='clarify'
             assert saved['scans'][0]['confirmed_pn']=='PART'
             admin.goto(base+'/admin?kind=shipment&doc='+ids['override'])
             expect(admin.locator('#mark-shipped')).to_be_disabled()
-            admin.locator('#shipment-override summary').click()
-            admin.locator('#shipment-override-reason').fill('Груз фактически выдан по бумажной накладной')
-            admin.locator('#shipment-override-form button').click()
-            expect(admin.locator('#document-list')).to_be_visible()
-            factual=context.request.get(base+'/api/admin/warehouse/documents/'+ids['override']).json()
-            assert factual['shipped_at'] and factual['result'] is None and factual['status']=='active'
+            assert admin.locator('#shipment-override').count()==0
             assert not errors,errors
             browser.close()
     finally:

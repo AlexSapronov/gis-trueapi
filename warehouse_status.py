@@ -61,7 +61,7 @@ def stage(document):
     if any(item.get('errors') for item in result.get('codes', [])):
         return 'needs_check'
     rows = result.get('rows', [])
-    if not rows and document['status']=='completed':
+    if not rows:
         return 'packing_ready' if document.get('unmarked_count') and result.get('ok') else None
     if any(row.get('remaining',0) < 0 for row in rows):
         return 'needs_check'
