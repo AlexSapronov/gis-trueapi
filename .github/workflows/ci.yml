@@ -61,6 +61,7 @@ jobs:
           python tests/browser_upd_batch.py
           python tests/browser_paper_withdrawal.py
           python tests/browser_accounting_export.py
+          python tests/browser_invoice_excel.py
         env:
           GIS_MODE: mock
 

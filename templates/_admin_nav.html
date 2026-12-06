@@ -24,6 +24,7 @@
     <span class="admin-nav-label">Инструменты</span>
     {{ item('Проверка КМ и ГТД', 'gtd', 'gtd-tab') }}
     {{ item('ГТД в Excel', 'gtd-excel', 'gtd-excel-tab') }}
+    <a class="btn {{ 'primary' if request.url.path == '/admin/invoice-excel' else '' }}" href="/admin/invoice-excel" {% if request.url.path == '/admin/invoice-excel' %}aria-current="page"{% endif %}>КИ в Excel</a>
     <a class="btn {{ 'primary' if request.url.path == '/admin/accounting-export' else '' }}" href="/admin/accounting-export" {% if request.url.path == '/admin/accounting-export' %}aria-current="page"{% endif %}>XML для учётной системы</a>
     <a class="btn {{ 'primary' if request.url.path == '/admin/participants' else '' }}" href="/admin/participants" {% if request.url.path == '/admin/participants' %}aria-current="page"{% endif %}>Контрагенты ЧЗ</a>
   </div>
