@@ -3,7 +3,7 @@ import asyncio
 import base64
 from collections import Counter, defaultdict
 from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import hmac
 import json
@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from datamatrix import parse
 from warehouse_store import WarehouseError, now
 from warehouse_status import stage
+from warehouse_gtd import parse_gtd_file
 
 LOG = logging.getLogger(__name__)
 LOCKED = ('queued', 'leased', 'sending', 'accepted', 'unknown', 'review')
@@ -61,6 +62,73 @@ def accounting_links(db, doc):
     return []
 
 
+def link_key(link):
+    return str(link['good_id']), link['declaration'], link['quantity']
+
+
+def check_link_structure(doc, links):
+    if not links or Counter(map(link_key, links)) != Counter(map(link_key, doc['gtd_rows'])):
+        raise WarehouseError('Бухгалтерская накладная не соответствует актуальной разбивке ГТД',409)
+
+
+def links_digest(links):
+    return hashlib.sha256(serialized(links).encode()).hexdigest()
+
+
+def rubles(value):
+    try:
+        raw = str(value).strip().replace(',', '.')
+        if not re.fullmatch(r'[0-9]{1,15}(?:\.[0-9]{1,2})?', raw):
+            raise ValueError()
+        price = Decimal(raw)
+        if not price.is_finite() or price < 0:
+            raise ValueError()
+        return format(price, '.2f')
+    except (ValueError, InvalidOperation):
+        raise WarehouseError('Введите рублёвую цену за единицу с НДС (до двух знаков после запятой)')
+
+
+def refresh_accounting_links(doc, links, rows):
+    """Refresh the exact historical allocation, never allocate new GTD or scan rows."""
+    check_link_structure(doc, links)
+    numbers = {str(x.get('source_number', x.get('number')) or '').strip() for x in links}
+    if len(numbers) != 1 or not next(iter(numbers)):
+        raise WarehouseError('Для отдельного обновления нужен один ранее связанный номер УПД',409)
+    number = next(iter(numbers))
+    selected = [r for r in rows if r['number'] == number and
+                (r['from_inn'], r['to_inn']) == (doc['org_inn'], doc['recipient_inn'])]
+    if not selected:
+        raise WarehouseError('В файле не найден ранее связанный УПД с теми же ИНН сторон',409)
+    marked = {str(x['good_id']) for x in doc['shipment_items'] if x['gtin']}
+    selected = [r for r in selected if str(r['good_id']) in marked]
+    if Counter(map(link_key, selected)) != Counter(map(link_key, links)):
+        raise WarehouseError('Состав, количества или ГТД маркируемых строк УПД отличаются от сохранённой разбивки; обновление отменено',409)
+    if any(r.get('withdrawal_error') for r in selected):
+        raise WarehouseError(next(r['withdrawal_error'] for r in selected if r.get('withdrawal_error')),409)
+    dates = {r.get('document_date') for r in selected}
+    if len(dates) != 1 or None in dates:
+        raise WarehouseError('В загруженном УПД должны быть одна дата и один номер',409)
+    fields = ('number','good_id','declaration','quantity','from_inn','to_inn','document_date','unit_price','currency','is_return')
+    # Multiple identical allocation keys are acceptable only when their metadata agree.
+    by_key = {}
+    for row in selected:
+        item = {k:row[k] for k in fields if k in row}
+        key = link_key(item)
+        if key in by_key and by_key[key] != item:
+            raise WarehouseError('Неоднозначные реквизиты одинаковых строк УПД',409)
+        by_key[key] = item
+    return [dict(by_key[link_key(old)]) for old in links]
+
+
+def save_accounting_revision(db, doc, links, source):
+    # Append an immutable report; the original import stays available for audit.
+    item = dict(document_id=doc['id'], number=doc['number'], org_inn=doc['org_inn'],
+                recipient_inn=doc['recipient_inn'], status='skipped',
+                accounting_metadata_only=True, accounting_links=links, accounting_source=source)
+    db.execute('INSERT INTO warehouse_bulk_reports VALUES (?,?,?)',
+               (uuid4().hex, now(), json.dumps(dict(results=[item]), ensure_ascii=False)))
+
+
 def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None):
     doc = store._snapshot(db, document_id, include_deleted=True)
     setting = db.execute('SELECT without_edo FROM paper_document_settings WHERE document_id=?',(document_id,)).fetchone()
@@ -80,6 +148,8 @@ def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None
         raise WarehouseError('Бухгалтерская накладная не соответствует актуальной разбивке ГТД',409)
     if any(x.get('withdrawal_error') for x in links):
         raise WarehouseError(next(x['withdrawal_error'] for x in links if x.get('withdrawal_error')),409)
+    if any(not x.get('document_date') or not x.get('from_inn') or not x.get('to_inn') for x in links):
+        raise WarehouseError('Не сохранены реквизиты бумажного УПД. Загрузите бухгалтерский XLSX в этой карточке.',409)
     numbers = {str(x.get('number') or '').strip() for x in links}
     dates = {x.get('document_date') for x in links}
     if len(numbers) != 1 or not next(iter(numbers)) or len(dates) != 1 or None in dates:
@@ -96,11 +166,16 @@ def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None
     for link in links:
         if link.get('from_inn') != doc['org_inn'] or link.get('to_inn') != doc['recipient_inn']:
             raise WarehouseError('FromINN/ToINN бухгалтерского файла должны совпадать с продавцом и покупателем задания',409)
-        if link.get('currency') not in ('643','RUB','RUR') or link.get('is_return','0') not in ('0','0.0','False'):
-            raise WarehouseError('Для вывода нужна рублёвая отгрузка, не возврат',409)
-        if link.get('unit_price') is None:
-            raise WarehouseError('Нет Price в сохранённых данных. Повторно загрузите бухгалтерскую накладную.',409)
-        price = Decimal(link['unit_price'])
+        if link.get('is_return','0') not in ('0','0.0','False'):
+            raise WarehouseError('Вывод по бумажному УПД не поддерживает возвраты',409)
+        value = link.get('rub_unit_price')
+        if value is None:
+            if link.get('currency') not in ('643','RUB','RUR'):
+                raise WarehouseError('Валютный УПД: укажите фактическую рублёвую цену за единицу с НДС из Фларпа',409)
+            value = link.get('unit_price')
+        if value is None:
+            raise WarehouseError('Нет Price в сохранённых данных. Укажите цену с НДС или загрузите бухгалтерский XLSX.',409)
+        price = Decimal(value)
         if not price.is_finite() or price < 0:
             raise WarehouseError('Некорректная цена Price')
         kop = int((price * 100).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
@@ -239,8 +314,73 @@ class PaperWithdrawals:
             except WarehouseError as exc:
                 preview, message = None, exc.message
             setting = db.execute('SELECT without_edo FROM paper_document_settings WHERE document_id=?',(document_id,)).fetchone()
+            editable = not (row and row['state'] in (*LOCKED,'done')) and stage(doc) == 'packing_ready' and not doc.get('archived_at') and not doc.get('deleted_at') and (doc.get('marking_policy') or {}).get('action') == 'withdraw'
+            accounting = None
+            try:
+                links = accounting_links(db,doc)
+                check_link_structure(doc,links)
+                numbers = {x.get('number') for x in links}
+                dates = {x.get('document_date') for x in links}
+                verified = all(x.get('from_inn') == doc['org_inn'] and x.get('to_inn') == doc['recipient_inn'] and x.get('is_return') in ('0','0.0','False') and not x.get('withdrawal_error') for x in links) and len(numbers)==1 and None not in numbers and '' not in numbers
+                items = []
+                for item in doc['shipment_items']:
+                    if not item['gtin']: continue
+                    matching = [x for x in links if str(x['good_id']) == str(item['good_id'])]
+                    vals = {x.get('rub_unit_price',x.get('unit_price') if x.get('currency') in ('643','RUB','RUR') else None) for x in matching}
+                    value = next(iter(vals)) if len(vals)==1 else None
+                    items.append(dict(good_id=str(item['good_id']),pn=item['pn'],quantity=item['quantity'],price=value))
+                accounting = dict(number=next(iter(numbers)) if len(numbers)==1 else '',date=next(iter(dates)) if len(dates)==1 else '',rows=items,sha=links_digest(links),verified=verified)
+            except WarehouseError:
+                pass
         return dict(without_edo=bool(setting and setting[0]),preview=preview,message=message,
-                    job=public_job(row),enabled=self.enabled_getter(),version=doc['version'],revision=doc['revision'])
+                    job=public_job(row),enabled=self.enabled_getter(),version=doc['version'],revision=doc['revision'],
+                    accounting=accounting,accounting_editable=bool(editable))
+
+    def _accounting_edit(self, db, store, document_id, version, revision, accounting_sha):
+        doc = store._snapshot(db,document_id)
+        if (doc['version'],doc['revision']) != (version,revision):
+            raise WarehouseError('Накладная изменилась. Обновите реквизиты.',409)
+        job = latest(db,document_id)
+        if doc['kind'] != 'shipment' or doc.get('archived_at') or stage(doc) != 'packing_ready' or (doc.get('marking_policy') or {}).get('action') != 'withdraw' or (job and job['state'] in (*LOCKED,'done')):
+            raise WarehouseError('Реквизиты этой накладной сейчас нельзя изменить',409)
+        links = accounting_links(db,doc)
+        check_link_structure(doc,links)
+        if not hmac.compare_digest(links_digest(links),accounting_sha):
+            raise WarehouseError('Бухгалтерские реквизиты изменились. Обновите карточку.',409)
+        return doc, links
+
+    def import_accounting(self, document_id, content, version, revision, accounting_sha):
+        rows = parse_gtd_file(content)
+        store = self.store_getter()
+        with store.connection(True) as db:
+            doc, links = self._accounting_edit(db,store,document_id,version,revision,accounting_sha)
+            updated = refresh_accounting_links(doc,links,rows)
+            save_accounting_revision(db,doc,updated,'document_xlsx')
+        return self.view(document_id)
+
+    def edit_accounting(self, document_id, version, revision, accounting_sha, number, document_date, prices):
+        number = number.strip()
+        if not number or len(number)>255:
+            raise WarehouseError('Укажите номер бумажного УПД')
+        if document_date > datetime.now(ZoneInfo('Europe/Moscow')).date():
+            raise WarehouseError('Дата бумажного УПД не может быть в будущем')
+        store = self.store_getter()
+        with store.connection(True) as db:
+            doc, links = self._accounting_edit(db,store,document_id,version,revision,accounting_sha)
+            if len({x.get('number') for x in links}) != 1 or any(
+                    x.get('from_inn') != doc['org_inn'] or x.get('to_inn') != doc['recipient_inn'] or
+                    x.get('is_return') not in ('0','0.0','False') or x.get('withdrawal_error') for x in links):
+                raise WarehouseError('Сначала загрузите корректный бухгалтерский XLSX для проверки ИНН, номера и признака возврата',409)
+            goods = {str(x['good_id']) for x in links}
+            if set(prices) != goods:
+                raise WarehouseError('Укажите рублёвую цену для каждой маркируемой позиции')
+            values = {key:rubles(value) for key,value in prices.items()}
+            updated = [dict(x,source_number=x.get('source_number',x['number']),
+                            source_document_date=x.get('source_document_date',x.get('document_date')),
+                            number=number,document_date=document_date.isoformat(),
+                            rub_unit_price=values[str(x['good_id'])]) for x in links]
+            save_accounting_revision(db,doc,updated,'admin_manual_rub')
+        return self.view(document_id)
 
     def configure(self, document_id, without_edo, version, revision):
         store = self.store_getter()

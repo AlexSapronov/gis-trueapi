@@ -8,6 +8,22 @@ class PaperWithdrawal {
       this.draw();
     });
     this.$('paper-reload').onclick=()=>this.run(()=>this.load(true));
+    this.$('paper-accounting-upload').onclick=()=>this.run(async()=>{
+      const f=this.$('paper-accounting-file').files[0],m=this.model;
+      if(!f||!m?.accounting)throw new Error('Выберите бухгалтерский XLSX.');
+      const data=new FormData();
+      data.append('file',f);data.append('version',m.version);data.append('revision',m.revision);data.append('accounting_sha',m.accounting.sha);
+      this.model=await this.json(this.url()+'/accounting-file',{method:'POST',body:data});
+      this.$('paper-accounting-file').value='';this.draw();
+    });
+    this.$('paper-accounting-save').onclick=()=>this.run(async()=>{
+      const m=this.model,number=this.$('paper-accounting-number').value.trim(),document_date=this.$('paper-accounting-date').value;
+      const prices=Object.fromEntries([...this.$('paper-accounting-rows').querySelectorAll('input')].map(el=>[el.dataset.good,el.value.trim()]));
+      if(!number||!document_date||Object.values(prices).some(v=>!v))throw new Error('Заполните номер, дату и все рублёвые цены с НДС.');
+      if(!confirm('Сохранить указанные реквизиты и фактические цены в рублях с НДС? Отправка в ЧЗ не выполняется.'))return;
+      this.model=await this.json(this.url()+'/accounting',{method:'PUT',body:{version:m.version,revision:m.revision,accounting_sha:m.accounting.sha,number,document_date,prices}});
+      this.draw();
+    });
     this.$('paper-cancel').onclick=()=>this.run(async()=>{
       this.model=await this.json(this.url()+'/cancel',{method:'POST'});this.draw();await this.refresh();
     });
@@ -30,7 +46,7 @@ class PaperWithdrawal {
   update(doc){
     const changed=this.doc?.id!==doc?.id;this.doc=doc;
     this.$('paper-withdrawal').hidden=!doc||doc.kind!=='shipment';
-    if(changed){this.model=null;this.$('paper-withdrawal').open=false;this.$('paper-reason').value='PRODUCTION_USE';}
+    if(changed){this.model=null;this.accountingKey=null;this.$('paper-accounting-file').value='';this.$('paper-accounting-editor').open=false;this.$('paper-withdrawal').open=false;this.$('paper-reason').value='PRODUCTION_USE';}
     const key=JSON.stringify([doc?.id,doc?.version,doc?.revision,doc?.marking_policy?.action,doc?.paper_withdrawal?.updated_at]);
     if(key!==this.key){this.key=key;if(this.$('paper-withdrawal').open)this.load();}
   }
@@ -55,6 +71,22 @@ class PaperWithdrawal {
     this.$('paper-preview').textContent=p?`Продавец (FromINN): ${p.inn} → Покупатель: ${p.buyer_inn}\nБумажный УПД № ${p.number} от ${p.date}\nДата вывода: ${p.action_date}\nКМ: ${p.codes}`:'';
     const rows=this.$('paper-prices');rows.replaceChildren();
     for(const row of p?.rows||[]){const item=document.createElement('li');item.textContent=`${row.pn}: ${row.quantity} шт., ${row.codes} КМ; цена за единицу с НДС ${(row.price/100).toFixed(2)} ₽`;rows.append(item);}
+    const a=m.accounting;
+    this.$('paper-accounting-editor').hidden=!a||!m.accounting_editable||!m.without_edo||!!active;
+    this.$('paper-accounting-manual').hidden=!a?.verified;
+    const key=JSON.stringify([this.doc?.id,a?.sha]);
+    if(a&&key!==this.accountingKey){
+      this.accountingKey=key;
+      this.$('paper-accounting-number').value=a.number||'';
+      this.$('paper-accounting-date').value=a.date||'';
+      const fields=this.$('paper-accounting-rows');fields.replaceChildren();
+      for(const row of a.rows){
+        const label=document.createElement('label');
+        label.textContent=row.pn+' · '+row.quantity+' шт. · Цена за шт. с НДС, ₽ ';
+        const input=document.createElement('input');input.type='text';input.inputMode='decimal';input.dataset.good=row.good_id;input.value=row.price??'';
+        label.append(input);fields.append(label);
+      }
+    }
     this.$('paper-submit').disabled=!p||!m.enabled||!!active;
     this.$('paper-reconcile').hidden=job?.state!=='unknown';
     this.$('paper-cancel').hidden=!job||!['queued','leased'].includes(job.state);
