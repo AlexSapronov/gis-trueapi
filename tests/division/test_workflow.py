@@ -256,6 +256,8 @@ async def test_rejected_report_can_be_corrected_without_emission(svc):
     original = svc.gateway.oms
     async def rejected(inn, path, *args, **kwargs):
         if path.endswith('/report/info'): return {'reportStatus':'REJECTED'}
+        if path.endswith('/receipt'):
+            return {'results': [{'resultDocId':args[0]['resultDocId'], 'state':'FAILED', 'code':1}]}
         return await original(inn, path, *args, **kwargs)
     svc.gateway.oms = rejected
     await svc.poll_report(job['id'])
@@ -273,6 +275,8 @@ async def test_superseded_rejected_report_hidden_but_retained(svc):
     async def reject_report(inn, path, *args, **kwargs):
         if path.endswith('/report/info'):
             return {'reportStatus': 'REJECTED'}
+        if path.endswith('/receipt'):
+            return {'results': [{'resultDocId':args[0]['resultDocId'], 'state':'FAILED', 'code':1}]}
         return await original(inn, path, *args, **kwargs)
 
     svc.gateway.oms = reject_report
@@ -301,6 +305,8 @@ async def test_rejected_report_remains_visible_while_operation_needs_retry(svc):
     async def reject_report(inn, path, *args, **kwargs):
         if path.endswith('/report/info'):
             return {'reportStatus': 'REJECTED'}
+        if path.endswith('/receipt'):
+            return {'results': [{'resultDocId':args[0]['resultDocId'], 'state':'FAILED', 'code':1}]}
         return await original(inn, path, *args, **kwargs)
 
     svc.gateway.oms = reject_report

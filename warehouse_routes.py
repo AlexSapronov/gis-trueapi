@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from uuid import UUID
 from datetime import date
 from urllib.parse import quote
 from typing import Annotated, Literal
@@ -411,6 +412,32 @@ def install_warehouse(app, service_getter, store_getter, templates):
             return await service_getter().division.auth_oms(inn)
         except Exception as exc:
             raise WarehouseError(str(exc),422) from exc
+
+    @admin.get('/division/reports')
+    def division_reports():
+        return service_getter().division.jobs()
+
+    @admin.post('/division/reports/{job_id}/retry')
+    async def division_retry_report(job_id: UUID):
+        try:
+            return await service_getter().division.retry_report(str(job_id))
+        except ValueError as exc:
+            raise WarehouseError(str(exc),409) from exc
+
+    @admin.post('/division/orders/{job_id}/cancel')
+    async def division_cancel_order(job_id: UUID):
+        try:
+            return await service_getter().division.cancel_order(str(job_id))
+        except ValueError as exc:
+            raise WarehouseError(str(exc),409) from exc
+
+    @admin.get('/division/reports/{job_id}/receipt.json')
+    def division_receipt(job_id: UUID):
+        row = service_getter().division.store.one('SELECT payload FROM division_receipts WHERE job_id=?',(str(job_id),))
+        if not row:
+            raise WarehouseError('Квитанция ещё не получена',404)
+        return Response(row['payload'],media_type='application/json',headers={
+            'Content-Disposition': 'attachment; filename="receipt-' + str(job_id) + '.json"'})
 
     @admin.get('/division/jobs/{job_id}')
     def division_job(job_id: str):

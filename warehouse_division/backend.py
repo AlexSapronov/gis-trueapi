@@ -93,7 +93,7 @@ class DivisionBackend:
         row = self.store.one('SELECT * FROM division_auto_split_batches WHERE id=?', (batch_id,))
         if not row:
             raise ValueError('Задание разделения не найдено')
-        if row['state'] in ('failed', 'done', 'creating'):
+        if row['state'] in ('failed', 'done', 'creating', 'cancelled'):
             return self.batch_payload(row)
         if row['report_before_print']:
             return self.batch_payload(await advance_before_print(self.store,self.service,row,self.update_batch))
@@ -137,7 +137,10 @@ class DivisionBackend:
             for job_id in report_job_ids:
                 job = self.service.job(job_id)
                 if job['state'] == 'accepted':
-                    job = await self.service.poll_report(job_id)
+                    try:
+                        job = await self.service.poll_report(job_id)
+                    except Exception:
+                        logging.exception('Division report check failed: %s', job_id)
                 jobs.append(job)
             if jobs and all(job['state'] == 'done' for job in jobs):
                 self.update_batch(batch_id, state='done', error=None)
@@ -247,8 +250,58 @@ class DivisionBackend:
                 return render_labels(json.loads(row['expected_codes']),self.settings.mode=='demo')
             except Exception as exc:raise DivisionError(str(exc)) from exc
 
+    def jobs(self):
+        rows = self.store.all("""SELECT j.id,j.kind,j.target,j.inn,j.state,j.remote_id,j.error,
+            j.remote_status,j.last_checked,j.check_error,j.created,
+            EXISTS(SELECT 1 FROM division_receipts r WHERE r.job_id=j.id) receipt_available
+            FROM division_jobs j WHERE j.kind IN ('order','report')
+            ORDER BY j.created DESC LIMIT 500""")
+        for job in rows:
+            ops = self.service._job_ops(job)
+            job['can_retry'] = job['kind']=='report' and job['state']=='rejected' and bool(ops) and all(o['state']=='ready' for o in ops)
+            job['can_cancel'] = job['kind']=='order' and job['state']=='rejected' and all(o['state']=='order_rejected' and not o['new_code'] for o in ops)
+        return {'jobs': rows}
+
+    async def retry_report(self, job_id):
+        async with self.lock:
+            jobs = await self.service.retry_report(job_id)
+            return {'jobs': [{'id': j['id'], 'state': j['state']} for j in jobs]}
+
+    async def cancel_order(self, job_id):
+        async with self.lock:
+            job = self.service.job(job_id)
+            if job['kind'] != 'order' or job['state'] != 'rejected':
+                raise ValueError('Можно отменить только отклонённый заказ')
+            # Keep batch reservations while any sibling has an issued code or
+            # an unknown submission result. No remote cancellation is guessed.
+            result = self.service.cancel(job_id)
+            self._release_cancelled_batches()
+            return {'id': result['id'], 'state': result['state']}
+
+    def _release_cancelled_batches(self):
+        with self.store.transaction() as db:
+            for batch in db.execute('SELECT * FROM division_auto_split_batches').fetchall():
+                ids = json.loads(batch['operation_ids'])
+                states = [db.execute('SELECT state FROM division_operations WHERE id=?',(key,)).fetchone()['state'] for key in ids]
+                if not states or any(state != 'cancelled' for state in states):
+                    continue
+                db.execute("UPDATE division_auto_split_batches SET state='cancelled',error=NULL,updated=? WHERE id=?",(now(),batch['id']))
+                for split in db.execute('SELECT * FROM warehouse_splits WHERE external_batch_id=?',(batch['id'],)).fetchall():
+                    self.warehouse._event(db,split['document_id'],'gtd_split_cancelled',dict(split))
+                    db.execute('DELETE FROM warehouse_splits WHERE id=?',(split['id'],))
+                    self.warehouse._bump(db,split['document_id'])
+
     async def advance_once(self):
         async with self.lock:
+            self._release_cancelled_batches()
+            for pending in self.store.all("""SELECT j.id FROM division_jobs j
+                WHERE j.kind='report' AND j.state='accepted' AND NOT EXISTS (
+                    SELECT 1 FROM division_auto_split_batches b,json_each(b.report_job_ids) r
+                    WHERE r.value=j.id AND b.state NOT IN ('done','failed'))"""):
+                try:
+                    await self.service.poll_report(pending['id'])
+                except Exception:
+                    logging.exception('Division independent report check failed: %s',pending['id'])
             reservations=self.store.all("SELECT * FROM warehouse_splits WHERE backend='local' AND external_batch_id IS NULL AND state='ordering'")
             for row in reservations:
                 try:
@@ -256,7 +309,7 @@ class DivisionBackend:
                     self.warehouse.update_split(row['document_id'],row['id'],batch)
                 except Exception:
                     logging.exception('Division reservation recovery failed: %s',row['id'])
-            for batch in self.store.all("SELECT * FROM division_auto_split_batches WHERE state NOT IN ('done','failed')"):
+            for batch in self.store.all("SELECT * FROM division_auto_split_batches WHERE state NOT IN ('done','failed','cancelled')"):
                 try:
                     if batch['state']=='creating':
                         await self._create(batch['source_code'],json.loads(batch['parts']),batch['request_id'],bool(batch['report_before_print']))
