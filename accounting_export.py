@@ -436,7 +436,9 @@ class AccountingExporter:
         os.replace(temporary, self.folder / 'latest')
         sync_directory(self.folder)
 
-    async def run(self, *, scheduled=False):
+    async def run(self, *, scheduled=False, force_full=False):
+        if force_full and self.kind == 'scans':
+            raise ValueError('Полная актуализация доступна только для остатков')
         self.folder.mkdir(parents=True, exist_ok=True)
         with (self.folder / '.export.lock').open('a') as lock:
             try:
@@ -448,7 +450,7 @@ class AccountingExporter:
                 if scheduled and time.time() < db.execute('SELECT attempted FROM state').fetchone()[0] + self.interval:
                     return False
                 db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (time.time(),))
-                full = not bool(db.execute('SELECT successful FROM state').fetchone()[0])
+                full = force_full or not bool(db.execute('SELECT successful FROM state').fetchone()[0])
                 baseline = {r['code']: r['quantity'] for r in db.execute('SELECT * FROM baseline')}
             staging = None
             try:
@@ -518,10 +520,12 @@ class AccountingExporter:
             except BlockingIOError:
                 return True
 
-    def trigger(self):
+    def trigger(self, *, force_full=False):
+        if force_full and self.kind == 'scans':
+            raise ValueError('Полная актуализация доступна только для остатков')
         if self.running() or (self.manual_task and not self.manual_task.done()):
             return False
-        self.manual_task = asyncio.create_task(self.run())
+        self.manual_task = asyncio.create_task(self.run(force_full=force_full))
         return True
 
     def start(self):
@@ -537,6 +541,8 @@ class AccountingExporter:
             await asyncio.sleep(10)
 
     async def tick(self):
+        if self.manual_task and not self.manual_task.done():
+            return False
         with self.db() as db:
             attempted = db.execute('SELECT attempted FROM state').fetchone()[0]
         if time.time() >= attempted + self.interval:
@@ -589,8 +595,8 @@ class AccountingExchange:
     async def close(self):
         await asyncio.gather(*(stream.close() for stream in self.streams.values()))
 
-    def trigger(self, kind):
-        return self.streams[kind].trigger()
+    def trigger(self, kind, *, force_full=False):
+        return self.streams[kind].trigger(force_full=force_full)
 
     def status(self):
         statuses = {kind: stream.status() for kind, stream in self.streams.items()}
