@@ -197,6 +197,10 @@ class Service:
                         reports = [j for j in reports if j != replaces_job] + job_ids
                         db.execute("UPDATE division_auto_split_batches SET state='reporting',report_job_ids=?,error=NULL,updated=? WHERE id=?",
                                    (canonical(reports),now(),batch['id']))
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='warehouse_splits'").fetchone():
+                            db.execute("UPDATE warehouse_splits SET state='reporting',error='',updated_at=? WHERE external_batch_id=?",
+                                       (now(),batch['id']))
+                        self.store.event(db,batch['id'],'report_retry',replaces_job)
         return [self.job_view(i) for i in job_ids]
 
     def _job_ops(self, job):

@@ -27,10 +27,17 @@ async def test_failed_batch_retries_existing_emission_through_signer(backend):
         return await original(inn, path, *args, **kwargs)
     backend.service.gateway.oms = reject
     assert (await backend.status(batch['id']))['state'] == 'failed'
+    from test_warehouse import document
+    from warehouse_excel import scan_data
+    doc = document(backend.warehouse)
+    scan = backend.warehouse.add_scan(doc['id'],scan_data(CODE))['scan']
+    backend.warehouse.create_split(doc['id'],scan['id'],str(uuid4()),[30],
+                                   {'id':batch['id'],'state':'failed'})
     job_id = report['id'].removeprefix('division:')
     item = next(j for j in backend.jobs()['jobs'] if j['id']==job_id)
     assert item['can_retry'] and item['receipt_available'] and item['remote_status']=='FAILED'
     await backend.retry_report(job_id)
+    assert backend.warehouse.get(doc['id'])['splits'][0]['state']=='reporting'
     assert backend.store.one("SELECT count(*) n FROM division_jobs WHERE kind='order'")['n']==1
     replacement = backend.signer_next(THUMB)
     assert replacement['kind']=='report' and replacement['id']!=report['id']
