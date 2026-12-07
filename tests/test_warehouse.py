@@ -2077,3 +2077,42 @@ def test_flarp_export_retains_confirmed_pn_after_document_gtin_changes(clients, 
     stale['lines'][0]['pn'] = 'DIFFERENT-PN'
     with pytest.raises(WarehouseError, match='PN'):
         export_flarp(stale)
+
+
+def test_receipt_work_status_and_discrepancy_flag_survive_restart(store,svc):
+    d=document(store,'receipt')
+    ident=d['id']
+    assert d['receipt_state']=='receipt_pending'
+    assert [r['id'] for r in store.list(kind='receipt',receipt_state='receipt_pending')]==[ident]
+    d=store.set_receipt_requires_scanning(ident,True,version=d['version'],revision=d['revision'])
+    assert d['receipt_state']=='receipt_needs_scanning'
+    assert not d['can_complete']
+    assert [r['id'] for r in store.list(kind='receipt',receipt_state='receipt_needs_scanning')]==[ident]
+    store=WarehouseStore(store.path)
+    d=store.get(ident)
+    assert d['receipt_requires_scanning']
+    d=store.set_receipt_requires_scanning(ident,False,version=d['version'],revision=d['revision'])
+    assert d['receipt_state']=='receipt_pending'
+    add(store,d)
+    d=store.get(ident)
+    assert d['receipt_state']=='receipt_in_progress'
+    d=store.set_receipt_requires_scanning(ident,True,version=d['version'],revision=d['revision'])
+    assert d['receipt_state']=='receipt_needs_scanning'
+    checked=asyncio.run(check_document(store,svc,ident))
+    assert checked['can_complete'] and checked['receipt_requires_scanning']
+    done=store.complete(ident)
+    assert done['receipt_state']=='receipt_completed' and not done['receipt_requires_scanning']
+    assert store.list(kind='receipt')==[]
+
+
+def test_receipt_flag_is_not_available_for_shipments_or_stale_revision(store):
+    d=document(store,'shipment')
+    with pytest.raises(WarehouseError):
+        store.set_receipt_requires_scanning(d['id'],True,version=d['version'],revision=d['revision'])
+    d=document(store,'receipt')
+    with pytest.raises(WarehouseError):
+        store.set_receipt_requires_scanning(d['id'],True,version=d['version'],revision=d['revision']+1)
+    add(store,d)
+    current=store.get(d['id'])
+    store.delete_scan(d['id'],current['scans'][0]['id'])
+    assert store.get(d['id'])['receipt_state']=='receipt_in_progress'

@@ -171,6 +171,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
             if 'deleted_at' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN deleted_at TEXT')
+            if 'receipt_requires_scanning' not in columns:
+                c.execute('ALTER TABLE warehouse_documents ADD COLUMN receipt_requires_scanning INTEGER NOT NULL DEFAULT 0')
             if 'receipt_mode' not in columns:
                 c.execute("ALTER TABLE warehouse_documents ADD COLUMN receipt_mode TEXT NOT NULL DEFAULT 'codes'")
             if 'worker_hidden_at' not in columns:
@@ -677,6 +679,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                FROM warehouse_scans s LEFT JOIN warehouse_scan_pn_confirmations p ON p.scan_id=s.id
                LEFT JOIN warehouse_scan_verifications v ON v.scan_id=s.id
                WHERE s.document_id=? ORDER BY s.scanned_at,s.id''', (document_id,))]
+        d['receipt_has_scanned'] = d['kind']=='receipt' and bool(d['scans'] or c.execute(
+            "SELECT 1 FROM warehouse_events WHERE document_id=? AND action='scan_added' LIMIT 1",(document_id,)).fetchone())
         for scan in d['scans']:
             verification=scan.pop('verification_result',None)
             scan['validation']=json.loads(verification) if verification else None
@@ -720,7 +724,7 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             return self._snapshot(c, document_id, include_deleted)
 
     def list(self, admin=False, kind=None, org_inn=None, scan_state='all', status=None,
-             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False, warehouse_state=None, shipped=False):
+             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False, warehouse_state=None, shipped=False, receipt_state=None):
         with self.connection() as c:
             c.create_function('casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
             if admin and trash:
@@ -754,6 +758,7 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                     clauses.append({'open':'open_issues>0','closed':'issue_count>0 AND open_issues=0','none':'issue_count=0'}[issue_state])
             sql = '''SELECT * FROM (SELECT d.*,
                 (SELECT count(*) FROM warehouse_scans s WHERE s.document_id=d.id) AS scan_count,
+                CASE WHEN d.kind='receipt' THEN EXISTS(SELECT 1 FROM warehouse_events e WHERE e.document_id=d.id AND e.action='scan_added') ELSE 0 END AS receipt_has_scanned,
                 (SELECT count(*) FROM warehouse_issues i WHERE i.document_id=d.id) AS issue_count,
                 (SELECT count(*) FROM warehouse_issues i WHERE i.document_id=d.id AND i.resolved_at IS NULL) AS open_issues
                 ,(SELECT count(*) FROM warehouse_returns r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL) AS pending_returns
@@ -779,6 +784,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 d.pop('splits',None);d.pop('scan_rejection',None)
                 d.pop('check_id', None); d.pop('check_until', None)
                 if warehouse_state and d['warehouse_state'] != warehouse_state:
+                    continue
+                if receipt_state and d['receipt_state'] != receipt_state:
                     continue
                 if not admin and not visible_to_worker(d):
                     continue
@@ -1129,7 +1136,7 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             require_document_available(c,d)
             finished=timestamp(ready_at) if automatic else None
             finished=finished.astimezone(timezone.utc).isoformat() if finished else now()
-            c.execute("UPDATE warehouse_documents SET status='completed',revision=revision+1,completed_at=?,updated_at=? WHERE id=?",
+            c.execute("UPDATE warehouse_documents SET status='completed',receipt_requires_scanning=0,revision=revision+1,completed_at=?,updated_at=? WHERE id=?",
                       (finished, now(), document_id))
             self._event(c, document_id, 'completed', {'automatic':True} if automatic else {}, actor='system' if automatic else 'warehouse')
         return self.get(document_id)

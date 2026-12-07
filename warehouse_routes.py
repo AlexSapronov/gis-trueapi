@@ -87,6 +87,10 @@ class DocumentVersion(BaseModel):
     revision: int = Field(ge=0)
 
 
+class ReceiptScanningBody(DocumentVersion):
+    enabled: bool
+
+
 class ShipmentBody(DocumentVersion):
     shipped: bool
 
@@ -123,6 +127,7 @@ class WarehouseFilters(BaseModel):
     org_inn: str | None = Field(default=None,max_length=12)
     scan_state: Literal['all','unscanned','scanned'] = 'all'
     warehouse_state: Literal['collecting','checking','waiting_invoice','split_required','waiting_codes','rescan_codes','packing_ready','needs_check'] | None = None
+    receipt_state: Literal['receipt_pending','receipt_in_progress','receipt_needs_scanning','receipt_completed'] | None = None
     status: Literal['draft','active','completed'] | None = None
     query: str = Field(default='',max_length=300)
     date_from: date | None = None
@@ -245,6 +250,11 @@ def install_warehouse(app, service_getter, store_getter, templates):
         visible(document_id)
         return await add_warehouse_scan(store_getter(),service_getter(),document_id,body.code,body.document_gtin,body.pn_confirmed,body.pn_line_id)
 
+    @router.post('/api/warehouse/documents/{document_id}/receipt-scanning')
+    def receipt_scanning(document_id: str, body: ReceiptScanningBody):
+        visible(document_id)
+        return store_getter().set_receipt_requires_scanning(document_id,**body.model_dump())
+
     @router.post('/api/warehouse/documents/{document_id}/scan-settings')
     def scan_settings(document_id: str, body: ScanSettingsBody):
         raise WarehouseError('Режим проверки задаёт администратор в карточке задания.',403)
@@ -321,6 +331,10 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @admin.post('/documents/{document_id}/pn-approval')
     def approve_pn(document_id: str,body: PnApproval):
         return store_getter().approve_shipment_pn(document_id,**body.model_dump())
+
+    @admin.post('/documents/{document_id}/receipt-scanning')
+    def admin_receipt_scanning(document_id: str, body: ReceiptScanningBody):
+        return store_getter().set_receipt_requires_scanning(document_id,**body.model_dump(),actor='admin')
 
     @admin.post('/documents/{document_id}/scan-settings')
     def admin_scan_settings(document_id: str,body: AdminScanSettings):

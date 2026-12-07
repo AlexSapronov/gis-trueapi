@@ -171,6 +171,7 @@
 {% endif %}
 <label>Наша организация <select id="filter-org"><option value="">Все организации</option></select></label>
 <label id="warehouse-status-filter">Статус отгрузки <select id="filter-warehouse-state"><option value="">Все статусы</option><option value="collecting">В сборке</option><option value="checking">Проверка КМ</option><option value="waiting_invoice">Ожидает бух. накладной</option><option value="split_required">Требуется разбивка кодов</option><option value="waiting_codes">Ожидайте КМ</option><option value="rescan_codes">Напечатайте и отсканируйте новые КМ</option><option value="packing_ready">Можно паковать</option><option value="needs_check">Требуется проверка КМ</option></select></label>
+<label id="receipt-status-filter" hidden>Статус приёмки <select id="filter-receipt-state"><option value="">Все статусы</option><option value="receipt_pending">К приёмке</option><option value="receipt_in_progress">В работе</option><option value="receipt_needs_scanning">Требуется сканирование</option><option value="receipt_completed">Принят</option></select></label>
 {% if admin %}
 <label>Раздел реестра <select id="filter-trash"><option value="false">Текущие</option><option value="shipped">Отгруженные</option><option value="archive">Архив</option><option value="true">Корзина</option></select></label>
 <details id="advanced-filters" class="wh-filter-details"><summary>Дополнительные фильтры <span id="advanced-filter-count"></span></summary><div class="wh-filter-grid">
@@ -207,6 +208,10 @@
 <div class="wh-worker-progress"><span class="wh-progress-label">Подтверждено</span><p id="worker-quantity"></p><p id="doc-count"></p><span id="worker-plan"></span></div><p id="worker-verification" role="status"></p>
 {% endif %}
 
+<div id="receipt-scanning-panel" class="wh-settings wh-receipt-scanning" hidden>
+<label><input id="receipt-requires-scanning" type="checkbox"> Товар принят на склад несоответствий — требуется сканирование</label>
+<p class="wh-muted">Задание остаётся открытым. Снимите отметку при возобновлении сканирования; для завершения приёмки все КМ должны пройти обычную проверку.</p>
+</div>
 <div id="warehouse-replies" class="wh-replies" aria-live="polite"></div>
 <p id="issue-state" class="wh-stale" role="status"></p>
 {% if admin %}
