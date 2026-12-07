@@ -1,5 +1,6 @@
 """Employee-selected split: report and introduce codes before offering labels."""
 import json
+import logging
 from .codes import parse, with_quantity, GS
 
 
@@ -45,7 +46,10 @@ async def advance_before_print(store, service, row, update):
         for job_id in json.loads(row['report_job_ids']):
             job = service.job(job_id)
             if job['state'] == 'accepted':
-                job = await service.poll_report(job_id)
+                try:
+                    job = await service.poll_report(job_id)
+                except Exception:
+                    logging.exception('Report check failed: %s', job_id)
             jobs.append(job)
         if jobs and all(j['state'] == 'done' for j in jobs):
             update(batch_id,state='introducing',error=None)

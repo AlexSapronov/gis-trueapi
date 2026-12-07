@@ -316,6 +316,44 @@
     if (next === 'upd-batch') await batchUpd.resume(true);
   }
 
+  async function loadDivisionReports() {
+    const data=await json(apiBase+'/division/reports');
+    const list=$('division-reports-list'); list.replaceChildren();
+    for(const job of data.jobs) {
+      const card=document.createElement('article'); card.className='wh-card';
+      const label=document.createElement('strong');
+      label.textContent=(job.kind==='report'?'Отчёт о разделении':'Заказ нового КМ')+' · '+job.inn;
+      const info=document.createElement('p');
+      const states={prepared:'Ожидает подписи',sending:'Отправляется',unknown:'Требуется разбор',accepted:'В обработке',rejected:'Отклонено',done:'Завершено',cancelled:'Отменено'};
+      info.textContent=[states[job.state]||job.state,job.remote_id||job.id,
+        job.remote_status?'СУЗ: '+job.remote_status:'',
+        job.last_checked?'Последняя проверка: '+stamp(job.last_checked):'Ещё не проверялся',
+        job.error||'',job.check_error?'Ошибка проверки: '+job.check_error:''].filter(Boolean).join(' · ');
+      card.append(label,info);
+      if(job.receipt_available) {
+        const link=document.createElement('a'); link.className='btn'; link.textContent='Скачать квитанцию';
+        link.href=apiBase+'/division/reports/'+job.id+'/receipt.json';card.append(link);
+      }
+      if(job.can_retry) {
+        const button=document.createElement('button'); button.className='btn';button.type='button';button.textContent='Повторить с теми же КМ';
+        button.onclick=()=>action(async()=>{
+          if(!confirm('Подтверждаю нанесение этикеток. Подготовить отчёт с теми же КМ для Windows-подписанта?'))return;
+          await json(apiBase+'/division/reports/'+job.id+'/retry',{method:'POST'});
+          await loadDivisionReports();message('Отчёт подготовлен. Ожидается подпись; новая эмиссия не выполняется.');
+        });card.append(button);
+      }
+      if(job.can_cancel) {
+        const button=document.createElement('button');button.className='btn';button.type='button';button.textContent='Отменить заказ и освободить резерв';
+        button.onclick=()=>action(async()=>{
+          await json(apiBase+'/division/orders/'+job.id+'/cancel',{method:'POST'});
+          await loadDivisionReports();message('Заказ отменён. Если отменены все заказы разделения, отсканируйте исходную упаковку заново.');
+        });card.append(button);
+      }
+      list.append(card);
+    }
+    if(!data.jobs.length)list.textContent='Заказов и отчётов пока нет.';
+  }
+
   async function tokenStatus() {
     const data = await json('/api/status');
     tokenOrganizations = data.organizations;
@@ -1090,6 +1128,8 @@
       setTimeout(() => $('gtd-code').focus(), 0);
     };
     $('token-org').onchange = () => action(tokenStatus);
+    $('division-reports-panel').addEventListener('toggle',()=>{if($('division-reports-panel').open)action(loadDivisionReports);});
+    $('division-reports-reload').onclick=()=>action(loadDivisionReports);
     $('division-settings-form').onsubmit=e=>{e.preventDefault();action(async()=>{
       const organizations=JSON.parse($('division-organizations').value);
       await json(apiBase+'/division/settings',{method:'PUT',body:{organizations}});

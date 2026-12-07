@@ -58,6 +58,15 @@ class Store:
             if 'report_before_print' not in {r[1] for r in db.execute('PRAGMA table_info(division_auto_split_batches)')}:
                 db.execute('ALTER TABLE division_auto_split_batches ADD COLUMN report_before_print INTEGER NOT NULL DEFAULT 0')
 
+            for table in ('division_jobs', 'division_operations'):
+                columns = {r[1] for r in db.execute(f'PRAGMA table_info({table})')}
+                for name in ('remote_status', 'last_checked', 'check_error'):
+                    if name not in columns:
+                        db.execute(f'ALTER TABLE {table} ADD COLUMN {name} TEXT')
+            db.execute('''CREATE TABLE IF NOT EXISTS division_remote_checks (
+                id INTEGER PRIMARY KEY, entity TEXT NOT NULL, kind TEXT NOT NULL,
+                checked_at TEXT NOT NULL, payload TEXT NOT NULL)''')
+
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15, isolation_level=None)

@@ -66,6 +66,10 @@ uvicorn.run(main.app,host='127.0.0.1',port=PORT,log_level='warning')
                     'signature':base64.b64encode(b'x'*80).decode()}
             assert context.request.post(base+'/api/signer/result',headers={'Authorization':'Bearer browser-signer'},data=signed).ok
             expect(admin.locator('#division-auth-state')).to_contain_text('Доступ СУЗ обновлён',timeout=10000)
+            admin.locator('#division-reports-panel > summary').click()
+            expect(admin.locator('#division-reports-list')).to_contain_text('Заказов и отчётов пока нет.')
+            admin.locator('#division-reports-reload').click()
+            assert context.request.get(base+'/api/admin/warehouse/division/reports').ok
             worker=context.new_page();worker.on('pageerror',lambda error:errors.append(str(error)))
             worker.goto(base+'/warehouse?kind=shipment&doc='+doc_id)
             expect(worker.locator('#check-on-scan')).not_to_be_checked()

@@ -244,6 +244,28 @@ class Gateway:
                         pn=pn.strip(), quantity=quantity, status=ci['status'])
         raise ValueError(errors[0] if errors else 'КМ не найден или нет прав на сведения о нём')
 
+    async def registered_code(self, raw, inn):
+        """Check emitted code identity in GIS without requiring pack quantity/model."""
+        code = parse(raw)
+        if self.settings.mode == 'demo':
+            return {'cis': code.cis, 'status': 'EMITTED'}
+        org = self.org(inn)
+        result = await self.request('POST', org['true_api_url'] + '/api/v3/true-api/cises/info',
+            headers={'Authorization': 'Bearer ' + self.token(inn, 'true'), 'Content-Type': 'application/json'},
+            body=json.dumps([code.cis]).encode())
+        if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+            raise ValueError('ГИС МТ не подтвердила регистрацию нового КМ')
+        row = result[0]
+        if row.get('errorCode') or row.get('errorMessage'):
+            raise ValueError('Новый КМ ещё не зарегистрирован в ГИС МТ: ' + (error_detail(row) or 'повторите проверку позже'))
+        ci = row.get('cisInfo') or {}
+        if ci.get('requestedCis', ci.get('cis')) != code.cis or ci.get('ownerInn') != inn:
+            raise ValueError('ГИС МТ не подтвердила идентичность или владельца нового КМ')
+        if ci.get('status') != 'EMITTED':
+            raise ValueError('Новый КМ должен иметь статус EMITTED; ГИС МТ: ' + str(ci.get('status')))
+        return ci
+
+
     async def challenge(self, inn):
         org = self.org(inn)
         if self.settings.mode == 'demo':

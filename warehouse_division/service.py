@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 from .codes import parse, with_quantity, division_entry
 from .db import now
-from .clients import RemoteError
+from .clients import RemoteError, error_detail
 from .labels import render_label, display_pn
 
 
@@ -131,13 +131,45 @@ class Service:
                 if available < 1:
                     raise ValueError('Недостаточный остаток после разделений')
 
-    async def prepare_reports(self, ids, confirmed):
+    async def _validate_new_codes(self, ops):
+        for op in ops:
+            if not op['new_code']:
+                raise ValueError('Новый КМ ещё не получен')
+            await self.gateway.registered_code(op['new_code'], op['inn'])
+
+
+    def _record_check(self, table, entity, status=None, error=None, kind=None, payload=None):
+        with self.store.transaction() as db:
+            db.execute(f'UPDATE {table} SET last_checked=?,check_error=? WHERE id=?', (now(), error, entity))
+            if status is not None:
+                db.execute(f'UPDATE {table} SET remote_status=? WHERE id=?', (status, entity))
+            if payload is not None:
+                db.execute('INSERT INTO division_remote_checks(entity,kind,checked_at,payload) VALUES(?,?,?,?)',
+                           (entity, kind, now(), canonical(payload)))
+
+
+    async def retry_report(self, job_id):
+        job = self.job(job_id)
+        if job['kind'] != 'report' or job['state'] != 'rejected':
+            raise ValueError('Повтор доступен только для отклонённого отчёта')
+        # A fresh signature/job, using exactly the already issued codes. The old
+        # report and its remote ID/receipts remain immutable for reconciliation.
+        return await self.prepare_reports([op['id'] for op in self._job_ops(job)], True, replaces_job=job_id)
+
+
+    def _save_receipts(self, job_id, receipts):
+        with self.store.transaction() as db:
+            db.execute('INSERT OR REPLACE INTO division_receipts VALUES (?,?,?)', (job_id, canonical(receipts), now()))
+        self._record_check('division_jobs', job_id, kind='receipt', payload=receipts)
+
+    async def prepare_reports(self, ids, confirmed, replaces_job=None):
         if confirmed is not True or not ids or len(ids) != len(set(ids)) or len(ids) > 1000:
             raise ValueError('Выберите до 1000 разных операций и подтвердите нанесение этикеток')
         ops = [self.operation(i) for i in ids]
         if any(o['state'] != 'ready' for o in ops):
             raise ValueError('В отчёт можно включить только операции с готовой этикеткой')
         await self._validate_sources(ops)
+        await self._validate_new_codes(ops)
         groups = {}
         for op in ops:
             groups.setdefault(op['inn'], []).append(op)
@@ -158,6 +190,17 @@ class Service:
                     db.execute('INSERT INTO division_report_items(job_id,operation_id) VALUES(?,?)', (job_id, op['id']))
                     db.execute("UPDATE division_operations SET state='report_prepared',error=NULL,updated=? WHERE id=?", (now(), op['id']))
                 job_ids.append(job_id)
+            if replaces_job:
+                for batch in db.execute('SELECT id,report_job_ids FROM division_auto_split_batches').fetchall():
+                    reports = json.loads(batch['report_job_ids'])
+                    if replaces_job in reports:
+                        reports = [j for j in reports if j != replaces_job] + job_ids
+                        db.execute("UPDATE division_auto_split_batches SET state='reporting',report_job_ids=?,error=NULL,updated=? WHERE id=?",
+                                   (canonical(reports),now(),batch['id']))
+                        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='warehouse_splits'").fetchone():
+                            db.execute("UPDATE warehouse_splits SET state='reporting',error='',updated_at=? WHERE external_batch_id=?",
+                                       (now(),batch['id']))
+                        self.store.event(db,batch['id'],'report_retry',replaces_job)
         return [self.job_view(i) for i in job_ids]
 
     def _job_ops(self, job):
@@ -182,6 +225,8 @@ class Service:
         ops = self._job_ops(job)
         if ops:
             await self._validate_sources(ops)
+            if job['kind'] == 'report':
+                await self._validate_new_codes(ops)
         with self.store.transaction() as db:
             changed = db.execute("UPDATE division_jobs SET state='sending',updated=? WHERE id=? AND state='prepared'", (now(), job_id)).rowcount
             if not changed:
@@ -253,12 +298,23 @@ class Service:
         op = self.operation(op_id)
         if op['state'] != 'order_pending':
             return op
-        result = await self.gateway.oms(op['inn'], '/api/v3/order/status', {'orderId': op['order_id'], 'gtin': op['gtin']})
-        if not isinstance(result, list) or len(result) != 1:
-            raise ValueError('Неожиданный ответ статуса заказа')
-        if result[0].get('bufferStatus') == 'REJECTED':
+        try:
+            result = await self.gateway.oms(op['inn'], '/api/v3/order/status', {'orderId': op['order_id'], 'gtin': op['gtin']})
+            if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+                raise ValueError('Неожиданный ответ статуса заказа')
+        except (RemoteError, ValueError) as exc:
+            self._record_check('division_operations', op_id, error=str(exc))
+            raise
+        status = result[0].get('bufferStatus')
+        order_job = self.store.one("SELECT id FROM division_jobs WHERE kind='order' AND target=? ORDER BY created DESC LIMIT 1", (op_id,))
+        if order_job:
+            self._record_check('division_jobs', order_job['id'], status=status)
+        self._record_check('division_operations', op_id, status=status, kind='order', payload=result)
+        if status in ('REJECTED', 'FAILED'):
+            error = error_detail(result) or ('СУЗ: ' + status)
             with self.store.transaction() as db:
-                db.execute("UPDATE division_operations SET state='order_rejected',error=?,updated=? WHERE id=? AND state='order_pending'", ('СУЗ отклонила заказ. Проверьте ЛК', now(), op_id))
+                db.execute("UPDATE division_operations SET state='order_rejected',error=?,updated=? WHERE id=? AND state='order_pending'", (error, now(), op_id))
+                db.execute("UPDATE division_jobs SET state='rejected',error=?,remote_status=?,last_checked=?,updated=? WHERE kind='order' AND target=? AND state='accepted'", (error, status, now(), now(), op_id))
             return self.operation(op_id)
         if result[0].get('bufferStatus') != 'ACTIVE' or result[0].get('availableCodes', 0) < 1:
             return op
@@ -305,40 +361,61 @@ class Service:
         job = self.job(job_id)
         if job['kind'] != 'report' or job['state'] != 'accepted':
             return self.job_view(job_id)
-        result = await self.gateway.oms(job['inn'], '/api/v3/report/info', {'reportId': job['remote_id']})
-        status = result.get('reportStatus')
-        if status not in ('SUCCESS', 'REJECTED'):
+        try:
+            result = await self.gateway.oms(job['inn'], '/api/v3/report/info', {'reportId': job['remote_id']})
+            if not isinstance(result, dict) or not isinstance(result.get('reportStatus'), str):
+                raise ValueError('Неожиданный ответ статуса отчёта')
+        except (RemoteError, ValueError) as exc:
+            self._record_check('division_jobs', job_id, error=str(exc))
+            raise
+        status = result['reportStatus']
+        self._record_check('division_jobs', job_id, status=status, kind='report', payload=result)
+        if status not in ('SUCCESS', 'REJECTED', 'FAILED'):
             return self.job_view(job_id)
-        if status == 'SUCCESS':
+        receipts = None
+        receipt_error = None
+        try:
             receipts = await self.gateway.oms(job['inn'], '/api/v3/receipts/receipt', {'resultDocId': job['remote_id']})
-            # Receipting 2.0: resultDocId identifies the requested receipt;
-            # sourceDocId identifies its separate transaction start document.
-            relevant = [r for r in receipts.get('results', []) if r.get('resultDocId') == job['remote_id']]
-            if not relevant or any(r.get('state') != 'SUCCESS' or r.get('code') != 0 for r in relevant):
-                # Includes partial completion and conflicting receipts: keep visible.
-                with self.store.transaction() as db:
-                    db.execute('UPDATE division_jobs SET error=?,updated=? WHERE id=?', ('Проверьте квитанцию: полное успешное нанесение не подтверждено', now(), job_id))
-                return self.job_view(job_id)
+            self._save_receipts(job_id, receipts)
+        except (RemoteError, ValueError) as exc:
+            receipt_error = str(exc)
+            self._record_check('division_jobs', job_id, error=receipt_error)
+        rows = receipts.get('results') if isinstance(receipts, dict) else None
+        relevant = [r for r in rows if isinstance(r, dict) and r.get('resultDocId') == job['remote_id']] if isinstance(rows, list) else []
+        if status == 'SUCCESS' and (not relevant or any(r.get('state') != 'SUCCESS' or type(r.get('code')) is not int or r['code'] != 0 for r in relevant)):
+            # Partial/conflicting success must never free the codes for a retry.
+            detail = '; '.join(filter(None, (error_detail(relevant), receipt_error)))
             with self.store.transaction() as db:
-                db.execute('INSERT OR REPLACE INTO division_receipts VALUES (?,?,?)',
-                           (job_id, canonical(receipts), now()))
-
+                db.execute('UPDATE division_jobs SET error=?,updated=? WHERE id=? AND state=\'accepted\'',
+                           ('Полное успешное нанесение не подтверждено' + (': ' + detail if detail else ''), now(), job_id))
+            return self.job_view(job_id)
+        if status in ('FAILED', 'REJECTED') and any(r.get('state') in ('SUCCESS', 'PARTIALLY_SUCCESS') for r in relevant):
+            with self.store.transaction() as db:
+                db.execute("UPDATE division_jobs SET error=?,updated=? WHERE id=? AND state='accepted'",
+                           ('Противоречивая квитанция ЧЗ: требуется разбор; повтор заблокирован', now(), job_id))
+            return self.job_view(job_id)
+        error = None if status == 'SUCCESS' else ('СУЗ: ' + status + '. ' + (error_detail(relevant) or error_detail(result) or 'Отчёт отклонён ЧЗ'))
         with self.store.transaction() as db:
-            if not db.execute('UPDATE division_jobs SET state=?,error=?,updated=? WHERE id=? AND state=\'accepted\'',
-                ('done' if status == 'SUCCESS' else 'rejected', None if status == 'SUCCESS' else 'Отчёт отклонён ЧЗ. Проверьте квитанцию в ЛК', now(), job_id)).rowcount:
+            if not db.execute("UPDATE division_jobs SET state=?,error=?,updated=? WHERE id=? AND state='accepted'",
+                ('done' if status == 'SUCCESS' else 'rejected', error, now(), job_id)).rowcount:
                 return self.job_view(job_id)
             for op in self._job_ops(job):
                 db.execute('UPDATE division_operations SET state=?,error=?,updated=? WHERE id=?',
-                    ('done' if status == 'SUCCESS' else 'ready', None if status == 'SUCCESS' else 'Отчёт отклонён ЧЗ', now(), op['id']))
-            self.store.event(db, job_id, 'report_' + status.lower())
+                    ('done' if status == 'SUCCESS' else 'ready', error, now(), op['id']))
+            self.store.event(db, job_id, 'report_' + status.lower(), error or '')
         return self.job_view(job_id)
 
     def cancel(self, job_id):
         job = self.job(job_id)
-        if job['state'] != 'prepared':
-            raise ValueError('Отменить можно только ещё не отправленное задание')
+        rejected_order = job['kind'] == 'order' and job['state'] == 'rejected'
+        if job['state'] != 'prepared' and not rejected_order:
+            raise ValueError('Отменить можно неотправленное задание или отклонённый заказ')
         with self.store.transaction() as db:
-            if not db.execute("UPDATE division_jobs SET state='cancelled',updated=? WHERE id=? AND state='prepared'", (now(), job_id)).rowcount:
+            if rejected_order:
+                op = db.execute('SELECT state,new_code FROM division_operations WHERE id=?', (job['target'],)).fetchone()
+                if not op or op['state'] != 'order_rejected' or op['new_code']:
+                    raise ValueError('Освобождение резерва не подтверждено: требуется разбор заказа')
+            if not db.execute("UPDATE division_jobs SET state='cancelled',updated=? WHERE id=? AND state=?", (now(), job_id, job['state'])).rowcount:
                 raise ValueError('Задание уже отправляется')
             for op in self._job_ops(job):
                 db.execute('UPDATE division_operations SET state=?,updated=? WHERE id=?',
