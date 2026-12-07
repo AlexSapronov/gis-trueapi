@@ -188,7 +188,7 @@ def import_bulk(store, content, gtd_content=None):
             if allocator and (result['status'] in ('created', 'updated', 'unchanged') or accounting_metadata_only):
                 accounting_links = [dict(number=gtd_rows[i]['number'], good_id=gtd_rows[i]['good_id'],
                                          declaration=gtd_rows[i]['declaration'], quantity=quantity,
-                                         **{key:gtd_rows[i][key] for key in ('from_inn','to_inn','document_date','unit_price','currency','is_return','withdrawal_error') if key in gtd_rows[i]})
+                                         **{key:gtd_rows[i][key] for key in ('from_inn','to_inn','document_date','unit_price','rub_unit_price','currency','is_return','withdrawal_error') if key in gtd_rows[i]})
                                     for i, quantity in taken]
                 allocator.commit(taken)
             report.append({**base, **result, 'accounting_links': accounting_links,
@@ -206,5 +206,9 @@ def import_bulk(store, content, gtd_content=None):
     result = dict(results=report, counts={key: sum(r['status'] == key for r in report)
                                        for key in ('created', 'updated', 'unchanged', 'skipped', 'error')})
     report_id = store.save_bulk_report(result)
+    if allocator:
+        from paper_withdrawal import backfill_legacy_accounting
+        result['accounting_refreshed'] = backfill_legacy_accounting(
+            store,allocator,{item['document_id'] for item in report if item.get('document_id')})
     result['report_url'] = '/api/admin/warehouse/shipment-invoices/reports/' + report_id
     return result

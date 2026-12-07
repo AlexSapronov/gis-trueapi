@@ -237,6 +237,16 @@
 <label><input id="paper-no-edo" type="checkbox"> Без ЭДО — отгрузка по бумажному УПД</label>
 <p>Доступно для сценария «Вывод из оборота». Номер, дата и цены с НДС берутся из загруженной бухгалтерской накладной. Вывод оформляет продавец FromINN.</p>
 <p id="paper-preview" style="white-space:pre-line"></p><ul id="paper-prices"></ul>
+<details id="paper-accounting-editor" class="wh-settings" hidden><summary>Обновить бухгалтерские реквизиты и цены</summary>
+<p class="wh-muted">Загрузите только бухгалтерский XLSX. Сверяются сохранённые номер УПД, ИНН, GoodId, количества и ГТД; сканы не меняются. Для валютной накладной введите фактическую рублёвую цену с НДС, не курс валюты.</p>
+<label>Бухгалтерский XLSX <input id="paper-accounting-file" type="file" accept=".xlsx"></label>
+<button id="paper-accounting-upload" type="button" class="btn">Загрузить реквизиты</button>
+<div id="paper-accounting-manual" hidden>
+<label>Номер бумажного УПД <input id="paper-accounting-number" type="text" maxlength="255"></label>
+<label>Дата УПД <input id="paper-accounting-date" type="date"></label>
+<div id="paper-accounting-rows"></div>
+<button id="paper-accounting-save" type="button" class="btn">Сохранить реквизиты и рублёвые цены</button>
+</div></details>
 <label>Причина <select id="paper-reason"><option value="PRODUCTION_USE">Для производства</option><option value="OWN_USE">Для собственных нужд</option></select></label>
 <p id="paper-status" role="status" style="white-space:pre-line"></p>
 <div id="paper-reconcile" hidden><label>ID отправленного документа из ЛК ЧЗ <input id="paper-remote-id" type="text" maxlength="36"></label><button id="paper-link" type="button" class="btn">Проверить и связать документ</button></div>

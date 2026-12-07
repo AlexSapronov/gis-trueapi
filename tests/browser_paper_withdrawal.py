@@ -25,13 +25,17 @@ with tempfile.TemporaryDirectory(prefix='paper-browser-') as directory:
          'GIS_SIGNER_TOKEN':token,'GIS_SIGNER_THUMBPRINT':'A'*40,
          'WAREHOUSE_DB':str(folder/'state.db'),'TOKENS_FILE':str(folder/'tokens.json'),
          'PAPER_BROWSER_DIR':directory}
-    boot="""import asyncio,json,os,sys
+    boot="""import asyncio,json,os,sys,io
+import openpyxl
 from pathlib import Path
 sys.path.insert(0,'tests')
 import main,uvicorn
-from test_paper_withdrawal import setup_ready
+from test_paper_withdrawal import setup_ready, accounting
 main.svc.tokens.set('0000000001','token1')
-backend,doc_id,_=asyncio.run(setup_ready(main.warehouse,main.svc))
+backend,doc_id,values=asyncio.run(setup_ready(main.warehouse,main.svc))
+book=openpyxl.load_workbook(io.BytesIO(accounting(values,price=0.6987)))
+book.active.cell(2,10,156)
+book.save(Path(os.environ['PAPER_BROWSER_DIR'],'currency.xlsx'))
 doc=main.warehouse.get(doc_id)
 backend.configure(doc_id,False,doc['version'],doc['revision'])
 main.paper_withdrawals=backend
@@ -52,7 +56,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             assert context.request.post(base+'/api/admin/session',data={'key':'paper-browser'}).ok
             page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
             page.goto(base+'/admin?kind=shipment&doc='+doc_id)
-            page.locator('#paper-withdrawal summary').click()
+            page.locator('#paper-withdrawal > summary').click()
             expect(page.locator('#paper-no-edo')).not_to_be_checked()
             expect(page.locator('#paper-submit')).to_be_disabled()
             page.locator('#paper-no-edo').check()
@@ -63,16 +67,29 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(page.locator('#paper-reason')).to_have_value('PRODUCTION_USE')
             confirmations=[]
             page.on('dialog',lambda dialog:(confirmations.append(dialog.message),dialog.accept()))
+            page.locator('#paper-accounting-editor > summary').click()
+            page.locator('#paper-accounting-file').set_input_files(str(folder/'currency.xlsx'))
+            page.locator('#paper-accounting-upload').click()
+            expect(page.locator('#paper-status')).to_contain_text('Валютный')
+            expect(page.locator('#paper-submit')).to_be_disabled()
+            expect(page.locator('#paper-accounting-number')).to_have_value('PAPER-1')
+            expect(page.locator('#paper-accounting-date')).to_have_value('2026-12-01')
+            price=page.locator('#paper-accounting-rows input')
+            expect(price).to_have_value('')
+            price.fill('8,90')
+            page.locator('#paper-accounting-save').click()
+            expect(page.locator('#paper-prices')).to_contain_text('8.90')
+            expect(page.locator('#paper-submit')).to_be_enabled()
             page.locator('#paper-submit').click()
             expect(page.locator('#paper-status')).to_contain_text('Ожидает подписи')
             expect(page.locator('#paper-submit')).to_be_disabled()
-            assert confirmations and 'PAPER-1' in confirmations[0]
+            assert confirmations and 'PAPER-1' in confirmations[-1]
             response=context.request.post(base+'/api/signer/next',headers={'Authorization':'Bearer '+token})
             assert response.ok
             job=response.json();body=json.loads(base64.b64decode(job['payload_base64']))
             assert job['kind']=='report' and job['detached'] and job['id'].startswith('withdrawal:')
             assert body['inn']=='0000000001' and body['document_date']=='2026-12-01'
-            assert body['products'][0]['product_cost']==5124
+            assert body['products'][0]['product_cost']==890
             expect(page.locator('#paper-status')).to_contain_text('Подписывается')
             page.locator('#paper-cancel').click()
             expect(page.locator('#paper-status')).to_contain_text('Отменён до отправки')

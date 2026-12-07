@@ -33,7 +33,7 @@ def identifier(value, label):
 def withdrawal_metadata(cells, epoch):
     """Optional paper-UPD fields never prevent the original GTD-only workflow."""
     result = {}
-    for key in ('Date', 'Price', 'Number', 'FromINN', 'ToINN', 'IsReturn', 'CurrencyCode'):
+    for key in ('Date', 'Price', 'PriceRUB', 'Number', 'FromINN', 'ToINN', 'IsReturn', 'CurrencyCode'):
         cell = cells.get(key)
         if cell is not None and cell.data_type == 'f':
             return {'withdrawal_error': key + ': замените формулу значением'}
@@ -55,10 +55,16 @@ def withdrawal_metadata(cells, epoch):
             if isinstance(raw.value, bool) or not value.is_finite() or value < 0 or value >= Decimal('1000000000000000'):
                 raise ValueError('Некорректная цена Price')
             result['unit_price'] = format(value, 'f')
+        raw = cells.get('PriceRUB')
+        if raw is not None and raw.value is not None:
+            value = Decimal(str(raw.value).strip().replace(' ', '').replace(',', '.'))
+            if isinstance(raw.value,bool) or not value.is_finite() or value < 0 or value >= Decimal('1000000000000000'):
+                raise ValueError('Некорректная цена PriceRUB')
+            result['rub_unit_price'] = format(value, 'f')
         result['currency'] = str(cells['CurrencyCode'].value).strip() if 'CurrencyCode' in cells else '643'
         result['is_return'] = str(cells['IsReturn'].value or '0').strip() if 'IsReturn' in cells else '0'
     except (ValueError, InvalidOperation, TypeError):
-        result['withdrawal_error'] = 'Некорректные Date или Price в бухгалтерской накладной'
+        result['withdrawal_error'] = 'Некорректные Date, Price или PriceRUB в бухгалтерской накладной'
     return result
 
 
