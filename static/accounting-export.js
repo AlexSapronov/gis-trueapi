@@ -3,6 +3,11 @@
   window.GisTheme?.bind(document.getElementById('theme-btn'));
   const table = document.getElementById('accounting-runs');
   const busy = new Set();
+  const buttons = {
+    inventory: [document.getElementById('accounting-generate-inventory'), document.getElementById('accounting-generate-inventory-full')],
+    scans: [document.getElementById('accounting-generate-scans')]
+  };
+  function disable(kind, disabled) { buttons[kind].forEach(button => { button.disabled = disabled; }); }
   const date = value => new Date(value).toLocaleString('ru-RU');
   function error(kind, message) {
     const el = document.getElementById('accounting-' + kind + '-error');
@@ -15,7 +20,7 @@
       if (!response.ok) throw new Error(response.status === 403 ? 'Сессия истекла. Откройте админку и войдите повторно.' : 'Не удалось получить состояние выгрузки');
       const data = await response.json();
       for (const [kind, stream] of Object.entries(data.streams)) {
-        document.getElementById('accounting-generate-' + kind).disabled = stream.running || busy.has(kind);
+        disable(kind, stream.running || busy.has(kind));
         document.getElementById('accounting-' + kind + '-schedule').textContent = stream.running ? 'Формируется XML. Ожидайте завершения.' :
           !stream.enabled ? 'Автоматическое формирование отключено. Доступен запуск вручную.' :
           stream.next_run_at ? 'Следующий запуск: ' + date(stream.next_run_at) : 'Ожидается первый автоматический запуск.';
@@ -44,18 +49,23 @@
     } catch (e) { ['inventory', 'scans'].forEach(kind => error(kind, e.message)); }
   }
   for (const kind of ['inventory', 'scans']) {
-    const button = document.getElementById('accounting-generate-' + kind);
-    button.addEventListener('click', async () => {
-      busy.add(kind); button.disabled = true; error(kind, '');
-      let accepted = false;
-      try {
-        const response = await fetch('/api/admin/accounting-export?kind=' + kind, {method: 'POST', headers: {'X-Admin-Request': '1'}});
-        if (!response.ok) { const data = await response.json(); throw new Error(data.detail || 'Не удалось запустить выгрузку'); }
-        accepted = true;
-      } catch (e) { error(kind, e.message); }
-      finally { busy.delete(kind); }
-      if (accepted) await refresh(); else button.disabled = false;
-    });
+    for (const button of buttons[kind]) {
+      button.addEventListener('click', async () => {
+        if (busy.has(kind)) return;
+        busy.add(kind); disable(kind, true); error(kind, '');
+        const full = button.id === 'accounting-generate-inventory-full';
+        try {
+          const response = await fetch('/api/admin/accounting-export?kind=' + kind + (full ? '&full=true' : ''), {method: 'POST', headers: {'X-Admin-Request': '1'}});
+          if (!response.ok) { const data = await response.json(); throw new Error(data.detail || 'Не удалось запустить выгрузку'); }
+          busy.delete(kind);
+          await refresh();
+        } catch (e) {
+          busy.delete(kind);
+          await refresh();
+          error(kind, e.message);
+        }
+      });
+    }
   }
   refresh(); setInterval(refresh, 5000);
 })();

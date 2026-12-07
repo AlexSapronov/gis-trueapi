@@ -26,8 +26,10 @@ def install_accounting_export(app, exporter_getter, templates):
         return exporter_getter().status()
 
     @app.post('/api/admin/accounting-export', dependencies=[Depends(auth)], status_code=202)
-    async def generate(kind: Literal['inventory', 'scans']):
-        if not exporter_getter().trigger(kind):
+    async def generate(kind: Literal['inventory', 'scans'], full: bool = False):
+        if full and kind != 'inventory':
+            raise HTTPException(422, 'Полная актуализация доступна только для остатков')
+        if not exporter_getter().trigger(kind, force_full=full):
             raise HTTPException(409, 'Выгрузка уже формируется')
         return {'started': True}
 

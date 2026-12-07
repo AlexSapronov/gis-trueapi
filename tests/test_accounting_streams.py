@@ -182,6 +182,7 @@ def test_admin_can_export_scans_after_inventory_failure(tmp_path,store,svc,monke
         assert client.post('/api/admin/accounting-export?kind=inventory',headers=headers).status_code==202
         assert client.post('/api/admin/accounting-export?kind=scans',headers=headers).status_code==202
         assert client.post('/api/admin/accounting-export?kind=anything',headers=headers).status_code==422
+        assert client.post('/api/admin/accounting-export?kind=scans&full=true',headers=headers).status_code==422
         for _ in range(100):
             status=client.get('/api/admin/accounting-export').json()
             if status['runs'] and status['streams']['inventory']['error']:break
@@ -319,3 +320,55 @@ async def test_legacy_named_files_remain_downloadable_after_upgrade(tmp_path,sto
     assert restarted.file(run['id'],'inventory.xml').name=='inventory.xml'
     assert await restarted.streams['inventory'].run()
     assert not restarted.streams['inventory'].status()['runs'][0]['full']
+
+
+@pytest.mark.asyncio
+async def test_manual_full_republishes_all_codes_and_updates_delta_baseline(tmp_path,store,svc,monkeypatch):
+    current = rows() + rows(25, ki('second'))
+    calls = []
+    async def success(*args,**kwargs):
+        calls.append(True)
+        return current, [], []
+    monkeypatch.setattr(module,'collect',success)
+    e=exchange(tmp_path,store,svc)
+    inventory=e.streams['inventory']
+    assert await inventory.run()
+    assert await inventory.run()
+    current = rows(110) + rows(25, ki('second'))
+    before = {r['id'] for r in inventory.status()['runs']}
+    assert e.trigger('inventory',force_full=True)
+    assert not e.trigger('inventory')
+    assert not await inventory.tick()
+    assert await inventory.manual_task
+    full = next(r for r in inventory.status()['runs'] if r['id'] not in before)
+    root=ET.parse(e.file(full['id'],'inventory.xml')).getroot()
+    assert full['full'] and full['inventory_count']==2
+    assert root.attrib['Mode']=='full' and root.attrib['Count']=='2'
+    assert {item.findtext('Code'):int(item.findtext('QuantityInPack')) for item in root} == {ki():110,ki('second'):25}
+    before = {r['id'] for r in inventory.status()['runs']}
+    restarted=exchange(tmp_path,store,svc)
+    assert await restarted.streams['inventory'].run()
+    delta = next(r for r in restarted.status()['runs'] if r['id'] not in before)
+    assert not delta['full'] and delta['inventory_count']==0
+    assert len(calls)==4
+
+
+@pytest.mark.asyncio
+async def test_failed_forced_full_preserves_checkpoint_and_published_files(tmp_path,store,svc,monkeypatch):
+    async def success(*args,**kwargs):return rows(),[],[]
+    async def unavailable(*args,**kwargs):raise ExportError('ЧЗ недоступен')
+    monkeypatch.setattr(module,'collect',success)
+    e=exchange(tmp_path,store,svc)
+    inventory=e.streams['inventory']
+    assert await inventory.run()
+    first=inventory.status()['runs'][0]
+    path=e.file(first['id'],'inventory.xml')
+    original=path.read_bytes()
+    monkeypatch.setattr(module,'collect',unavailable)
+    assert not await inventory.run(force_full=True)
+    assert inventory.status()['error']=='ЧЗ недоступен'
+    assert len(inventory.status()['runs'])==1 and path.read_bytes()==original
+    monkeypatch.setattr(module,'collect',success)
+    assert await inventory.run()
+    delta=next(r for r in inventory.status()['runs'] if r['id']!=first['id'])
+    assert not delta['full'] and delta['inventory_count']==0

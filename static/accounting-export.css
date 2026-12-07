@@ -8,3 +8,5 @@
 .accounting-stream { min-width:0; padding:16px; border:1px solid var(--border); border-radius:10px; }
 .accounting-stream h3 { margin-top:0; }
 @media(max-width:900px) { .accounting-streams { grid-template-columns:1fr; } }
+
+.accounting-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
