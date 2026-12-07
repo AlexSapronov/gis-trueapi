@@ -21,7 +21,7 @@
   let listSerial = 0, loadingFilters = false, filterTimer, reportSnapshot = null, selectedIssue = null, eventsBefore = null;
   let tokenOrganizations = [], defaultReceiptOrg = '', deletion = null, archiveTarget = null;
   let signerConfigured = false;
-  let gtdBusy = false;
+  let gtdBusy = false, receiptScanningBusy = false;
   let kind = new URLSearchParams(location.search).get('kind') === 'receipt' ? 'receipt' : 'shipment';
   let current = null, busy = 0, flushing = false, queue = [], dirty = false, refreshPromise = null, queueError = false;
   let duplicateTarget = null, duplicateDeleting = false;
@@ -517,7 +517,7 @@
     $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':(d.receipt_state || d.warehouse_state || d.status);
     $('receipt-scanning-panel').hidden=d.kind!=='receipt'||d.status!=='active'||!!d.deleted_at||!!d.archived_at||!!d.shipped_at;
     $('receipt-requires-scanning').checked=!!d.receipt_requires_scanning;
-    $('receipt-requires-scanning').disabled=!!d.checking||!!d.scan_rejection;
+    $('receipt-requires-scanning').disabled=receiptScanningBusy||!!d.checking||!!d.scan_rejection;
     if(!admin) $('hide-packed-document').hidden=d.warehouse_state!=='packing_ready' || !!d.worker_hidden_at || !!d.checking;
     if(!admin) {
       $('hide-packed-document').disabled=!d.packing_allowed;
@@ -919,15 +919,20 @@
   $('receipt-requires-scanning').onchange = () => {
     const d=current, field=$('receipt-requires-scanning'), enabled=field.checked;
     if(!d)return;
-    field.checked=!!d.receipt_requires_scanning;
+    if(receiptScanningBusy || queue.length || flushing || input?.value){
+      field.checked=!!d.receipt_requires_scanning;
+      message('Сначала сохраните ожидающие КМ и завершите ввод.',true);
+      return;
+    }
+    receiptScanningBusy=true;field.disabled=true;
     action(async()=>{
-      if(queue.length || flushing || input?.value)throw new Error('Сначала сохраните ожидающие КМ и завершите ввод.');
-      field.disabled=true;
       try{
         await json(apiBase+'/documents/'+d.id+'/receipt-scanning',{method:'POST',body:{enabled,version:d.version,revision:d.revision}});
         await refresh(true);
       }finally{
+        receiptScanningBusy=false;
         if(current?.id===d.id){field.checked=!!current.receipt_requires_scanning;field.disabled=!!current.checking||!!current.scan_rejection;}
+        field.blur();focus?.focus();
       }
     });
   };
