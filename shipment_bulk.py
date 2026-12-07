@@ -48,7 +48,7 @@ def inn_text(value):
     return inn
 
 
-def parse_bulk(content):
+def parse_bulk(content, *, samples=False):
     book = open_book(content)
     groups = {}
     try:
@@ -57,10 +57,11 @@ def parse_bulk(content):
         sheet = book.active
         headers = next(sheet.iter_rows(min_row=1, max_row=1), ())
         heads = [str(c.value or '').strip() for c in headers]
-        missing = [name for name in REQUIRED if name not in heads]
+        required = BASE_COLUMNS + ('ИНН отправителя',) if samples else REQUIRED
+        missing = [name for name in required if name not in heads]
         if missing:
             raise WarehouseError('Выгрузите список накладных с обязательными столбцами. Не найдены: ' + ', '.join(missing))
-        columns = REQUIRED + ('Получатель',) if 'Получатель' in heads else REQUIRED
+        columns = required + tuple(name for name in ('Получатель', 'ИНН получателя') if name in heads and name not in required)
         repeated = [name for name in columns if heads.count(name) > 1]
         if repeated:
             raise WarehouseError('В выгрузке повторяются столбцы: ' + ', '.join(repeated))
@@ -90,6 +91,10 @@ def parse_bulk(content):
                     raise ValueError('У одного InvoiceId разные номера накладной')
                 group['number'] = number
                 for column, field in (('ИНН отправителя', 'org_inn'), ('ИНН получателя', 'recipient_inn')):
+                    if samples and field == 'recipient_inn':
+                        if column in cells and cells[column].value not in (None, ''):
+                            raise ValueError('У образцов ИНН получателя должен быть пустым')
+                        continue
                     try:
                         inn = inn_text(cells[column].value)
                     except ValueError as exc:
@@ -123,8 +128,10 @@ def parse_bulk(content):
         book.close()
 
 
-def import_bulk(store, content, gtd_content=None):
-    groups = parse_bulk(content)
+def import_bulk(store, content, gtd_content=None, *, samples=False):
+    if samples and gtd_content:
+        raise WarehouseError("Для образцов бухгалтерская накладная не используется")
+    groups = parse_bulk(content, samples=samples)
     gtd_rows = parse_gtd_file(gtd_content) if gtd_content else None
     allocator = GtdAllocator(gtd_rows) if gtd_rows is not None else None
     report = []
@@ -157,7 +164,8 @@ def import_bulk(store, content, gtd_content=None):
         header = dict(kind='shipment', number=group['number'],
                       date=datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat(),
                       org_inn=org.inn, org_name=org.name, recipient_inn=group['recipient_inn'],
-                      recipient_name=group['recipient_name'])
+                      recipient_name=group['recipient_name'] or ('Образцы' if samples else ''),
+                      shipment_mode='samples' if samples else 'sale')
         try:
             if gtd_rows is None:
                 gtd = dict(state=None, rows=None, message=None)

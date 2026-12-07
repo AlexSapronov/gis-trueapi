@@ -45,7 +45,7 @@ class PaperWithdrawal {
   url(){return '/api/admin/warehouse/documents/'+this.doc.id+'/paper-withdrawal';}
   update(doc){
     const changed=this.doc?.id!==doc?.id;this.doc=doc;
-    this.$('paper-withdrawal').hidden=!doc||doc.kind!=='shipment';
+    this.$('paper-withdrawal').hidden=!doc||doc.kind!=='shipment'||doc.shipment_mode==='samples';
     if(changed){this.model=null;this.accountingKey=null;this.$('paper-accounting-file').value='';this.$('paper-accounting-editor').open=false;this.$('paper-withdrawal').open=false;this.$('paper-reason').value='PRODUCTION_USE';}
     const key=JSON.stringify([doc?.id,doc?.version,doc?.revision,doc?.marking_policy?.action,doc?.paper_withdrawal?.updated_at]);
     if(key!==this.key){this.key=key;if(this.$('paper-withdrawal').open)this.load();}

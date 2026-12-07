@@ -119,3 +119,5 @@ node --check static/app.js
 
 Имена новых файлов: `TRS_YYYYMMDDhhmm.xml` и `BCIB_YYYYMMDDhhmm.xml`
 (московское время). Поля XML сохранены.
+
+Образцы без бухгалтерской накладной и ЭДО: [пакетный вывод](docs/SAMPLE_SHIPMENTS.md).

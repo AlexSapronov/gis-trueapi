@@ -16,7 +16,7 @@
     if ([...$('document-sort').options].some(o => o.value === savedSort)) $('document-sort').value = savedSort;
   } catch (_) { /* Preferences are optional on restricted TSD browsers. */ }
   const requestedSection = new URLSearchParams(location.search).get('section');
-  let section = admin && ['token','settings','gtd','gtd-excel','import','policies','upd-batch'].includes(requestedSection) ? requestedSection : 'documents';
+  let section = admin && ['token','settings','gtd','gtd-excel','import','policies','upd-batch','samples'].includes(requestedSection) ? requestedSection : 'documents';
   let returnRequestId = null;
   let listSerial = 0, loadingFilters = false, filterTimer, reportSnapshot = null, selectedIssue = null, eventsBefore = null;
   let tokenOrganizations = [], defaultReceiptOrg = '', deletion = null, archiveTarget = null;
@@ -112,6 +112,7 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     return {downloadId:r.headers.get('X-Upd-Download-Id')};
   }
+  const samples = admin ? new SampleShipments({json,message,openDocument:async id=>{requireSavedNavigation();kind='shipment';await loadFilters();await open(id);}}) : null;
   const paperWithdrawal = admin ? new PaperWithdrawal({json,refresh,message}) : null;
   const updEditor = admin ? new UpdEditor({request, json, download}) : null;
   const kmReport = admin ? new KmReport({json, download}) : null;
@@ -267,7 +268,7 @@
       : 'Для товара без маркировки оставьте GTIN пустым и заполните PN и количество. Такие позиции показываются справочно и не проверяются по КМ.';
     updateReceiptImport();
     const panels = {token:'token-panel',settings:'application-settings',gtd:'gtd-panel',
-      'gtd-excel':'gtd-excel-panel',import:'import-box',policies:'policies-panel','upd-batch':'upd-batch-panel'};
+      'gtd-excel':'gtd-excel-panel',import:'import-box',policies:'policies-panel','upd-batch':'upd-batch-panel',samples:'samples-panel'};
     Object.entries(panels).forEach(([name,id]) => { $(id).hidden = section !== name; });
     const documents = section === 'documents';
     $('document-list').hidden = !documents || !!current;
@@ -311,6 +312,7 @@
     if (next === 'settings') await settingsEditor.load();
     if (next === 'policies') await policyStatus();
     if (next === 'gtd') $('gtd-code').focus();
+    if (next === 'samples') await samples.load();
     if (next === 'upd-batch') await batchUpd.resume(true);
   }
 
@@ -351,6 +353,7 @@
     else if (section === 'token') await tokenStatus();
     else if (section === 'policies') await policyStatus();
     $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';flow?.render();
+    if (section === 'samples') await samples.load();
     if (section === 'upd-batch') await batchUpd.resume(true);
     gtdExcel.resume();
     kmReport.resume();

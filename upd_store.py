@@ -31,6 +31,8 @@ class UpdStore(BatchUpdStore):
         upload_id = uuid.uuid4().hex
         with self.connection(True) as c:
             current = self._doc(c, doc['id'])
+            if doc.get('shipment_mode') == 'samples':
+                raise WarehouseError('Образцы не передаются по ЭДО; наполнение XML недоступно', 409)
             if (current['version'], current['revision']) != (doc['version'], doc['revision']):
                 raise WarehouseError('Отгрузка изменилась. Загрузите XML заново.', 409)
             c.execute('INSERT INTO upd_uploads (id,document_id,version,revision,source,force_without_invoice) VALUES (?,?,?,?,?,?)',

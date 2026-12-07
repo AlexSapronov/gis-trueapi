@@ -197,6 +197,9 @@ def backfill_legacy_accounting(store, allocator, excluded_ids):
 
 def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None):
     doc = store._snapshot(db, document_id, include_deleted=True)
+    if doc.get('shipment_mode') == 'samples':
+        from sample_shipments import build_sample_plan
+        return build_sample_plan(doc, action_date=action_date)
     setting = db.execute('SELECT without_edo FROM paper_document_settings WHERE document_id=?',(document_id,)).fetchone()
     if not setting or not setting[0]:
         raise WarehouseError('Для прямого вывода отметьте «Без ЭДО» в этой накладной',409)
@@ -329,7 +332,7 @@ def reconciliation_differences(info, original, remote_id):
               'action_date':'дата вывода','document_number':'номер УПД','document_date':'дата УПД',
               'document_type':'тип первичного документа','primary_document_custom_name':'наименование первичного документа'}
     for key,label in labels.items():
-        actual, expected = body.get(key), original[key]
+        actual, expected = body.get(key), original.get(key)
         if key in ('action_date','document_date'):
             try: actual, expected = normalized_document_date(actual), normalized_document_date(expected)
             except (ValueError,TypeError): actual = None
@@ -374,7 +377,7 @@ class PaperWithdrawals:
                 for item in manifest:
                     item_group = groups.setdefault((item['pn'],item['price']),dict(pn=item['pn'],price=item['price'],quantity=0,codes=0))
                     item_group['quantity'] += item['quantity']; item_group['codes'] += 1
-                preview = dict(inn=body['inn'],buyer_inn=body['buyer_inn'],number=body['document_number'],
+                preview = dict(inn=body['inn'],buyer_inn=body.get('buyer_inn', ''),number=body['document_number'],
                                date=body['document_date'],action_date=body['action_date'],codes=len(manifest),rows=list(groups.values()),
                                sha256=hashlib.sha256(serialized(body).encode()).hexdigest())
             except WarehouseError as exc:
@@ -492,7 +495,9 @@ class PaperWithdrawals:
                 if existing and existing['state'] in (*LOCKED,'done'):
                     return self.view(document_id)
                 doc, body, manifest = build_plan(db,store,document_id,reason)
-                expected_body = {**body,'action':'PRODUCTION_USE'}
+                if doc.get('shipment_mode') == 'samples' and reason != 'DONATION':
+                    raise WarehouseError('Для образцов допустима только безвозмездная передача')
+                expected_body = {**body,'action':'DONATION' if doc.get('shipment_mode') == 'samples' else 'PRODUCTION_USE'}
                 if not hmac.compare_digest(hashlib.sha256(serialized(expected_body).encode()).hexdigest(),preview_sha):
                     raise WarehouseError('Предпросмотр бухгалтерских данных устарел. Обновите реквизиты.',409)
                 if (doc['version'],doc['revision']) != (version,revision):
