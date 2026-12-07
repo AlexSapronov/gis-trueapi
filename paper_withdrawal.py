@@ -108,7 +108,7 @@ def refresh_accounting_links(doc, links, rows):
     dates = {r.get('document_date') for r in selected}
     if len(dates) != 1 or None in dates:
         raise WarehouseError('В загруженном УПД должны быть одна дата и один номер',409)
-    fields = ('number','good_id','declaration','quantity','from_inn','to_inn','document_date','unit_price','currency','is_return')
+    fields = ('number','good_id','declaration','quantity','from_inn','to_inn','document_date','unit_price','rub_unit_price','currency','is_return')
     # Multiple identical allocation keys are acceptable only when their metadata agree.
     by_key = {}
     for row in selected:
@@ -123,10 +123,76 @@ def refresh_accounting_links(doc, links, rows):
 def save_accounting_revision(db, doc, links, source):
     # Append an immutable report; the original import stays available for audit.
     item = dict(document_id=doc['id'], number=doc['number'], org_inn=doc['org_inn'],
-                recipient_inn=doc['recipient_inn'], status='skipped',
+                recipient_inn=doc['recipient_inn'], invoice_id=doc.get('invoice_id'),
+                recipient_name=doc.get('recipient_name',''), gtd_state=doc.get('gtd_state'), status='skipped',
                 accounting_metadata_only=True, accounting_links=links, accounting_source=source)
     db.execute('INSERT INTO warehouse_bulk_reports VALUES (?,?,?)',
                (uuid4().hex, now(), json.dumps(dict(results=[item]), ensure_ascii=False)))
+
+
+def backfill_legacy_accounting(store, allocator, excluded_ids):
+    """Only recover exact, unused accounting rows for uniquely linked legacy tasks.
+
+    A partial or ambiguous match is intentionally left for document-scoped review.
+    This path does not rerun FIFO, modify scans, or replace current/manual prices.
+    """
+    def identity(org, recipient, link):
+        return (org, recipient, link.get('source_number',link.get('number')),
+                str(link['good_id']), link['declaration'])
+
+    available = [r for i,r in enumerate(allocator.rows) if allocator.remaining[i] == r['quantity']]
+    if not available:
+        return []
+    available_keys = {identity(r['from_inn'],r['to_inn'],r) for r in available}
+    with store.connection(True) as db:
+        latest_items = {}
+        for row in db.execute("""SELECT json_extract(entry.value,'$.document_id') document_id,
+                    entry.value FROM warehouse_bulk_reports batch,json_each(batch.report,'$.results') entry
+                WHERE json_extract(entry.value,'$.document_id') IS NOT NULL
+                  AND (json_extract(entry.value,'$.status') IN ('created','updated','unchanged')
+                    OR (json_extract(entry.value,'$.status')='skipped'
+                        AND json_extract(entry.value,'$.accounting_metadata_only')=1))
+                ORDER BY batch.rowid DESC"""):
+            latest_items.setdefault(row['document_id'],json.loads(row['value']))
+        owners = defaultdict(set)
+        for doc_id,item in latest_items.items():
+            for link in item.get('accounting_links') or []:
+                owners[identity(item.get('org_inn'),item.get('recipient_inn'),link)].add(doc_id)
+        refreshed = []
+        for doc_id,item in latest_items.items():
+            links = item.get('accounting_links') or []
+            if doc_id in excluded_ids or not links or not any(
+                    not x.get('document_date') or not x.get('from_inn') or not x.get('to_inn') for x in links):
+                continue
+            keys = {identity(item.get('org_inn'),item.get('recipient_inn'),x) for x in links}
+            if not keys <= available_keys or any(owners[key] != {doc_id} for key in keys):
+                continue
+            header = db.execute('SELECT * FROM warehouse_documents WHERE id=?',(doc_id,)).fetchone()
+            if not header or header['kind'] != 'shipment' or header['deleted_at'] or header['archived_at'] or header['shipped_at']:
+                continue
+            job = latest(db,doc_id)
+            if job and job['state'] in (*LOCKED,'done'):
+                continue
+            doc = store._snapshot(db,doc_id)
+            if stage(doc) != 'packing_ready' or (doc.get('marking_policy') or {}).get('action') != 'withdraw':
+                continue
+            if (item.get('org_inn'),item.get('recipient_inn')) != (doc['org_inn'],doc['recipient_inn']):
+                continue
+            try:
+                # Validate against the complete workbook first; an allocated row
+                # cannot make a partial invoice look like an exact match.
+                updated = refresh_accounting_links(doc,links,allocator.rows)
+                if any(owners[identity(doc['org_inn'],doc['recipient_inn'],x)] != {doc_id} for x in updated):
+                    continue
+                if any(r['number']==updated[0]['number'] and
+                       identity(r['from_inn'],r['to_inn'],r) in keys and
+                       allocator.remaining[i] != r['quantity'] for i,r in enumerate(allocator.rows)):
+                    continue
+            except WarehouseError:
+                continue
+            save_accounting_revision(db,doc,updated,'bulk_legacy_xlsx')
+            refreshed.append(doc['number'])
+        return refreshed
 
 
 def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None):

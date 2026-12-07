@@ -437,3 +437,31 @@ async def test_accounting_refresh_refuses_mismatched_number_or_quantity(store,sv
     assert backend.view(doc_id)['preview']==model['preview']
     with pytest.raises(WarehouseError):
         backend.edit_accounting(doc_id,*args,'PAPER-1',datetime(2026,12,1).date(),{str(values[1]):'0.6987'})
+
+@pytest.mark.asyncio
+async def test_bulk_recovers_absent_legacy_shipment_with_unique_accounting_row(store,svc):
+    backend,doc_id,values=await setup_ready(store,svc)
+    with store.connection(True) as db:
+        row=db.execute('SELECT rowid,report FROM warehouse_bulk_reports ORDER BY rowid DESC LIMIT 1').fetchone()
+        report=json.loads(row['report'])
+        for key in ('document_date','unit_price','currency','is_return','from_inn','to_inn'):
+            report['results'][0]['accounting_links'][0].pop(key,None)
+        db.execute('UPDATE warehouse_bulk_reports SET report=? WHERE rowid=?',(json.dumps(report),row['rowid']))
+    other=list(values);other[0]=2;other[1]=11;other[4]='WH-2'
+    before=store.get(doc_id)
+    result=import_bulk(store,excel(other),accounting(values))
+    assert result['accounting_refreshed']==[before['number']]
+    assert backend.view(doc_id)['preview']['rows'][0]['price']==5124
+    assert store.get(doc_id)['scans']==before['scans']
+
+
+@pytest.mark.asyncio
+async def test_explicit_price_rub_column_for_foreign_currency(store,svc):
+    backend,doc_id,values=await setup_ready(store,svc)
+    model=backend.view(doc_id)
+    book=openpyxl.load_workbook(io.BytesIO(accounting(values,price=0.6987)))
+    book.active.cell(2,10,156)
+    book.active.cell(1,12,'PriceRUB');book.active.cell(2,12,8.90)
+    out=io.BytesIO();book.save(out)
+    model=backend.import_accounting(doc_id,out.getvalue(),model['version'],model['revision'],model['accounting']['sha'])
+    assert model['preview']['rows'][0]['price']==890
