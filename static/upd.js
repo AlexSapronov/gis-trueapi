@@ -16,7 +16,7 @@ class UpdEditor {
   setDocument(doc) {
     const key=doc ? [doc.id,doc.version,doc.revision,doc.status,doc.check_current,doc.deleted_at,doc.marking_policy?.action,doc.warehouse_state].join(':') : '';
     const canForce=!!(doc && doc.kind==='shipment' && doc.warehouse_state==='waiting_invoice' && !doc.deleted_at && !doc.archived_at);
-    this.$('upd-panel').hidden=!(canForce || (doc && doc.kind==='shipment' && doc.status==='completed' && doc.check_current && doc.result?.ok && !doc.deleted_at));
+    this.$('upd-panel').hidden=doc?.shipment_mode==='samples'||!(canForce || (doc && doc.kind==='shipment' && doc.status==='completed' && doc.check_current && doc.result?.ok && !doc.deleted_at));
     this.$('upd-force-label').hidden=!canForce;this.$('upd-force-warning').hidden=!canForce;
     if(key===this.key)return;
     this.key=key;this.doc=doc;this.info=null;this.url=null;

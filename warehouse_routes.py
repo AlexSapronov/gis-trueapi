@@ -661,6 +661,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
     install_upd_batch(admin,store_getter,service_getter)
     from paper_withdrawal_routes import install_paper_withdrawal
     install_paper_withdrawal(admin,lambda:service_getter().paper_withdrawals)
+    from sample_shipments import install_samples
+    install_samples(admin, store_getter, lambda: service_getter().paper_withdrawals)
     app.include_router(admin)
 
 

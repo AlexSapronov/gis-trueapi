@@ -14,7 +14,7 @@ XML_READY_FROM = date(2026, 12, 1)
 def ready_for_xml(document):
     """The accounting queue follows packing readiness until admin shipment."""
     from warehouse_status import stage, attention_blocked
-    if (document.get('kind') != 'shipment' or document.get('deleted_at')
+    if (document.get('shipment_mode') == 'samples' or document.get('kind') != 'shipment' or document.get('deleted_at')
             or document.get('shipped_at')):
         return False
     try:

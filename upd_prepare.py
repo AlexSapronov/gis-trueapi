@@ -22,6 +22,8 @@ def saved_links(info, mapping):
 
 
 async def prepare_output(service, content, doc, mapping, fill_gtd=False, save_links=False, withdrawal_reason=None):
+    if doc.get('shipment_mode') == 'samples':
+        raise WarehouseError('Образцы не передаются по ЭДО; наполнение XML недоступно', 409)
     if any(pn is not None and (not pn.strip() or len(pn) > 1000) for pn in mapping.values()):
         raise WarehouseError('Некорректный PN')
     info = await asyncio.to_thread(inspect_xml, content, doc, {})

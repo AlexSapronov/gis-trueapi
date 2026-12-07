@@ -1,0 +1,10 @@
+<section id="samples-panel" class="wh-card" hidden>
+<span class="wh-eyebrow">Отгрузки без ЭДО</span><h2>Образцы</h2>
+<p>Загрузите список накладных образцов из Flarp. ИНН получателя и бухгалтерская накладная не требуются. Склад сканирует и проверяет КМ в обычном задании. XML УПД не формируется.</p>
+<p>Вывод выполняется по выбранным заданиям с причиной «Безвозмездная передача». Номер и дата исходного задания используются как реквизиты накладной передачи образцов; стоимость — 0 ₽. После подтверждения ЧЗ задание автоматически отмечается отгруженным.</p>
+<form id="samples-import-form"><label>Список образцов (.xlsx)<input type="file" id="samples-file" accept=".xlsx" required></label><button class="btn primary">Создать / обновить задания</button></form>
+<p id="samples-import-result" role="status"></p>
+<div class="wh-toolbar"><button class="btn" id="samples-reload" type="button">Обновить</button><button class="btn primary" id="samples-submit" type="button" disabled>Вывести выбранные образцы</button></div>
+<p id="samples-status" role="status" aria-live="polite"></p>
+<div class="wh-table-wrap"><table><thead><tr><th>Выбрать</th><th>Накладная</th><th>Организация</th><th>Склад / ЧЗ</th><th>КМ</th></tr></thead><tbody id="samples-rows"></tbody></table></div>
+</section>

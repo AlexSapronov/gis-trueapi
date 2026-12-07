@@ -114,6 +114,9 @@ class MarkingPolicies:
     def _marking_policy(self, c, doc):
         if doc['kind'] != 'shipment':
             return None
+        if doc.get('shipment_mode') == 'samples':
+            return dict(inn='', action='withdraw', label='Образцы · безвозмездная передача',
+                        warning='', source_action='samples', found=True)
         inn = normalize_inn(doc.get('recipient_inn'))
         entry = c.execute('SELECT * FROM warehouse_marking_policies WHERE inn=?', (inn,)).fetchone()
         action = entry['action'] if entry else 'clarify'

@@ -119,6 +119,8 @@ def set_withdrawal_reason(root, reason):
 
 
 def inspect_xml(content, doc, aliases):
+    if doc.get('shipment_mode') == 'samples':
+        raise WarehouseError('Образцы не передаются по ЭДО; наполнение XML недоступно', 409)
     check_document(doc)
     root = parse_xml(content)
     seller, buyer = parties(root)

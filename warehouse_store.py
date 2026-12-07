@@ -181,6 +181,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN shipped_at TEXT')
             if 'archived_at' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN archived_at TEXT')
+            if 'shipment_mode' not in columns:
+                c.execute("ALTER TABLE warehouse_documents ADD COLUMN shipment_mode TEXT NOT NULL DEFAULT 'sale'")
             if 'gtd_required' not in columns:
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN gtd_required INTEGER NOT NULL DEFAULT 0')
             if 'gtd_state' not in columns:
@@ -485,6 +487,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 c.executemany('INSERT INTO warehouse_shipment_items VALUES (?,?,?,?,?)',
                               [(document_id, *item) for item in new])
                 changed = True
+            mode = c.execute('SELECT shipment_mode FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
+            if mode and mode['shipment_mode'] == 'samples':
+                return changed
             current = c.execute('SELECT gtd_required FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
             if current and not current['gtd_required']:
                 c.execute("""UPDATE warehouse_documents SET gtd_required=1,gtd_state='pending',
@@ -539,6 +544,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                     if c.execute('SELECT 1 FROM warehouse_shipment_sources WHERE document_id=?', (document_id,)).fetchone():
                         raise WarehouseError('Номер уже связан с другим InvoiceId', 409)
             d = self._snapshot(c, document_id, include_deleted=True) if document_id else None
+            if d and d['shipment_mode'] != header.get('shipment_mode', 'sale'):
+                raise WarehouseError('Нельзя менять обычную отгрузку на образцы или наоборот', 409)
             if document_id:
                 self._assert_split_unlocked(c, document_id)
             if d and d['deleted_at']:
@@ -559,7 +566,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                      strict_owner,created_at,updated_at) VALUES (?,'shipment',?,?,?,?,?,?,?,?,?)""",
                     (document_id, header['number'], header['date'], header['org_inn'], header['org_name'],
                      header.get('recipient_name', ''), recipient_inn, int(self._settings(c)['values']['strict_owner_default']), ts, ts))
-                self._event(c, document_id, 'created', {'source': 'invoice_list', 'invoice_id': invoice_id})
+                c.execute('UPDATE warehouse_documents SET shipment_mode=? WHERE id=?',
+                          (header.get('shipment_mode', 'sale'), document_id))
+                self._event(c, document_id, 'created', {'source': 'invoice_list', 'invoice_id': invoice_id, 'shipment_mode': header.get('shipment_mode', 'sale')})
                 outcome = 'created'
             else:
                 canonical = lambda items: sorted((l['gtin'], l['pn'], l['quantity']) for l in items)
