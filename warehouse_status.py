@@ -81,10 +81,34 @@ def stage(document):
     return 'needs_check'
 
 
+RECEIPT_LABELS = {
+    'receipt_pending':'К приёмке',
+    'receipt_in_progress':'В работе',
+    'receipt_needs_scanning':'Требуется сканирование',
+    'receipt_completed':'Принят',
+}
+
+
+def receipt_stage(document):
+    if document['kind'] != 'receipt':
+        return None
+    if document['status'] == 'completed':
+        return 'receipt_completed'
+    if document.get('receipt_requires_scanning'):
+        return 'receipt_needs_scanning'
+    if document.get('receipt_has_scanned') or document.get('scan_count') or document.get('scans'):
+        return 'receipt_in_progress'
+    return 'receipt_pending'
+
+
 def attach_stage(document):
     value = stage(document)
     document['warehouse_state'] = value
     document['warehouse_status'] = LABELS.get(value)
+    receipt = receipt_stage(document)
+    document['receipt_state'] = receipt
+    document['receipt_status'] = RECEIPT_LABELS.get(receipt)
+    document['receipt_requires_scanning'] = bool(document.get('receipt_requires_scanning'))
     document['packing_ready_at'] = ((document.get('completed_at') or document.get('result_at'))
                                      if value == 'packing_ready' else None)
     document['warehouse_visible'] = visible_to_worker(document)

@@ -292,3 +292,11 @@ body[data-admin="false"] { padding-bottom:100px; }
 .wh-flarp-selection label { display:flex; align-items:center; gap:8px; margin:0; }
 .wh-list[data-view=list] .wh-doc-row .wh-doc { border-radius:0; }
 .wh-list[data-view=list] .wh-doc-row:last-child .wh-doc { border-radius:0 0 12px 12px; }
+
+/* Receipt workflow is separate from shipment packing stages. */
+.wh-badge[data-status=receipt_pending] {color:var(--muted);background:var(--surface-2)}
+.wh-badge[data-status=receipt_in_progress] {color:var(--primary);background:var(--neutral-bg)}
+.wh-badge[data-status=receipt_needs_scanning] {color:var(--warn);background:var(--warn-bg)}
+.wh-badge[data-status=receipt_completed] {color:var(--ok);background:var(--ok-bg)}
+.wh-receipt-scanning {margin:8px 0;padding:12px}
+.wh-receipt-scanning p {margin:6px 0 0}

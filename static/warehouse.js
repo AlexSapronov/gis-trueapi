@@ -33,7 +33,7 @@
   const apiBase = admin ? '/api/admin/warehouse' : '/api/warehouse';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const stamp = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
-  const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.warehouse_status || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
+  const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.receipt_status || d.warehouse_status || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
   function message(s, error = false, code = '') {
     clearTimeout(noticeTimer);
     const target = !admin && current ? $('scan-feedback') : $('notice');
@@ -155,6 +155,7 @@
     const values = {kind, scan_state:$('filter-scans').value};
     if ($('filter-org').value) values.org_inn = $('filter-org').value;
     if (kind==='shipment' && $('filter-warehouse-state').value) values.warehouse_state=$('filter-warehouse-state').value;
+    if (kind==='receipt' && $('filter-receipt-state').value) values.receipt_state=$('filter-receipt-state').value;
     [['query','filter-query'],['date_from','filter-from'],['date_to','filter-to']].forEach(([field,id]) => { if ($(id).value) values[field] = $(id).value; });
     if (admin) {
       if ($('filter-status').value) values.status = $('filter-status').value;
@@ -167,7 +168,7 @@
   function loadFilters() {
     loadingFilters=true; $('document-filters').reset();
     let saved; try { saved = JSON.parse(sessionStorage.getItem(filterKey()) || '{}'); } catch (_) { saved = {}; }
-    const ids = {org_inn:'filter-org',scan_state:'filter-scans',query:'filter-query',status:'filter-status',warehouse_state:'filter-warehouse-state',date_from:'filter-from',date_to:'filter-to',issue_state:'filter-issues',trash:'filter-trash'};
+    const ids = {org_inn:'filter-org',scan_state:'filter-scans',query:'filter-query',status:'filter-status',warehouse_state:'filter-warehouse-state',receipt_state:'filter-receipt-state',date_from:'filter-from',date_to:'filter-to',issue_state:'filter-issues',trash:'filter-trash'};
     Object.entries(ids).forEach(([field,id]) => { if ($(id) && saved[field] != null) $(id).value = saved[field]; });
     if (admin) $('filter-trash').value = saved.shipped === true || saved.shipped === 'true' ? 'shipped' : saved.archived === true || saved.archived === 'true' ? 'archive' : saved.trash === true || saved.trash === 'true' ? 'true' : 'false';
     if (!$('filter-scans').value) $('filter-scans').value = 'all';
@@ -359,6 +360,7 @@
   async function list() {
     const serial=++listSerial, requestedKind=kind;
     $('warehouse-status-filter').hidden=kind!=='shipment';
+    $('receipt-status-filter').hidden=kind!=='receipt';
     const data = await json(apiBase + '/documents?' + new URLSearchParams(filterValues()));
     if (serial !== listSerial || requestedKind !== kind || current || (admin && section !== 'documents')) return;
     $('filter-count').textContent = 'Документов: ' + data.documents.length;
@@ -394,7 +396,7 @@
       return `${admin ? '<div class="wh-doc-row">'+select : ''}<button type="button" class="wh-doc ${d.open_issues ? 'wh-problem' : ''} ${d.pending_returns ? 'wh-returned' : ''}" data-doc="${esc(d.id)}">
         <span class="wh-doc-identity"><b>№ ${esc(d.number)}</b><span class="wh-muted">${esc(date)}</span></span>
         <span class="wh-doc-parties"><span>${esc(d.org_name)}</span>${d.recipient_name || d.recipient_inn ? `<span class="wh-muted">→ ${esc(d.recipient_name || 'ИНН ' + d.recipient_inn)}</span>` : ''}</span>
-        <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.warehouse_state || d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}${admin && d.worker_hidden_at ? '<span class="wh-handoff">Передано в упаковку</span>' : ''}</span>
+        <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.receipt_state || d.warehouse_state || d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}${admin && d.worker_hidden_at ? '<span class="wh-handoff">Передано в упаковку</span>' : ''}</span>
         <span class="wh-doc-scans"><strong>${esc(d.scan_count)} КМ</strong><span class="wh-muted">${d.scan_count ? 'Есть сканы' : 'Ещё не начато'}</span></span>
         <span class="wh-doc-arrow" aria-hidden="true">→</span>
         <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}${d.marking_policy ? `<br><span class="${d.marking_policy.warning ? 'wh-stale' : ''}">${esc(d.marking_policy.warning || 'Действие по умолчанию: ' + d.marking_policy.label)}</span>` : ''}</span>
@@ -512,13 +514,16 @@
     const d = current, result = d.result;
     const workflow=admin ? {reports:true,returns:true} : d.workflow_features || {reports:true,returns:true};
     const incompleteReceipt = d.kind === 'receipt' && (result?.missing.length > 0 || (d.receipt_mode==='pn' && result?.rows.some(row=>row.remaining>0))) && !result.codes.some(c => c.errors.length && !c.verification_pending);
-    $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':(d.warehouse_state || d.status);
+    $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':(d.receipt_state || d.warehouse_state || d.status);
+    $('receipt-scanning-panel').hidden=d.kind!=='receipt'||d.status!=='active'||!!d.deleted_at||!!d.archived_at||!!d.shipped_at;
+    $('receipt-requires-scanning').checked=!!d.receipt_requires_scanning;
+    $('receipt-requires-scanning').disabled=!!d.checking||!!d.scan_rejection;
     if(!admin) $('hide-packed-document').hidden=d.warehouse_state!=='packing_ready' || !!d.worker_hidden_at || !!d.checking;
     if(!admin) {
       $('hide-packed-document').disabled=!d.packing_allowed;
       $('hide-packed-document').title=$('hide-packed-document').disabled ? 'Дождитесь успешной проверки КМ' : '';
     }
-    if(!admin) { $('warehouse-stage').textContent=d.warehouse_status || ''; $('warehouse-stage').dataset.status=d.warehouse_state || ''; $('warehouse-stage').hidden=!d.warehouse_status; }
+    if(!admin) { $('warehouse-stage').textContent=d.receipt_status || d.warehouse_status || ''; $('warehouse-stage').dataset.status=d.receipt_state || d.warehouse_state || ''; $('warehouse-stage').hidden=!(d.receipt_status || d.warehouse_status); }
     if(!admin && d.status==='completed' && $('complete-dialog').open) $('complete-dialog').close();
     $('doc-title').textContent = (d.kind === 'shipment' ? 'Отгрузка' : 'Приёмка') + ' № ' + d.number + (admin ? ' от ' + d.date : '');
     $('doc-parties').textContent = `${d.org_name} · ИНН ${d.org_inn}` + (d.recipient_name || d.recipient_inn ? ` → ${d.recipient_name || 'Получатель'}` : '') + (d.recipient_inn ? ` · ИНН ${d.recipient_inn}` : '');
@@ -692,7 +697,7 @@
       else if (current) {
         const id = current.id, next = await json(apiBase + '/documents/' + id);
         if (current?.id === id) {
-          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.shipped_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision,d.splits,d.warehouse_state,d.warehouse_status,d.warehouse_visible,d.marking_policy,d.paper_withdrawal]);
+          const signature = d => JSON.stringify([d.version,d.revision,d.status,d.checking,d.result_at,d.scans.length,d.deleted_at,d.archived_at,d.shipped_at,d.open_issues,d.issue_count,d.pending_returns,d.runtime_settings?.revision,d.splits,d.warehouse_state,d.warehouse_status,d.receipt_state,d.receipt_requires_scanning,d.warehouse_visible,d.marking_policy,d.paper_withdrawal]);
           const changed = signature(current) !== signature(next);
           current = next;
           if (!admin && next.status === 'completed' && (next.kind === 'receipt' || next.warehouse_visible === false)) {
@@ -910,6 +915,21 @@
   $('back').onclick = () => {
     if (admin) document.querySelector(`[data-kind="${kind}"]`).click();
     else action(() => returnToDocuments(''));
+  };
+  $('receipt-requires-scanning').onchange = () => {
+    const d=current, field=$('receipt-requires-scanning'), enabled=field.checked;
+    if(!d)return;
+    field.checked=!!d.receipt_requires_scanning;
+    action(async()=>{
+      if(queue.length || flushing || input?.value)throw new Error('Сначала сохраните ожидающие КМ и завершите ввод.');
+      field.disabled=true;
+      try{
+        await json(apiBase+'/documents/'+d.id+'/receipt-scanning',{method:'POST',body:{enabled,version:d.version,revision:d.revision}});
+        await refresh(true);
+      }finally{
+        if(current?.id===d.id){field.checked=!!current.receipt_requires_scanning;field.disabled=!!current.checking||!!current.scan_rejection;}
+      }
+    });
   };
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {

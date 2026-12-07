@@ -34,6 +34,21 @@ class WarehouseWorkflow:
                      (document_id,)).fetchone():
             raise WarehouseError('Подтвердите, что ошибочная позиция изъята для проверки.',409,code='isolation_required')
 
+    def set_receipt_requires_scanning(self, document_id, enabled, *, version, revision, actor='warehouse'):
+        from warehouse_store import WarehouseError
+        with self.connection(True) as c:
+            doc = self._doc(c,document_id)
+            if doc['kind'] != 'receipt':
+                raise WarehouseError('Признак склада несоответствий доступен только для приёмки',409)
+            self._active(doc)
+            if (doc['version'],doc['revision']) != (version,revision):
+                raise WarehouseError('Задание изменилось. Обновите карточку.',409)
+            if bool(doc['receipt_requires_scanning']) != enabled:
+                c.execute('UPDATE warehouse_documents SET receipt_requires_scanning=?,revision=revision+1,updated_at=? WHERE id=?',
+                          (int(enabled),now(),document_id))
+                self._event(c,document_id,'receipt_requires_scanning_changed',{'enabled':enabled},actor=actor)
+        return self.get(document_id)
+
     def set_check_on_scan(self, document_id, enabled, *, version=None,revision=None):
         from warehouse_store import WarehouseError
         with self.connection(True) as c:
