@@ -46,6 +46,14 @@ class BatchUpd {
     this.render();this.status('Пакет загружен. Можно заполнять автоматически подобранные XML; остальные уточните ниже.');
   }
   render(){
+    const expanded={};
+    this.$('upd-batch-results').querySelectorAll('[data-batch-file]').forEach(box=>{
+      const state={};
+      box.querySelectorAll('details[data-batch-details]').forEach(details=>{
+        state[details.dataset.batchDetails]=details.open;
+      });
+      expanded[box.dataset.batchFile]=state;
+    });
     const files=this.job?.files||[];
     this.$('upd-batch-prepare').disabled=!files.some(f=>f.status!=='ready');
     this.$('upd-batch-download').disabled=!files.some(f=>f.status==='ready');
@@ -64,14 +72,32 @@ class BatchUpd {
       <p>${this.esc(meta.method||'')} ${(meta.selection||[]).map(s=>'№ '+this.esc(s.number)).join(', ')}</p>
       <p class="wh-stale">${this.esc(f.message||meta.message||'')}</p>
       ${meta.policy?.warning?`<p class="wh-stale">${this.esc(meta.policy.warning)}</p>`:''}
-      ${meta.result?.needs_review?`<details open><summary>Результат проверки границ КМ / ГТД</summary><div class="wh-table"><table><thead><tr><th>PN</th><th>Количество, шт.</th><th>КМ</th><th>ГТД из ЧЗ</th></tr></thead><tbody>${meta.result.rows.map(r=>`<tr><td>${this.esc(r.pn)}</td><td>${r.quantity}</td><td>${r.codes}</td><td>${this.esc(r.declaration_number||'Не подтверждена')}</td></tr>`).join('')}</tbody></table></div>${(meta.result.boundaries||[]).map(r=>`<p>Строка ${r.original_row}: ${r.quantity} шт., ${r.codes} КМ.</p>`).join('')}</details>`:''}
-      ${f.status!=='ready'&&meta.candidates?.length?`<details><summary>Уточнить складские отгрузки</summary><label>Выберите одну или несколько отгрузок <select data-batch-docs multiple size="${Math.min(5,meta.candidates.length)}">${meta.candidates.map(c=>`<option value="${this.esc(c.id)}" ${selected.has(c.id)?'selected':''}>№ ${this.esc(c.number)} · ${this.esc(c.date)} · ${c.codes} КМ</option>`).join('')}</select></label><button class="btn" type="button" data-batch-select="${this.esc(f.id)}">Применить выбор отгрузок</button></details>`:''}
-      ${info?`<details ${f.status==='needs_mapping'||f.status==='error'?'open':''}><summary>Сопоставление строк · ${info.rows.length}</summary><div class="wh-table"><table><thead><tr><th>PN в XML</th><th>Количество</th><th>PN в сканах / действие</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${meta.result?.needs_review?`<details data-batch-details="review" open><summary>Результат проверки границ КМ / ГТД</summary><div class="wh-table"><table><thead><tr><th>PN</th><th>Количество, шт.</th><th>КМ</th><th>ГТД из ЧЗ</th></tr></thead><tbody>${meta.result.rows.map(r=>`<tr><td>${this.esc(r.pn)}</td><td>${r.quantity}</td><td>${r.codes}</td><td>${this.esc(r.declaration_number||'Не подтверждена')}</td></tr>`).join('')}</tbody></table></div>${(meta.result.boundaries||[]).map(r=>`<p>Строка ${r.original_row}: ${r.quantity} шт., ${r.codes} КМ.</p>`).join('')}</details>`:''}
+      ${f.status!=='ready'&&meta.candidates?.length?`<details data-batch-details="documents"><summary>Уточнить складские отгрузки</summary><label>Выберите одну или несколько отгрузок <select data-batch-docs multiple size="${Math.min(5,meta.candidates.length)}">${meta.candidates.map(c=>`<option value="${this.esc(c.id)}" ${selected.has(c.id)?'selected':''}>№ ${this.esc(c.number)} · ${this.esc(c.date)} · ${c.codes} КМ</option>`).join('')}</select></label><button class="btn" type="button" data-batch-select="${this.esc(f.id)}">Применить выбор отгрузок</button></details>`:''}
+      ${info?`<details data-batch-details="mapping" ${f.status==='needs_mapping'||f.status==='error'?'open':''}><summary>Сопоставление строк · ${info.rows.length}</summary><div class="wh-table"><table><thead><tr><th>PN в XML</th><th>Количество</th><th>PN в сканах / действие</th></tr></thead><tbody>${rows}</tbody></table></div>
       <label>Вывод из оборота <select data-batch-reason ${f.status==='ready'?'disabled':''}>${[['auto','По сценарию покупателя'],['keep','Сохранить исходный признак'],['','Передать КМ'],['1','1 — Собственные нужды'],['2','2 — Безвозмездная передача'],['3','3 — Производственные цели'],['4','4 — Госконтракт']].map(([v,t])=>`<option value="${v}" ${((this.drafts[f.id]?.reason??meta.reason)===v&&v!=='choose')?'selected':''}>${t}</option>`).join('')}</select></label></details>`:''}</article>`;}).join('');
+    for(const [id,state] of Object.entries(expanded)){
+      const box=[...this.$('upd-batch-results').querySelectorAll('[data-batch-file]')]
+        .find(item=>item.dataset.batchFile===id);
+      if(!box)continue;
+      box.querySelectorAll('details[data-batch-details]').forEach(details=>{
+        const key=details.dataset.batchDetails;
+        if(Object.prototype.hasOwnProperty.call(state,key))details.open=state[key];
+      });
+    }
   }
-  async select(id){const box=[...this.$('upd-batch-results').querySelectorAll('[data-batch-file]')].find(el=>el.dataset.batchFile===id);
+  async select(id){
+    const box=[...this.$('upd-batch-results').querySelectorAll('[data-batch-file]')].find(el=>el.dataset.batchFile===id);
     const document_ids=[...box.querySelector('[data-batch-docs]').selectedOptions].map(o=>o.value);
-    this.job=await this.json(`/api/admin/warehouse/upd-batches/${this.id}/files/${id}/select`,{method:'POST',body:{document_ids}});delete this.drafts[id];this.dirty=Object.keys(this.drafts).length>0;this.render();}
+    this.job=await this.json(`/api/admin/warehouse/upd-batches/${this.id}/files/${id}/select`,{method:'POST',body:{document_ids}});
+    const draft=this.drafts[id];
+    if(draft){
+      delete draft.document_ids;
+      if(!Object.keys(draft).length)delete this.drafts[id];
+    }
+    this.dirty=Object.keys(this.drafts).length>0;
+    this.render();
+  }
   async prepare(){
     if(Object.values(this.drafts).some(d=>d.document_ids))throw new Error('Сначала примените выбор складских отгрузок.');
     const requests=this.job.files.filter(f=>f.status!=='ready').map(f=>{
