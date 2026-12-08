@@ -86,24 +86,31 @@ async def test_no_order_until_complete_and_employee_selects_equivalent_source(st
 
 @pytest.mark.asyncio
 async def test_multiple_required_sources_are_selected_sequentially_and_close_after_final_rescan(store,svc):
-    values=row(quantity=800)
+    # Two 150-unit KMs cannot fit into any 100-unit declaration bucket.
+    # Both must be split, while the 100-unit KM can remain whole.
+    values=row(quantity=400)
     report=import_bulk(store,excel(values),gtd_book(
-        gtd_row(values,amount=300,declaration='D1'),
-        gtd_row(values,amount=400,declaration='D2'),
-        gtd_row(values,amount=100,declaration='D3')))
+        gtd_row(values,amount=100,declaration='D1'),
+        gtd_row(values,amount=100,declaration='D2'),
+        gtd_row(values,amount=100,declaration='D3'),
+        gtd_row(values,amount=100,declaration='D4')))
     doc_id=report['results'][0]['document_id']
-    originals=[code(('INTRODUCED'+str(i)+'Q400').ljust(20,'X')) for i in range(2)]
+    originals=[
+        code(('INTRODUCED0Q150').ljust(20,'X')),
+        code(('INTRODUCED1Q150').ljust(20,'X')),
+        code(('INTRODUCED2Q100').ljust(20,'X')),
+    ]
     batches={}
     class Client:
         enabled=True
         async def create(self,raw,parts,request_id,report_before_print=False):
-            assert report_before_print and parts==[300]
+            assert report_before_print and parts==[100]
             batch_id=str(len(batches))
-            new=code(('INTRODUCEDNEW'+batch_id+'Q300').ljust(20,'X'))+'\x1d30300'
-            source=raw+'\x1d30100'
+            new=code(('INTRODUCEDNEW'+batch_id+'Q100').ljust(20,'X'))+'\\x1d30100'
+            source=raw+'\\x1d3050'
             batches[batch_id]=dict(id=batch_id,state='ordering',expected_codes=[
-                dict(code=new,cis=new[:38],quantity=300,role='new'),
-                dict(code=source,cis=source[:38],quantity=100,role='source')])
+                dict(code=new,cis=new[:38],quantity=100,role='new'),
+                dict(code=source,cis=source[:38],quantity=50,role='source')])
             return dict(id=batch_id,state='ordering',expected_codes=[])
         async def status(self,batch_id):
             batch=batches[batch_id]
