@@ -103,6 +103,73 @@ def test_gtd_fifo_identifies_a_code_crossing_two_declaration_rows():
     assert result['split_required'][0]['declarations'] == ['D1','D2']
 
 
+def test_gtd_optimizer_matches_accounting_quantities_not_scan_order(store, svc):
+    values = row(quantity=3800)
+    report = import_bulk(store, excel(values), gtd_book(
+        gtd_row(values, amount=2000, declaration='DT-2000'),
+        gtd_row(values, amount=1800, declaration='DT-1800')))
+    document_id = report['results'][0]['document_id']
+
+    # If the implementation tries to use True API declaration metadata, fail the test.
+    async def forbidden_short_info(cises, token):
+        raise AssertionError('Бухгалтерская разбивка должна быть приоритетной; short/list не нужен')
+
+    svc.client.short_info = forbidden_short_info
+    store.add_scan(document_id, scan_data(code('INTRODUCEDQ1800')))
+    store.add_scan(document_id, scan_data(code('INTRODUCEDQ2000')))
+
+    checked = asyncio.run(check_document(store, svc, document_id))
+    assert checked['result']['gtd']['ok'], checked['result']['gtd']
+    assert not checked['result']['gtd']['split_required']
+    assert checked['can_complete']
+
+
+def test_gtd_optimizer_minimizes_number_of_codes_to_split():
+    from warehouse_service import reconcile_gtd_fifo
+    doc = {'gtd_required': True, 'gtd_state': 'ready', 'gtd_rows': [
+        {'position':1,'gtin':GTIN,'quantity':150,'declaration':'D1'},
+        {'position':2,'gtin':GTIN,'quantity':150,'declaration':'D2'},
+    ]}
+    result = reconcile_gtd_fifo(doc, [
+        {'scan_id':'scan-1','cis':'CI-1','gtin':GTIN,'quantity':100,'errors':[]},
+        {'scan_id':'scan-2','cis':'CI-2','gtin':GTIN,'quantity':100,'errors':[]},
+        {'scan_id':'scan-3','cis':'CI-3','gtin':GTIN,'quantity':100,'errors':[]},
+    ])
+    assert not result['ok']
+    assert len(result['split_required']) == 1
+    split = result['split_required'][0]
+    assert split['original_quantity'] == 100
+    assert split['parts'] == [50]
+    assert split['remaining_quantity'] == 50
+
+
+def test_gtd_optimizer_avoids_greedy_order_trap():
+    from warehouse_service import reconcile_gtd_fifo
+    doc = {'gtd_required': True, 'gtd_state': 'ready', 'gtd_rows': [
+        {'position':1,'gtin':GTIN,'quantity':100,'declaration':'D1'},
+        {'position':2,'gtin':GTIN,'quantity':60,'declaration':'D2'},
+    ]}
+    result = reconcile_gtd_fifo(doc, [
+        {'scan_id':'scan-1','cis':'CI-1','gtin':GTIN,'quantity':60,'errors':[]},
+        {'scan_id':'scan-2','cis':'CI-2','gtin':GTIN,'quantity':50,'errors':[]},
+        {'scan_id':'scan-3','cis':'CI-3','gtin':GTIN,'quantity':50,'errors':[]},
+    ])
+    assert result['ok'], result
+    assert not result['split_required']
+
+
+def test_gtd_fifo_does_not_split_a_code_across_rows_with_the_same_declaration():
+    from warehouse_service import reconcile_gtd_fifo
+    doc = {'gtd_required': True, 'gtd_state': 'ready', 'gtd_rows': [
+        {'position':1,'gtin':GTIN,'quantity':200,'declaration':'D1'},
+        {'position':2,'gtin':GTIN,'quantity':200,'declaration':'D1'},
+    ]}
+    result = reconcile_gtd_fifo(doc, [
+        {'scan_id':'scan-1','cis':'CI-1','gtin':GTIN,'quantity':400,'errors':[]},
+    ])
+    assert result['ok'] and not result['split_required']
+
+
 @pytest.mark.parametrize('canonical_ids', [False, True])
 @pytest.mark.parametrize('selected_workflow', [False, True])
 @pytest.mark.asyncio
@@ -248,7 +315,7 @@ def test_gtd_fifo_accepts_codes_aligned_to_declaration_boundaries():
         {'scan_id':'scan-2','cis':'CI-2','gtin':GTIN,'quantity':100,'errors':[]},
     ])
     assert result['ok'] and not result['split_required']
-    assert result['message'] == 'ГТД распределены по физическим КМ. Можно паковать.'
+    assert result['message'] == 'КМ распределены по бухгалтерской разбивке без разделения. Можно паковать.'
 
 
 def test_repeat_completed_is_unchanged_and_restart(store, svc):
