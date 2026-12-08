@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import re
-from functools import lru_cache
 from datetime import datetime, timezone
+from functools import lru_cache
 from uuid import NAMESPACE_URL, uuid5
 
 from organizations import registry
@@ -94,7 +94,7 @@ def _assign_whole_codes_to_gtd_bins(scans, capacities, state_limit=100_000):
     """
     order = sorted(range(len(scans)), key=lambda i: (-scans[i]['quantity'], i))
 
-    if len(order) <= 24:
+    if len(order) <= 64:
         class SearchLimit(Exception):
             pass
 
@@ -308,7 +308,7 @@ def reconcile_gtd_fifo(doc, details):
 
     ok = not split_required and not missing and not extra and not has_invalid_scan
     if split_required:
-        message = 'Необходимо разделить минимальное количество КМ для соответствия бухгалтерской разбивке по ГТД. Упаковку пока не начинать.'
+        message = 'Необходимо разделить КМ для соответствия бухгалтерской разбивке по ГТД. Выбран вариант с наименьшим количеством разделяемых КМ. Упаковку пока не начинать.'
     elif missing or extra:
         message = 'Количество по строкам бухгалтерской накладной не совпадает со сканами. Проверьте состав отгрузки.'
     elif has_invalid_scan:
