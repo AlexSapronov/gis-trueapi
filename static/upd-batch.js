@@ -105,12 +105,21 @@ class BatchUpd {
   updateMappingView(box){
     const id=box.dataset.batchFile,showAll=!!this.showAllMappings[id];
     const selects=[...box.querySelectorAll('[data-batch-row]')];
+    const choices=this.job?.files.find(file=>file.id===id)?.meta?.info?.choices||[];
     let mapped=0;
     for(const select of selects){
       const matched=Boolean(select.value);
       if(matched)mapped++;
       const row=select.closest('tr');
       if(row)row.hidden=!showAll&&matched;
+    }
+    for(const select of selects){
+      const current=select.value.startsWith('pn:')?choices[Number(select.value.slice(3))]?.pn:null;
+      select.querySelectorAll('option[value^="pn:"]').forEach(option=>{
+        const pn=choices[Number(option.value.slice(3))]?.pn;
+        const usedElsewhere=selects.some(other=>other!==select&&other.value.startsWith('pn:')&&choices[Number(other.value.slice(3))]?.pn===pn);
+        option.hidden=!showAll&&usedElsewhere&&pn!==current;
+      });
     }
     const button=box.querySelector('[data-batch-show-all]');
     if(button){
