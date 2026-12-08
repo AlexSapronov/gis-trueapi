@@ -315,7 +315,7 @@ def test_gtd_fifo_accepts_codes_aligned_to_declaration_boundaries():
         {'scan_id':'scan-2','cis':'CI-2','gtin':GTIN,'quantity':100,'errors':[]},
     ])
     assert result['ok'] and not result['split_required']
-    assert result['message'] == 'ГТД распределены по физическим КМ. Можно паковать.'
+    assert result['message'] == 'КМ распределены по бухгалтерской разбивке без разделения. Можно паковать.'
 
 
 def test_repeat_completed_is_unchanged_and_restart(store, svc):
