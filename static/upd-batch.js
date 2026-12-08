@@ -2,7 +2,7 @@
 class BatchUpd {
   constructor({json,download}) {
     Object.assign(this,{json,download});this.$=id=>document.getElementById(id);
-    this.drafts={};this.esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    this.drafts={};this.showAllMappings={};this.esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     this.$('upd-batch-drop').ondragover=e=>e.preventDefault();
     this.$('upd-batch-drop').ondrop=e=>{e.preventDefault();if(!this.busy&&e.dataTransfer?.files.length)this.$('upd-batch-files').files=e.dataTransfer.files;};
     this.$('upd-batch-upload').onsubmit=e=>{e.preventDefault();this.run(()=>this.upload());};
@@ -16,10 +16,23 @@ class BatchUpd {
       else {
         draft.mapping={};box.querySelectorAll('[data-batch-row]').forEach(el=>{if(el.value)draft.mapping[el.dataset.batchRow]=el.value==='unmarked'?null:f.meta.info.choices[Number(el.value.slice(3))].pn;});
         draft.reason=box.querySelector('[data-batch-reason]')?.value??'auto';
+        this.updateMappingView(box);
       }
       this.dirty=true;
     });
-    this.$('upd-batch-results').onclick=e=>{const button=e.target.closest('[data-batch-select]');if(button)this.run(()=>this.select(button.dataset.batchSelect));};
+    this.$('upd-batch-results').onclick=e=>{
+      const toggle=e.target.closest('[data-batch-show-all]');
+      if(toggle){
+        const box=toggle.closest('[data-batch-file]');
+        if(!box)return;
+        const id=box.dataset.batchFile;
+        this.showAllMappings[id]=!this.showAllMappings[id];
+        this.updateMappingView(box);
+        return;
+      }
+      const button=e.target.closest('[data-batch-select]');
+      if(button)this.run(()=>this.select(button.dataset.batchSelect));
+    };
     this.$('upd-batch-ship-later').onclick=()=>this.$('upd-batch-shipped-dialog').close();
     this.$('upd-batch-ship').onclick=()=>this.ship();
     this.$('upd-batch-shipped-dialog').addEventListener('cancel',e=>{if(this.shipping)e.preventDefault();});
@@ -42,7 +55,7 @@ class BatchUpd {
     const body=new FormData();for(const file of files)body.append('files',file);
     this.status('Читаем XML и подбираем отгрузки…');
     this.job=await this.json('/api/admin/warehouse/upd-batches',{method:'POST',body});
-    this.drafts={};this.id=this.job.id;this.remember('upd-batch-id',this.id);this.$('upd-batch-upload').reset();this.dirty=false;
+    this.drafts={};this.showAllMappings={};this.id=this.job.id;this.remember('upd-batch-id',this.id);this.$('upd-batch-upload').reset();this.dirty=false;
     this.render();this.status('Пакет загружен. Можно заполнять автоматически подобранные XML; остальные уточните ниже.');
   }
   render(){
@@ -75,6 +88,8 @@ class BatchUpd {
       ${meta.result?.needs_review?`<details data-batch-details="review" open><summary>Результат проверки границ КМ / ГТД</summary><div class="wh-table"><table><thead><tr><th>PN</th><th>Количество, шт.</th><th>КМ</th><th>ГТД из ЧЗ</th></tr></thead><tbody>${meta.result.rows.map(r=>`<tr><td>${this.esc(r.pn)}</td><td>${r.quantity}</td><td>${r.codes}</td><td>${this.esc(r.declaration_number||'Не подтверждена')}</td></tr>`).join('')}</tbody></table></div>${(meta.result.boundaries||[]).map(r=>`<p>Строка ${r.original_row}: ${r.quantity} шт., ${r.codes} КМ.</p>`).join('')}</details>`:''}
       ${f.status!=='ready'&&meta.candidates?.length?`<details data-batch-details="documents"><summary>Уточнить складские отгрузки</summary><label>Выберите одну или несколько отгрузок <select data-batch-docs multiple size="${Math.min(5,meta.candidates.length)}">${meta.candidates.map(c=>`<option value="${this.esc(c.id)}" ${selected.has(c.id)?'selected':''}>№ ${this.esc(c.number)} · ${this.esc(c.date)} · ${c.codes} КМ</option>`).join('')}</select></label><button class="btn" type="button" data-batch-select="${this.esc(f.id)}">Применить выбор отгрузок</button></details>`:''}
       ${info?`<details data-batch-details="mapping" ${f.status==='needs_mapping'||f.status==='error'?'open':''}><summary>Сопоставление строк · ${info.rows.length}</summary><div class="wh-table"><table><thead><tr><th>PN в XML</th><th>Количество</th><th>PN в сканах / действие</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="wh-muted" data-batch-mapping-complete hidden>Все позиции уже сопоставлены.</p>
+      <div class="wh-toolbar"><button class="btn" type="button" data-batch-show-all hidden aria-expanded="false">Показать всё</button></div>
       <label>Вывод из оборота <select data-batch-reason ${f.status==='ready'?'disabled':''}>${[['auto','По сценарию покупателя'],['keep','Сохранить исходный признак'],['','Передать КМ'],['1','1 — Собственные нужды'],['2','2 — Безвозмездная передача'],['3','3 — Производственные цели'],['4','4 — Госконтракт']].map(([v,t])=>`<option value="${v}" ${((this.drafts[f.id]?.reason??meta.reason)===v&&v!=='choose')?'selected':''}>${t}</option>`).join('')}</select></label></details>`:''}</article>`;}).join('');
     for(const [id,state] of Object.entries(expanded)){
       const box=[...this.$('upd-batch-results').querySelectorAll('[data-batch-file]')]
@@ -85,6 +100,26 @@ class BatchUpd {
         if(Object.prototype.hasOwnProperty.call(state,key))details.open=state[key];
       });
     }
+    this.$('upd-batch-results').querySelectorAll('[data-batch-file]').forEach(box=>this.updateMappingView(box));
+  }
+  updateMappingView(box){
+    const id=box.dataset.batchFile,showAll=!!this.showAllMappings[id];
+    const selects=[...box.querySelectorAll('[data-batch-row]')];
+    let mapped=0;
+    for(const select of selects){
+      const matched=Boolean(select.value);
+      if(matched)mapped++;
+      const row=select.closest('tr');
+      if(row)row.hidden=!showAll&&matched;
+    }
+    const button=box.querySelector('[data-batch-show-all]');
+    if(button){
+      button.hidden=mapped===0;
+      button.textContent=showAll?'Скрыть сопоставленные':`Показать всё (${mapped} сопоставлено)`;
+      button.setAttribute('aria-expanded',String(showAll));
+    }
+    const empty=box.querySelector('[data-batch-mapping-complete]');
+    if(empty)empty.hidden=showAll||selects.length===0||mapped<selects.length;
   }
   async select(id){
     const box=[...this.$('upd-batch-results').querySelectorAll('[data-batch-file]')].find(el=>el.dataset.batchFile===id);
