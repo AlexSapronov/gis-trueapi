@@ -127,13 +127,33 @@ def test_gtd_matches_scanned_codes_by_their_own_declaration_not_scan_order(store
         return records
 
     svc.client.short_info = short_info
-    checked = await_check = asyncio.run(check_document(store, svc, document_id))
+    checked = asyncio.run(check_document(store, svc, document_id))
     assert checked['result']['gtd']['ok'], checked['result']['gtd']
     assert not checked['result']['gtd']['split_required']
     assert {item['quantity']: item['declaration_number'] for item in checked['result']['codes']} == {
         1800: 'DT-1800', 2000: 'DT-2000'
     }
     assert checked['can_complete']
+
+
+def test_gtd_lookup_failure_does_not_trigger_an_automatic_split(store, svc):
+    values = row(quantity=400)
+    report = import_bulk(store, excel(values), gtd_book(
+        gtd_row(values, amount=300, declaration='D1'),
+        gtd_row(values, amount=100, declaration='D2')))
+    document_id = report['results'][0]['document_id']
+    store.add_scan(document_id, scan_data(code('INTRODUCEDQ400')))
+
+    async def unavailable(cises, token):
+        raise RuntimeError('short/list unavailable')
+
+    svc.client.short_info = unavailable
+    checked = asyncio.run(check_document(store, svc, document_id))
+    gtd = checked['result']['gtd']
+    assert gtd['state'] == 'lookup_error'
+    assert not gtd['split_required']
+    assert 'Повторите проверку' in gtd['message']
+    assert not checked['can_complete']
 
 
 def test_gtd_fifo_does_not_split_a_code_across_rows_with_the_same_declaration():
