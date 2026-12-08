@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 from organizations import registry
-from datamatrix import strip_ai30
+from datamatrix import parse, strip_ai30
 from warehouse_excel import import_xlsx, positive_integer, scan_data
 from warehouse_workflow import split_selection
 from warehouse_verification import pending, unavailable
@@ -111,33 +111,81 @@ def reconcile_gtd_fifo(doc, details):
     has_invalid_scan = any(detail.get('errors') for detail in details)
     for gtin, target_rows in rows_by_gtin.items():
         target_rows = sorted(target_rows, key=lambda row: row.get('position', row.get('source_row', 0)))
-        row_index, row_remaining = 0, target_rows[0]['quantity']
+        remaining_by_row = [row['quantity'] for row in target_rows]
+        unknown_declaration_scans = []
+
+        # A KM with a declaration returned by True API belongs to that declaration,
+        # not to whichever accounting row happens to come first in scan order.
+        # Resolve these scans first so unknown-declaration KMs cannot consume their rows.
         for scan in scans_by_gtin.get(gtin, []):
             quantity = scan.get('quantity')
             if scan.get('errors') or type(quantity) is not int or quantity <= 0:
                 has_invalid_scan = True
                 continue
+            declaration = scan.get('declaration_number')
+            declaration = declaration.strip() if isinstance(declaration, str) else ''
+            if not declaration:
+                unknown_declaration_scans.append(scan)
+                continue
+
+            matching_rows = [
+                index for index, row in enumerate(target_rows)
+                if str(row.get('declaration') or '').strip() == declaration
+            ]
+            if not matching_rows:
+                extra.append(dict(gtin=gtin, scan_id=scan['scan_id'],
+                                  quantity=quantity, declaration_number=declaration))
+                continue
+            left = quantity
+            for index in matching_rows:
+                take = min(left, remaining_by_row[index])
+                remaining_by_row[index] -= take
+                left -= take
+                if left == 0:
+                    break
+            if left > 0:
+                extra.append(dict(gtin=gtin, scan_id=scan['scan_id'],
+                                  quantity=left, declaration_number=declaration))
+
+        # Only KMs without a declaration use the legacy FIFO fallback. When one
+        # code crosses different declaration boundaries, combine adjacent rows
+        # with the same declaration before deciding whether a physical split is needed.
+        row_index = 0
+        for scan in unknown_declaration_scans:
+            quantity = scan['quantity']
             left = quantity
             chunks, declarations = [], []
             while left > 0 and row_index < len(target_rows):
-                take = min(left, row_remaining)
-                chunks.append(take)
-                declarations.append(target_rows[row_index]['declaration'])
-                left -= take
-                row_remaining -= take
-                if row_remaining == 0:
+                while row_index < len(target_rows) and remaining_by_row[row_index] == 0:
                     row_index += 1
-                    if row_index < len(target_rows):
-                        row_remaining = target_rows[row_index]['quantity']
+                if row_index >= len(target_rows):
+                    break
+                take = min(left, remaining_by_row[row_index])
+                chunks.append(take)
+                declarations.append(str(target_rows[row_index].get('declaration') or '').strip() or None)
+                left -= take
+                remaining_by_row[row_index] -= take
+                if remaining_by_row[row_index] == 0:
+                    row_index += 1
             if left > 0:
                 extra.append(dict(gtin=gtin, scan_id=scan['scan_id'], quantity=left))
-            if left == 0 and len(chunks) > 1:
-                split_required.append(dict(
-                    scan_id=scan['scan_id'], cis=scan['cis'], gtin=gtin,
-                    original_quantity=quantity, parts=chunks[:-1],
-                    remaining_quantity=chunks[-1], declarations=declarations))
-        if row_index < len(target_rows):
-            remaining = row_remaining + sum(row['quantity'] for row in target_rows[row_index + 1:])
+            if left == 0:
+                segments = []
+                for amount, declaration in zip(chunks, declarations):
+                    if segments and segments[-1]['declaration'] == declaration:
+                        segments[-1]['quantity'] += amount
+                    else:
+                        segments.append(dict(quantity=amount, declaration=declaration))
+                if len(segments) > 1:
+                    split_required.append(dict(
+                        scan_id=scan['scan_id'], cis=scan['cis'], gtin=gtin,
+                        original_quantity=quantity,
+                        parts=[segment['quantity'] for segment in segments[:-1]],
+                        remaining_quantity=segments[-1]['quantity'],
+                        declarations=[segment['declaration'] for segment in segments]))
+
+        remaining = sum(remaining_by_row)
+        if remaining:
             missing.append(dict(gtin=gtin, quantity=remaining))
     for gtin in scans_by_gtin:
         if gtin not in rows_by_gtin:
@@ -218,9 +266,42 @@ async def shipment_results(service, doc):
         details[-1]['verification_pending'] = pending(r)
         if owner_mismatch and warn_on_owner_mismatch:
             details[-1]['owner_warning'] = owner_mismatch
+
+    declaration_lookup_error = False
+    if doc.get('gtd_required') and doc.get('gtd_state') == 'ready' and scans:
+        lookup = getattr(service, 'lookup_gtd_batch', None)
+        if callable(lookup):
+            try:
+                valid_ids = {detail['scan_id'] for detail in details if not detail.get('errors')}
+                api_cis_by_scan = {}
+                for scan in scans:
+                    if scan['id'] not in valid_ids:
+                        continue
+                    parsed = parse(scan.get('full_code') or scan.get('raw_code') or '')
+                    if not parsed.api_cis:
+                        raise ValueError('Не удалось восстановить КИ для запроса ГТД')
+                    api_cis_by_scan[scan['id']] = parsed.api_cis
+                if api_cis_by_scan:
+                    declarations = await lookup(
+                        list(dict.fromkeys(api_cis_by_scan.values())),
+                        doc['org_inn'], allow_missing=True)
+                    for detail in details:
+                        api_cis = api_cis_by_scan.get(detail['scan_id'])
+                        if api_cis:
+                            detail['declaration_number'] = declarations.get(api_cis)
+            except Exception:
+                # short/list is supplementary to the main scan check. Do not turn a
+                # transient lookup failure into an automatic split based on scan order.
+                declaration_lookup_error = True
+
     rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
                  remaining=l['quantity'] - totals[l['gtin']]) for l in marked]
     gtd = reconcile_gtd_fifo(doc, details)
+    if gtd is not None and declaration_lookup_error and gtd.get('split_required'):
+        gtd['split_required'] = []
+        gtd['state'] = 'lookup_error'
+        gtd['message'] = ('Не удалось получить ГТД по отдельным КМ из ЧЗ. '
+                          'Повторите проверку; автоматическое разделение не запускалось.')
     ok = ((bool(scans) or not marked) and not any(d['errors'] for d in details)
           and all(r['remaining'] == 0 for r in rows) and (gtd is None or gtd['ok']))
     return dict(ok=ok, rows=rows, codes=details, missing=[], checked_count=len(scans),
