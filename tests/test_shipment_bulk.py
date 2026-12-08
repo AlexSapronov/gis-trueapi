@@ -103,6 +103,51 @@ def test_gtd_fifo_identifies_a_code_crossing_two_declaration_rows():
     assert result['split_required'][0]['declarations'] == ['D1','D2']
 
 
+def test_gtd_matches_scanned_codes_by_their_own_declaration_not_scan_order(store, svc):
+    values = row(quantity=3800)
+    report = import_bulk(store, excel(values), gtd_book(
+        gtd_row(values, amount=2000, declaration='DT-2000'),
+        gtd_row(values, amount=1800, declaration='DT-1800')))
+    document_id = report['results'][0]['document_id']
+    first = code('INTRODUCEDQ1800')
+    second = code('INTRODUCEDQ2000')
+    store.add_scan(document_id, scan_data(first))
+    store.add_scan(document_id, scan_data(second))
+
+    async def short_info(cises, token):
+        records = []
+        for cis in reversed(cises):
+            serial = cis.split('21', 1)[1]
+            declaration = 'DT-1800' if 'Q1800' in serial else 'DT-2000'
+            records.append({'result': {
+                'requestedCis': cis, 'cis': cis, 'gtin': GTIN,
+                'specialAttributes': {'approvementDocument': {
+                    'declarationRegNumber': declaration}}
+            }})
+        return records
+
+    svc.client.short_info = short_info
+    checked = await_check = asyncio.run(check_document(store, svc, document_id))
+    assert checked['result']['gtd']['ok'], checked['result']['gtd']
+    assert not checked['result']['gtd']['split_required']
+    assert {item['quantity']: item['declaration_number'] for item in checked['result']['codes']} == {
+        1800: 'DT-1800', 2000: 'DT-2000'
+    }
+    assert checked['can_complete']
+
+
+def test_gtd_fifo_does_not_split_a_code_across_rows_with_the_same_declaration():
+    from warehouse_service import reconcile_gtd_fifo
+    doc = {'gtd_required': True, 'gtd_state': 'ready', 'gtd_rows': [
+        {'position':1,'gtin':GTIN,'quantity':200,'declaration':'D1'},
+        {'position':2,'gtin':GTIN,'quantity':200,'declaration':'D1'},
+    ]}
+    result = reconcile_gtd_fifo(doc, [
+        {'scan_id':'scan-1','cis':'CI-1','gtin':GTIN,'quantity':400,'errors':[]},
+    ])
+    assert result['ok'] and not result['split_required']
+
+
 @pytest.mark.parametrize('canonical_ids', [False, True])
 @pytest.mark.parametrize('selected_workflow', [False, True])
 @pytest.mark.asyncio
