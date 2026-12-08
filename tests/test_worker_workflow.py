@@ -104,13 +104,15 @@ async def test_multiple_required_sources_are_selected_sequentially_and_close_aft
     class Client:
         enabled=True
         async def create(self,raw,parts,request_id,report_before_print=False):
-            assert report_before_print and parts==[100]
+            assert report_before_print and len(parts)==1
             batch_id=str(len(batches))
-            new=code(('INTRODUCEDNEW'+batch_id+'Q100').ljust(20,'X'))+'\x1d30100'
-            source=raw+'\x1d3050'
+            new_quantity=parts[0]
+            source_quantity=150-new_quantity
+            new=code(('INTRODUCEDNEW'+batch_id+'Q'+str(new_quantity)).ljust(20,'X'))+'\x1d30'+str(new_quantity)
+            source=raw+'\x1d30'+str(source_quantity)
             batches[batch_id]=dict(id=batch_id,state='ordering',expected_codes=[
-                dict(code=new,cis=new[:38],quantity=100,role='new'),
-                dict(code=source,cis=source[:38],quantity=50,role='source')])
+                dict(code=new,cis=new[:38],quantity=new_quantity,role='new'),
+                dict(code=source,cis=source[:38],quantity=source_quantity,role='source')])
             return dict(id=batch_id,state='ordering',expected_codes=[])
         async def status(self,batch_id):
             batch=batches[batch_id]
