@@ -63,7 +63,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             mapping.locator('summary').click()
             assert mapping.locator('[data-batch-row="0"]').evaluate('(el) => el.closest("tr").hidden')
             assert not mapping.locator('[data-batch-row="1"]').evaluate('(el) => el.closest("tr").hidden')
-            choice=mapping.locator('[data-batch-row="1"] option[value^="pn:"]').first()
+            choice=mapping.locator('[data-batch-row="1"] option[value^="pn:"]').first
             assert choice.evaluate('(el) => el.hidden')
             mapping.locator('[data-batch-show-all]').click()
             expect(mapping.locator('[data-batch-row="0"]')).to_be_visible()
