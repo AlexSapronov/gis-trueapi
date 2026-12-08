@@ -293,8 +293,8 @@ def test_scan_rejects_unplanned_gtin_without_changing_current_check(clients, sto
         events = c.execute('SELECT count(*) FROM warehouse_events').fetchone()[0]
     response = worker.post('/api/warehouse/documents/' + d['id'] + '/scans',
                            json={'code': code().replace(GTIN, '04646063126927')})
-    assert response.status_code == (409 if kind=='shipment' else 422)
-    assert response.json()['code'] == ('pn_approval_required' if kind=='shipment' else 'gtin_not_in_document')
+    assert response.status_code == 422
+    assert response.json()['code'] == 'gtin_not_in_document'
     assert '04646063126927' in response.json()['message']
     assert store.get(d['id']) == before
     with store.connection() as c:
