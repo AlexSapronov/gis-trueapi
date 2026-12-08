@@ -103,57 +103,59 @@ def test_gtd_fifo_identifies_a_code_crossing_two_declaration_rows():
     assert result['split_required'][0]['declarations'] == ['D1','D2']
 
 
-def test_gtd_matches_scanned_codes_by_their_own_declaration_not_scan_order(store, svc):
+def test_gtd_optimizer_matches_accounting_quantities_not_scan_order(store, svc):
     values = row(quantity=3800)
     report = import_bulk(store, excel(values), gtd_book(
         gtd_row(values, amount=2000, declaration='DT-2000'),
         gtd_row(values, amount=1800, declaration='DT-1800')))
     document_id = report['results'][0]['document_id']
-    first = code('INTRODUCEDQ1800')
-    second = code('INTRODUCEDQ2000')
-    store.add_scan(document_id, scan_data(first))
-    store.add_scan(document_id, scan_data(second))
 
-    async def short_info(cises, token):
-        records = []
-        for cis in reversed(cises):
-            serial = cis.split('21', 1)[1]
-            declaration = 'DT-1800' if 'Q1800' in serial else 'DT-2000'
-            records.append({'result': {
-                'requestedCis': cis, 'cis': cis, 'gtin': GTIN,
-                'specialAttributes': {'approvementDocument': {
-                    'declarationRegNumber': declaration}}
-            }})
-        return records
+    # If the implementation tries to use True API declaration metadata, fail the test.
+    async def forbidden_short_info(cises, token):
+        raise AssertionError('Бухгалтерская разбивка должна быть приоритетной; short/list не нужен')
 
-    svc.client.short_info = short_info
+    svc.client.short_info = forbidden_short_info
+    store.add_scan(document_id, scan_data(code('INTRODUCEDQ1800')))
+    store.add_scan(document_id, scan_data(code('INTRODUCEDQ2000')))
+
     checked = asyncio.run(check_document(store, svc, document_id))
     assert checked['result']['gtd']['ok'], checked['result']['gtd']
     assert not checked['result']['gtd']['split_required']
-    assert {item['quantity']: item['declaration_number'] for item in checked['result']['codes']} == {
-        1800: 'DT-1800', 2000: 'DT-2000'
-    }
     assert checked['can_complete']
 
 
-def test_gtd_lookup_failure_does_not_trigger_an_automatic_split(store, svc):
-    values = row(quantity=400)
-    report = import_bulk(store, excel(values), gtd_book(
-        gtd_row(values, amount=300, declaration='D1'),
-        gtd_row(values, amount=100, declaration='D2')))
-    document_id = report['results'][0]['document_id']
-    store.add_scan(document_id, scan_data(code('INTRODUCEDQ400')))
+def test_gtd_optimizer_minimizes_number_of_codes_to_split():
+    from warehouse_service import reconcile_gtd_fifo
+    doc = {'gtd_required': True, 'gtd_state': 'ready', 'gtd_rows': [
+        {'position':1,'gtin':GTIN,'quantity':150,'declaration':'D1'},
+        {'position':2,'gtin':GTIN,'quantity':150,'declaration':'D2'},
+    ]}
+    result = reconcile_gtd_fifo(doc, [
+        {'scan_id':'scan-1','cis':'CI-1','gtin':GTIN,'quantity':100,'errors':[]},
+        {'scan_id':'scan-2','cis':'CI-2','gtin':GTIN,'quantity':100,'errors':[]},
+        {'scan_id':'scan-3','cis':'CI-3','gtin':GTIN,'quantity':100,'errors':[]},
+    ])
+    assert not result['ok']
+    assert len(result['split_required']) == 1
+    split = result['split_required'][0]
+    assert split['original_quantity'] == 100
+    assert split['parts'] == [50]
+    assert split['remaining_quantity'] == 50
 
-    async def unavailable(cises, token):
-        raise RuntimeError('short/list unavailable')
 
-    svc.client.short_info = unavailable
-    checked = asyncio.run(check_document(store, svc, document_id))
-    gtd = checked['result']['gtd']
-    assert gtd['state'] == 'lookup_error'
-    assert not gtd['split_required']
-    assert 'Повторите проверку' in gtd['message']
-    assert not checked['can_complete']
+def test_gtd_optimizer_avoids_greedy_order_trap():
+    from warehouse_service import reconcile_gtd_fifo
+    doc = {'gtd_required': True, 'gtd_state': 'ready', 'gtd_rows': [
+        {'position':1,'gtin':GTIN,'quantity':100,'declaration':'D1'},
+        {'position':2,'gtin':GTIN,'quantity':60,'declaration':'D2'},
+    ]}
+    result = reconcile_gtd_fifo(doc, [
+        {'scan_id':'scan-1','cis':'CI-1','gtin':GTIN,'quantity':60,'errors':[]},
+        {'scan_id':'scan-2','cis':'CI-2','gtin':GTIN,'quantity':50,'errors':[]},
+        {'scan_id':'scan-3','cis':'CI-3','gtin':GTIN,'quantity':50,'errors':[]},
+    ])
+    assert result['ok'], result
+    assert not result['split_required']
 
 
 def test_gtd_fifo_does_not_split_a_code_across_rows_with_the_same_declaration():
