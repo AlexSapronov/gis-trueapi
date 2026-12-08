@@ -385,11 +385,6 @@ async def shipment_results(service, doc):
     rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
                  remaining=l['quantity'] - totals[l['gtin']]) for l in marked]
     gtd = reconcile_gtd_fifo(doc, details)
-    if gtd is not None and declaration_lookup_error and gtd.get('split_required'):
-        gtd['split_required'] = []
-        gtd['state'] = 'lookup_error'
-        gtd['message'] = ('Не удалось получить ГТД по отдельным КМ из ЧЗ. '
-                          'Повторите проверку; автоматическое разделение не запускалось.')
     ok = ((bool(scans) or not marked) and not any(d['errors'] for d in details)
           and all(r['remaining'] == 0 for r in rows) and (gtd is None or gtd['ok']))
     return dict(ok=ok, rows=rows, codes=details, missing=[], checked_count=len(scans),
