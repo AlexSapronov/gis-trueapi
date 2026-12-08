@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 from uuid import NAMESPACE_URL, uuid5
 
 from organizations import registry
@@ -85,6 +86,109 @@ async def import_document(store, service, content, kind, org_inn=None,
     return {**document, 'import_warnings': warnings}
 
 
+def _assign_whole_codes_to_gtd_bins(scans, capacities, state_limit=100_000):
+    """Place as many complete KMs as possible into accounting GTD buckets.
+
+    Exact search is used for normal-sized batches. A deterministic best-fit
+    fallback keeps large warehouse batches bounded in runtime.
+    """
+    order = sorted(range(len(scans)), key=lambda i: (-scans[i]['quantity'], i))
+
+    if len(order) <= 64:
+        class SearchLimit(Exception):
+            pass
+
+        visited = 0
+
+        @lru_cache(maxsize=state_limit)
+        def solve(position, remaining):
+            nonlocal visited
+            visited += 1
+            if visited > state_limit:
+                raise SearchLimit
+            if position == len(order):
+                return 0, ()
+
+            scan_index = order[position]
+            quantity = scans[scan_index]['quantity']
+            skipped_count, skipped_choices = solve(position + 1, remaining)
+            best_count = skipped_count
+            best_choices = (-1,) + skipped_choices
+
+            # Best-fit first; equal residual capacities are interchangeable.
+            seen_capacities = set()
+            candidates = sorted(
+                (index for index, capacity in enumerate(remaining) if capacity >= quantity),
+                key=lambda index: (remaining[index] - quantity, index),
+            )
+            for index in candidates:
+                if remaining[index] in seen_capacities:
+                    continue
+                seen_capacities.add(remaining[index])
+                updated = list(remaining)
+                updated[index] -= quantity
+                count, choices = solve(position + 1, tuple(updated))
+                count += 1
+                # On a tie prefer keeping the larger, earlier item whole.
+                if count > best_count or (count == best_count and best_choices[0] == -1):
+                    best_count = count
+                    best_choices = (index,) + choices
+            return best_count, best_choices
+
+        try:
+            _, choices = solve(0, tuple(capacities))
+            assigned = {}
+            remaining = list(capacities)
+            for position, bin_index in enumerate(choices):
+                if bin_index < 0:
+                    continue
+                scan_index = order[position]
+                assigned[scan_index] = bin_index
+                remaining[bin_index] -= scans[scan_index]['quantity']
+            return assigned, remaining
+        except SearchLimit:
+            pass
+
+    # Large batches: compare several deterministic best-fit strategies.
+    item_orders = [
+        order,
+        sorted(range(len(scans)), key=lambda i: (scans[i]['quantity'], i)),
+        list(range(len(scans))),
+    ]
+    bin_orders = [
+        list(range(len(capacities))),
+        sorted(range(len(capacities)), key=lambda i: capacities[i]),
+        sorted(range(len(capacities)), key=lambda i: capacities[i], reverse=True),
+    ]
+    best_score = None
+    best_assignment, best_remaining = {}, list(capacities)
+    for item_order in item_orders:
+        for bin_order in bin_orders:
+            for tight_fit in (True, False):
+                remaining = list(capacities)
+                assigned = {}
+                for scan_index in item_order:
+                    quantity = scans[scan_index]['quantity']
+                    fitting = [i for i in bin_order if remaining[i] >= quantity]
+                    if not fitting:
+                        continue
+                    if tight_fit:
+                        chosen = min(fitting, key=lambda i: (remaining[i] - quantity, i))
+                    else:
+                        chosen = max(fitting, key=lambda i: (remaining[i], -i))
+                    assigned[scan_index] = chosen
+                    remaining[chosen] -= quantity
+                score = (
+                    len(assigned),
+                    -sum(value > 0 for value in remaining),
+                    sum(value * value for value in remaining),
+                )
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_assignment, best_remaining = assigned, remaining
+    return best_assignment, best_remaining
+
+
 def reconcile_gtd_fifo(doc, details):
     if not doc.get('gtd_required'):
         return None
@@ -93,65 +197,124 @@ def reconcile_gtd_fifo(doc, details):
         return dict(ok=False, state=state,
                     message=doc.get('gtd_message') or 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.',
                     split_required=[], missing=[], extra=[])
+
     rows_by_gtin = {}
     for row in doc['gtd_rows']:
         rows_by_gtin.setdefault(row['gtin'], []).append(row)
+
     scans_by_gtin = {}
     split_order = {}
     for split in doc.get('splits', []):
         for index, item in enumerate(split.get('expected_codes') or []):
-            split_order[split_scan_identity(item['cis'])] = (split.get('source_scanned_at') or split.get('created_at') or '',
-                                        split.get('created_at') or '', index)
+            split_order[split_scan_identity(item['cis'])] = (
+                split.get('source_scanned_at') or split.get('created_at') or '',
+                split.get('created_at') or '', index,
+            )
     for detail in details:
         scans_by_gtin.setdefault(detail.get('document_gtin') or detail['gtin'], []).append(detail)
     for values in scans_by_gtin.values():
         values.sort(key=lambda item: split_order.get(
             item['cis'], (item.get('scanned_at') or '', '', -1)))
+
     split_required, missing, extra = [], [], []
     has_invalid_scan = any(detail.get('errors') for detail in details)
+
     for gtin, target_rows in rows_by_gtin.items():
-        target_rows = sorted(target_rows, key=lambda row: row.get('position', row.get('source_row', 0)))
-        row_index, row_remaining = 0, target_rows[0]['quantity']
+        target_rows = sorted(
+            target_rows,
+            key=lambda row: row.get('position', row.get('source_row', 0)),
+        )
+
+        # The accounting GTD is authoritative. Rows for the same declaration
+        # form one bucket, so an internal line boundary never forces a KM split.
+        bins = []
+        bin_by_declaration = {}
+        for row_index, row in enumerate(target_rows):
+            declaration = str(row.get('declaration') or '').strip() or None
+            key = ('declaration', declaration) if declaration else ('without_declaration',)
+            if key not in bin_by_declaration:
+                bin_by_declaration[key] = len(bins)
+                bins.append({'quantity': 0, 'declaration': declaration})
+            bins[bin_by_declaration[key]]['quantity'] += row['quantity']
+
+        valid_scans = []
+        actual_total = 0
         for scan in scans_by_gtin.get(gtin, []):
             quantity = scan.get('quantity')
             if scan.get('errors') or type(quantity) is not int or quantity <= 0:
                 has_invalid_scan = True
                 continue
-            left = quantity
+            valid_scans.append(scan)
+            actual_total += quantity
+
+        target_total = sum(item['quantity'] for item in bins)
+        if actual_total < target_total:
+            missing.append(dict(gtin=gtin, quantity=target_total - actual_total))
+            continue
+        if actual_total > target_total:
+            excess = actual_total - target_total
+            for scan in reversed(valid_scans):
+                if not excess:
+                    break
+                amount = min(excess, scan['quantity'])
+                if amount:
+                    extra.append(dict(gtin=gtin, scan_id=scan['scan_id'], quantity=amount))
+                    excess -= amount
+            continue
+
+        # Find a whole-code assignment before proposing any physical split.
+        assignment, remaining = _assign_whole_codes_to_gtd_bins(
+            valid_scans, [item['quantity'] for item in bins],
+        )
+        split_indexes = [
+            index for index in range(len(valid_scans))
+            if index not in assignment
+        ]
+        # Larger residual KMs first gives a stable, compact split plan.
+        split_indexes.sort(key=lambda index: (-valid_scans[index]['quantity'], index))
+
+        for scan_index in split_indexes:
+            scan = valid_scans[scan_index]
+            left = scan['quantity']
             chunks, declarations = [], []
-            while left > 0 and row_index < len(target_rows):
-                take = min(left, row_remaining)
-                chunks.append(take)
-                declarations.append(target_rows[row_index]['declaration'])
-                left -= take
-                row_remaining -= take
-                if row_remaining == 0:
-                    row_index += 1
-                    if row_index < len(target_rows):
-                        row_remaining = target_rows[row_index]['quantity']
+            for bin_index, bucket in enumerate(bins):
+                if left <= 0:
+                    break
+                if remaining[bin_index] <= 0:
+                    continue
+                take = min(left, remaining[bin_index])
+                if take:
+                    chunks.append(take)
+                    declarations.append(bucket['declaration'])
+                    remaining[bin_index] -= take
+                    left -= take
             if left > 0:
                 extra.append(dict(gtin=gtin, scan_id=scan['scan_id'], quantity=left))
-            if left == 0 and len(chunks) > 1:
+            elif len(chunks) > 1:
                 split_required.append(dict(
                     scan_id=scan['scan_id'], cis=scan['cis'], gtin=gtin,
-                    original_quantity=quantity, parts=chunks[:-1],
-                    remaining_quantity=chunks[-1], declarations=declarations))
-        if row_index < len(target_rows):
-            remaining = row_remaining + sum(row['quantity'] for row in target_rows[row_index + 1:])
-            missing.append(dict(gtin=gtin, quantity=remaining))
+                    original_quantity=scan['quantity'], parts=chunks[:-1],
+                    remaining_quantity=chunks[-1], declarations=declarations,
+                ))
+
+        remaining_total = sum(remaining)
+        if remaining_total:
+            missing.append(dict(gtin=gtin, quantity=remaining_total))
+
     for gtin in scans_by_gtin:
         if gtin not in rows_by_gtin:
             extra.append(dict(gtin=gtin, quantity=sum(
                 detail.get('quantity') or 0 for detail in scans_by_gtin[gtin])))
+
     ok = not split_required and not missing and not extra and not has_invalid_scan
     if split_required:
-        message = 'Необходимо разделить КМ для соответствия строкам ГТД. Упаковку пока не начинать.'
+        message = 'Необходимо разделить КМ для соответствия бухгалтерской разбивке по ГТД. Выбран вариант с наименьшим количеством разделяемых КМ. Упаковку пока не начинать.'
     elif missing or extra:
-        message = 'Количество по строкам ГТД не совпадает со сканами. Проверьте состав отгрузки.'
+        message = 'Количество по строкам бухгалтерской накладной не совпадает со сканами. Проверьте состав отгрузки.'
     elif has_invalid_scan:
         message = 'Есть КМ с ошибками проверки. Исправьте их перед упаковкой.'
     else:
-        message = 'ГТД распределены по физическим КМ. Можно паковать.'
+        message = 'КМ распределены по бухгалтерской разбивке без разделения. Можно паковать.'
     return dict(ok=ok, state='ready' if ok else 'mismatch', message=message,
                 split_required=split_required, missing=missing, extra=extra)
 
@@ -218,6 +381,7 @@ async def shipment_results(service, doc):
         details[-1]['verification_pending'] = pending(r)
         if owner_mismatch and warn_on_owner_mismatch:
             details[-1]['owner_warning'] = owner_mismatch
+
     rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
                  remaining=l['quantity'] - totals[l['gtin']]) for l in marked]
     gtd = reconcile_gtd_fifo(doc, details)
