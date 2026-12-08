@@ -8,11 +8,6 @@ from warehouse_store import WarehouseError, WarehouseStore
 FOREIGN='04630750320507'
 
 
-@pytest.fixture(autouse=True)
-def allow_worker_confirmation(store):
-    config=store.application_settings()
-    store.update_settings(config['revision'],{**config['values'],'worker_confirm_shipment_pn':True})
-
 def foreign(serial='INTRODUCEDQ100'):
     return code(serial).replace(GTIN,FOREIGN)
 

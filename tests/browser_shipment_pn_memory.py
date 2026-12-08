@@ -29,8 +29,6 @@ from config import settings
 from tokens import FileTokenStore
 FileTokenStore(settings.tokens_file).set('0000000001','mock-token')
 import main
-config=main.warehouse.application_settings()
-main.warehouse.update_settings(config['revision'],{**config['values'],'worker_confirm_shipment_pn':True})
 from test_warehouse import document
 ids=[]
 for enabled in (False,True):

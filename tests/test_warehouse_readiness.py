@@ -42,6 +42,8 @@ def test_unchecked_shipment_is_not_authorized_by_a_reason(clients,store):
 
 @pytest.mark.asyncio
 async def test_foreign_gtin_needs_admin_approval_then_scans_without_worker_override(clients,store,svc):
+    config=store.application_settings()
+    store.update_settings(config['revision'],{**config['values'],'worker_confirm_shipment_pn':False})
     admin,worker=clients;doc=document(store,quantity=200)
     actual='04630750320507';raw=code().replace(GTIN,actual)
     path='/api/warehouse/documents/'+doc['id']+'/scans'
