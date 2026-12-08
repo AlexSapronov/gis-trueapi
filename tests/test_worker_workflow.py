@@ -106,8 +106,8 @@ async def test_multiple_required_sources_are_selected_sequentially_and_close_aft
         async def create(self,raw,parts,request_id,report_before_print=False):
             assert report_before_print and parts==[100]
             batch_id=str(len(batches))
-            new=code(('INTRODUCEDNEW'+batch_id+'Q100').ljust(20,'X'))+'\\x1d30100'
-            source=raw+'\\x1d3050'
+            new=code(('INTRODUCEDNEW'+batch_id+'Q100').ljust(20,'X'))+'\x1d30100'
+            source=raw+'\x1d3050'
             batches[batch_id]=dict(id=batch_id,state='ordering',expected_codes=[
                 dict(code=new,cis=new[:38],quantity=100,role='new'),
                 dict(code=source,cis=source[:38],quantity=50,role='source')])
