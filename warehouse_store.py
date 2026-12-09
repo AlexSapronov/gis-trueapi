@@ -634,9 +634,14 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
         with self.connection() as connection:
             require_document_available(connection, doc)
 
-    def list(self, **filters):
-        """Compatibility facade for internal consumers needing the complete selection."""
-        return self.documents.list(**filters)
+    def list(self, admin=False, kind=None, org_inn=None, scan_state='all', status=None,
+             query='', date_from=None, date_to=None, issue_state='all', trash=False,
+             archived=False, warehouse_state=None, shipped=False, receipt_state=None):
+        """Compatibility facade, including the original positional arguments."""
+        return self.documents.list(admin=admin, kind=kind, org_inn=org_inn,
+            scan_state=scan_state, status=status, query=query, date_from=date_from,
+            date_to=date_to, issue_state=issue_state, trash=trash, archived=archived,
+            warehouse_state=warehouse_state, shipped=shipped, receipt_state=receipt_state)
 
     def list_page(self, *, page=1, page_size=50, sort='priority', summary=False, **filters):
         return self.documents.page(page=page, page_size=page_size, sort=sort, summary=summary, **filters)

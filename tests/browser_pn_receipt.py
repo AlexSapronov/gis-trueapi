@@ -58,6 +58,9 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(page.locator('#notice')).to_be_empty()
             key=parse_qs(urlparse(page.url).query)['doc'][0]
             page.locator('#start').click()
+            # Both draft and active PN receipts display 'К приёмке'. Await the
+            # actual transition before navigating away from the POST /start.
+            expect(page.locator('#start')).not_to_be_visible()
             expect(page.locator('#doc-badge')).to_have_text('К приёмке')
             page.goto(base+'/warehouse?kind=receipt&doc='+key)
             expect(page.locator('#wh-scan')).to_be_enabled()
