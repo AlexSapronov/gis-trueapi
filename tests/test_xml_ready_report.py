@@ -254,3 +254,21 @@ async def test_legacy_fallback_rejects_mismatched_gtd_rows(store, svc):
     wrong = {**old, 'accounting_links': [{**old['accounting_links'][0], 'quantity': 99}]}
     last = store.save_bulk_report({'results': [wrong]})
     assert queue(store, last) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('link_recipient,expected', [('808001034', True), ('808001035', False)])
+async def test_legacy_recipient_zero_only_with_exact_report_binding(store, svc, link_recipient, expected):
+    report_id, doc_id = imported(store, recipient='0808001034')
+    await finish(store, svc, doc_id)
+    old = store.get_bulk_report(report_id)['results'][0]
+    old = {**old, 'accounting_links': [
+        {**link, 'to_inn': link_recipient} for link in old['accounting_links']]}
+    store.save_bulk_report({'results': [old]})
+    empty = {**old, 'status': 'unchanged', 'accounting_links': []}
+    empty.pop('accounting_file_uploaded', None)
+    last = store.save_bulk_report({'results': [empty]})
+    assert bool(queue(store, last)) is expected
+    # An unrelated report header must never be treated as an equivalent INN.
+    store.save_bulk_report({'results': [{**old, 'recipient_inn': '808001034'}]})
+    assert queue(store, last) == []
