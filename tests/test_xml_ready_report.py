@@ -196,3 +196,111 @@ async def test_all_ready_tasks_are_repeated_in_any_report_until_marked_shipped(s
     current=store.get(doc1)
     store.set_shipped(doc1,current['version'],current['revision'],False)
     assert {row[2] for row in queue(store,second)}=={'1','2'}
+
+
+@pytest.mark.asyncio
+async def test_warehouse_only_reimport_preserves_accounting_queue_and_handoff(store, svc):
+    report_id, doc_id = imported(store)
+    doc = await finish(store, svc, doc_id)
+    store.hide_packed_from_worker(doc_id, doc['version'], doc['revision'])
+    before = store.get(doc_id)
+    expected = store.get_bulk_report(report_id)['results'][0]['accounting_links']
+    for _ in range(2):
+        result = import_bulk(store, excel(row(number='TASK1')))
+        item = result['results'][0]
+        assert item['status'] == 'unchanged'
+        assert item['accounting_links'] == expected
+        assert item['accounting_file_uploaded'] is False
+        assert store.get(doc_id) == before
+        assert queue(store, result['report_url'].rsplit('/', 1)[1])[0][0] == 'BUH-1'
+
+
+@pytest.mark.asyncio
+async def test_legacy_empty_unchanged_report_recovers_verified_links(store, svc):
+    report_id, doc_id = imported(store)
+    await finish(store, svc, doc_id)
+    old = store.get_bulk_report(report_id)['results'][0]
+    legacy = {**old, 'status': 'unchanged', 'accounting_links': []}
+    legacy.pop('accounting_file_uploaded', None)
+    for _ in range(2):
+        last = store.save_bulk_report({'results': [legacy]})
+    assert queue(store, last)[0][0] == 'BUH-1'
+    assert store.get_bulk_report(last)['results'][0]['accounting_links'] == []
+    result = import_bulk(store, excel(row(number='TASK1')))
+    assert result['results'][0]['accounting_links'] == old['accounting_links']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', [
+    {'status': 'updated'}, {'gtd_state': 'pending'}, {'accounting_file_uploaded': True},
+    {'recipient_inn': '9999999999'}, {'invoice_id': '999'}, {'number': 'OTHER'},
+])
+async def test_empty_history_does_not_restore_stale_or_explicitly_replaced_links(store, svc, change):
+    report_id, doc_id = imported(store)
+    await finish(store, svc, doc_id)
+    old = store.get_bulk_report(report_id)['results'][0]
+    empty = {**old, 'status': 'unchanged', 'accounting_links': []}
+    empty.pop('accounting_file_uploaded', None)
+    empty.update(change)
+    last = store.save_bulk_report({'results': [empty]})
+    assert queue(store, last) == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_fallback_rejects_mismatched_gtd_rows(store, svc):
+    report_id, doc_id = imported(store)
+    await finish(store, svc, doc_id)
+    old = store.get_bulk_report(report_id)['results'][0]
+    wrong = {**old, 'accounting_links': [{**old['accounting_links'][0], 'quantity': 99}]}
+    last = store.save_bulk_report({'results': [wrong]})
+    assert queue(store, last) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('link_recipient,expected', [('808001034', True), ('808001035', False)])
+async def test_legacy_recipient_zero_only_with_exact_report_binding(store, svc, link_recipient, expected):
+    report_id, doc_id = imported(store, recipient='0808001034')
+    await finish(store, svc, doc_id)
+    old = store.get_bulk_report(report_id)['results'][0]
+    old = {**old, 'accounting_links': [
+        {**link, 'to_inn': link_recipient} for link in old['accounting_links']]}
+    store.save_bulk_report({'results': [old]})
+    empty = {**old, 'status': 'unchanged', 'accounting_links': []}
+    empty.pop('accounting_file_uploaded', None)
+    last = store.save_bulk_report({'results': [empty]})
+    assert bool(queue(store, last)) is expected
+    # An unrelated report header must never be treated as an equivalent INN.
+    store.save_bulk_report({'results': [{**old, 'recipient_inn': '808001034'}]})
+    assert queue(store, last) == []
+
+
+@pytest.mark.asyncio
+async def test_accounting_import_removal_is_authoritative_even_after_warehouse_only_reloads(store, svc):
+    from paper_withdrawal import accounting_links
+    old_report, doc_id = imported(store)
+    doc = await finish(store, svc, doc_id)
+    store.hide_packed_from_worker(doc_id, doc['version'], doc['revision'])
+    values = row(number='TASK1')
+    # A real accounting workbook is attached, but contains no matching product.
+    removed = import_bulk(store, excel(values), gtd_book(
+        ['UNRELATED', 999, 100, 'DT-X', values[-2], values[-1]]))
+    item = removed['results'][0]
+    assert item['accounting_file_uploaded'] is True
+    assert item['accounting_links'] == []
+    after = store.get(doc_id)
+    assert after['gtd_state'] == 'pending'
+    assert after['scans'] == doc['scans']
+    assert not after['worker_hidden_at']
+    assert queue(store, old_report) == []
+    with store.connection() as db:
+        assert accounting_links(db, after) == []
+    repeat = import_bulk(store, excel(values))
+    assert repeat['results'][0]['accounting_links'] == []
+    assert queue(store, old_report) == []
+    restored = import_bulk(store, excel(values), gtd_book(
+        ['BUH-NEW', values[1], 100, 'DT-1', values[-2], values[-1]]))
+    assert restored['results'][0]['accounting_links'][0]['number'] == 'BUH-NEW'
+    checked = await check_document(store, svc, doc_id)
+    assert checked['warehouse_state'] == 'packing_ready'
+    assert queue(store, old_report)[0][0] == 'BUH-NEW'
+    assert store.get(doc_id)['scans'] == doc['scans']

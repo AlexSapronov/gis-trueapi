@@ -293,7 +293,22 @@ async def test_warehouse_only_reload_preserves_last_valid_accounting_association
     doc_id, values = imported(store)
     await ready(store, svc, doc_id)
     report = import_bulk(store, excel(row(quantity=100)))
-    assert not report['results'][0]['accounting_links']
+    assert report['results'][0]['accounting_links'][0]['number'] == 'BUH-1'
     assert store.get(doc_id)['warehouse_state'] == 'packing_ready'
     rows, problems = table(enrich_invoices(store, source(values)))
     assert len(rows) == 3 and len(problems) == 1
+
+
+@pytest.mark.asyncio
+async def test_explicit_accounting_removal_never_reuses_previous_excel_links(store, svc):
+    doc_id, values = imported(store)
+    await ready(store, svc, doc_id)
+    with store.connection() as db:
+        old = json.loads(db.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC LIMIT 1').fetchone()[0])['results'][0]
+    # Even if the warehouse check still looks ready, an explicit empty
+    # accounting revision must stop all historical lookup.
+    store.save_bulk_report({'results': [{**old, 'status': 'unchanged',
+        'accounting_file_uploaded': True, 'accounting_links': []}]})
+    import_bulk(store, excel(row(quantity=100)))
+    rows, problems = table(enrich_invoices(store, source(values)))
+    assert len(rows) == 2 and rows[1][-1] is None and len(problems) == 2

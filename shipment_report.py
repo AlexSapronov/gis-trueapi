@@ -1,7 +1,7 @@
 """Import snapshot tabs and a live accounting queue of shipments ready for XML."""
 import io
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 
 import xlsxwriter
@@ -33,6 +33,68 @@ def ready_for_xml(document):
                 and not any(row.get('remaining') != 0 for row in result.get('rows', [])))
 
 
+def latest_accounting_items(connection):
+    """Skip only non-changing, warehouse-only imports; never cross a real change."""
+    latest, skipped = {}, {}
+    rows = connection.execute("""SELECT json_extract(entry.value,'$.document_id') document_id,
+                entry.value FROM warehouse_bulk_reports batch,json_each(batch.report,'$.results') entry
+            WHERE json_extract(entry.value,'$.document_id') IS NOT NULL
+              AND (json_extract(entry.value,'$.status') IN ('created','updated','unchanged')
+                OR (json_extract(entry.value,'$.status')='skipped'
+                    AND json_extract(entry.value,'$.accounting_metadata_only')=1))
+            ORDER BY batch.rowid DESC""")
+    def identity(item):
+        return tuple(item.get(key) for key in ('org_inn','recipient_inn','number','invoice_id'))
+    for row in rows:
+        document_id = row['document_id']
+        if document_id in latest:
+            continue
+        item = json.loads(row['value'])
+        previous = skipped.get(document_id)
+        if previous is not None and identity(previous) != identity(item):
+            latest[document_id] = previous
+            continue
+        if (item.get('status') == 'unchanged' and item.get('gtd_state') == 'ready'
+                and not item.get('accounting_links') and not item.get('accounting_file_uploaded')):
+            skipped.setdefault(document_id, item)
+            continue
+        latest[document_id] = item
+    for document_id, item in skipped.items():
+        latest.setdefault(document_id, item)
+    return latest
+
+
+def matching_accounting_links(document, item):
+    """Historical metadata is usable only against the current exact GTD allocation."""
+    if not item or document.get('gtd_state') != 'ready':
+        return []
+    if any(item.get(key) != document.get(key) for key in
+           ('org_inn','recipient_inn','number','invoice_id')):
+        return []
+    links = item.get('accounting_links') or []
+    if not links or not all(link.get('number') for link in links):
+        return []
+    def key(row):
+        return str(row['good_id']), row['declaration'], row['quantity']
+    if Counter(map(key, links)) != Counter(map(key, document['gtd_rows'])):
+        return []
+    # A legacy Excel numeric recipient cell can lose leading zeroes. Only
+    # tolerate this inside an already exactly bound report item, never when
+    # identifying a new counterparty or matching the sender.
+    def same_recipient(value, expected):
+        if value == expected:
+            return True
+        return (isinstance(value, str) and isinstance(expected, str)
+                and value.isascii() and expected.isascii()
+                and value.isdigit() and expected.isdigit()
+                and expected.startswith('0') and value == expected.lstrip('0'))
+    if any(link.get('from_inn', document['org_inn']) != document['org_inn']
+           or not same_recipient(link.get('to_inn', document['recipient_inn']), document['recipient_inn'])
+           for link in links):
+        return []
+    return links
+
+
 def current_report(store, report_id):
     """Refresh the global ready/unshipped queue in one read-only snapshot.
 
@@ -47,23 +109,12 @@ def current_report(store, report_id):
             raise WarehouseError('Отчёт загрузки не найден', 404)
         report = json.loads(saved['report'])
         report['xml_ready_shipments'] = []
-        latest = {}
-        rows = connection.execute("""SELECT json_extract(entry.value,'$.document_id') document_id,
-                    entry.value FROM warehouse_bulk_reports batch,json_each(batch.report,'$.results') entry
-                WHERE json_extract(entry.value,'$.document_id') IS NOT NULL
-                  AND json_extract(entry.value,'$.status') IN ('created','updated','unchanged')
-                ORDER BY batch.rowid DESC""")
-        for row in rows:
-            if row['document_id'] not in latest:
-                latest[row['document_id']] = json.loads(row['value'])
+        latest = latest_accounting_items(connection)
         candidates = {row['id'] for row in connection.execute("""SELECT id FROM warehouse_documents
             WHERE kind='shipment' AND deleted_at IS NULL AND shipped_at IS NULL
               AND date>=? AND status IN ('active','completed')""", (XML_READY_FROM.isoformat(),))}
         for document_id, item in latest.items():
             if document_id not in candidates or not item.get('has_marked_goods', True):
-                continue
-            links = [link for link in item.get('accounting_links', []) if link.get('number')]
-            if not links:
                 continue
             try:
                 document = store._snapshot(connection, document_id, include_deleted=True)
@@ -72,6 +123,9 @@ def current_report(store, report_id):
                     raise
                 continue
             if not ready_for_xml(document):
+                continue
+            links = matching_accounting_links(document, item)
+            if not links:
                 continue
             report['xml_ready_shipments'].append({
                 **{key:document[key] for key in ('number','recipient_name','recipient_inn','org_inn')},
