@@ -25,6 +25,91 @@ class DocumentQueries:
     def __init__(self, store: WarehouseStore) -> None:
         self.store = store
 
+    def get(self, document_id: str, include_deleted: bool = False) -> dict[str, Any]:
+        with self.store.connection() as connection:
+            return self.snapshot(connection, document_id, include_deleted)
+
+    def snapshot(self, c, document_id, include_deleted=False):
+        from warehouse_store import _check_current
+        d = self.store._doc(c, document_id, include_deleted)
+        invoice = c.execute('SELECT invoice_id FROM warehouse_shipment_sources WHERE document_id=?', (document_id,)).fetchone()
+        d['invoice_id'] = invoice['invoice_id'] if invoice else None
+        d['awaiting_invoice_inn'] = self.store._awaiting_invoice_inn(d)
+        d['marking_policy'] = self.store._marking_policy(c, d)
+        d.pop('recipient_choice_key', None)
+        self.store._issue_counts(c, d)
+        source = c.execute('SELECT metadata,revision FROM warehouse_receipt_sources WHERE document_id=?', (document_id,)).fetchone()
+        d['receipt_source'] = {**json.loads(source['metadata']), 'revision': source['revision']} if source else None
+        d['lines'] = [dict(r) for r in c.execute(
+            'SELECT gtin,pn,pn_source,quantity FROM warehouse_lines WHERE document_id=? ORDER BY gtin', (document_id,))]
+        if d['receipt_mode'] == 'pn':
+            d['lines'] = [dict(row) for row in c.execute("SELECT id AS pn_line_id,'' AS gtin,pn,quantity,'excel' AS pn_source FROM warehouse_receipt_pn_lines WHERE document_id=? ORDER BY rowid",(document_id,))]
+        d['pn_bindings'] = [dict(row) for row in c.execute('SELECT gtin,line_id FROM warehouse_receipt_pn_bindings WHERE document_id=?',(document_id,))]
+        d['approved_pn_bindings']=[dict(row) for row in c.execute('SELECT gtin,document_gtin,pn FROM warehouse_shipment_pn_bindings WHERE document_id=?',(document_id,))]
+        d['gtd_required'] = bool(d.get('gtd_required'))
+        d['gtd_rows'] = [dict(r) for r in c.execute(
+            'SELECT good_id,gtin,quantity,declaration,source_sheet,source_row FROM warehouse_gtd_rows WHERE document_id=? ORDER BY position',
+            (document_id,))]
+        d['shipment_items'] = [dict(r) for r in c.execute(
+            'SELECT good_id,gtin,pn,quantity FROM warehouse_shipment_items WHERE document_id=? ORDER BY good_id,gtin',
+            (document_id,))]
+        d['splits'] = []
+        for split in c.execute(
+                'SELECT id,backend,workflow,request_id,source_scan_id,source_scanned_at,source_cis,source_raw_code,parts,external_batch_id,expected_codes,state,error,created_at,updated_at '
+                'FROM warehouse_splits WHERE document_id=? ORDER BY created_at,id', (document_id,)):
+            item = dict(split)
+            item['parts'] = json.loads(item['parts'])
+            item['expected_codes'] = json.loads(item['expected_codes'])
+            d['splits'].append(item)
+        d['lines'] += [dict(r) for r in c.execute(
+            "SELECT id AS line_id,'' AS gtin,pn,'excel' AS pn_source,quantity FROM warehouse_unmarked_lines WHERE document_id=? ORDER BY rowid",
+            (document_id,))]
+        d['unmarked_count']=sum(bool(line.get('line_id')) for line in d['lines'])
+        d['scans'] = [dict(r) for r in c.execute(
+            '''SELECT s.*,p.document_gtin,p.pn AS confirmed_pn,p.confirmed_at AS pn_confirmed_at,v.result AS verification_result
+               FROM warehouse_scans s LEFT JOIN warehouse_scan_pn_confirmations p ON p.scan_id=s.id
+               LEFT JOIN warehouse_scan_verifications v ON v.scan_id=s.id
+               WHERE s.document_id=? ORDER BY s.scanned_at,s.id''', (document_id,))]
+        d['receipt_has_scanned'] = d['kind']=='receipt' and bool(d['scans'] or c.execute(
+            "SELECT 1 FROM warehouse_events WHERE document_id=? AND action='scan_added' LIMIT 1",(document_id,)).fetchone())
+        for scan in d['scans']:
+            verification=scan.pop('verification_result',None)
+            scan['validation']=json.loads(verification) if verification else None
+        d['source_confirmations'] = [dict(r) for r in c.execute(
+            'SELECT scan_id,document_gtin,confirmed_pn FROM (SELECT scan_id,document_gtin,pn AS confirmed_pn FROM warehouse_scan_pn_confirmations WHERE document_id=?)', (document_id,))]
+        d['expected'] = [dict(r) for r in c.execute(
+            'SELECT * FROM warehouse_expected WHERE document_id=? ORDER BY cis', (document_id,))]
+        d['result'] = json.loads(d['result']) if d['result'] else None
+        if d['gtd_required'] and d['gtd_state'] == 'pending':
+            d['gtd_message'] = 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'
+            if d['result'] and (d['result'].get('gtd') or {}).get('state') == 'pending':
+                d['result']['gtd']['message'] = d['gtd_message']
+        d['runtime_settings'] = self.store._settings(c)
+        d['workflow_features']={'reports':d['runtime_settings']['values']['report_issues'],
+            'returns':d['runtime_settings']['values']['report_issues'] and d['runtime_settings']['values']['return_to_warehouse']}
+        d['checking'] = bool(d['check_id'] and (d['check_until'] or 0) > time.time())
+        d['check_current'] = _check_current(d)
+        d['check_on_scan'] = bool(d.get('check_on_scan'))
+        rejection=c.execute('SELECT id,cis,message,created_at FROM warehouse_scan_rejections WHERE document_id=? AND acknowledged_at IS NULL', (document_id,)).fetchone()
+        d['scan_rejection'] = dict(rejection) if rejection else None
+        d['split_selection'] = ((d['result'].get('gtd') or {}).get('selection')
+                                if d['check_current'] and d['result'] else None)
+
+        locked_splits = self.store._locked_splits(c, document_id)
+        split_blocked = bool(locked_splits)
+        d['split_locked'] = split_blocked
+        d['split_rescan_allowed'] = (any(item['state'] == 'ready_to_rescan' for item in locked_splits)
+                                     and not any(item['state'] == 'failed' for item in locked_splits))
+        gtd_ok = (not d['gtd_required'] or
+                  (d['gtd_state'] == 'ready' and d['result'] and (d['result'].get('gtd') or {}).get('ok')))
+        d['can_complete'] = (not d['scan_rejection'] and d['status'] == 'active' and not d['deleted_at'] and not d['archived_at'] and not d['shipped_at'] and not d['checking'] and
+                             d['check_current'] and d['result']['ok'] and gtd_ok and not split_blocked)
+        d.pop('check_id', None)
+        d.pop('check_until', None)
+        from paper_withdrawal import latest, public_job
+        d['paper_withdrawal'] = public_job(latest(c,document_id))
+        return attach_stage(d)
+
     def page(self, *, page: int = 1, page_size: int = 50, sort: str = 'priority', **filters: Any) -> dict[str, Any]:
         if page < 1 or not 1 <= page_size <= MAX_PAGE_SIZE:
             from warehouse_store import WarehouseError
