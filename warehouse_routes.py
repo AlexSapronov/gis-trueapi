@@ -124,6 +124,9 @@ class EditBody(DocumentVersion):
 
 
 class WarehouseFilters(BaseModel):
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=200)
+    sort: Literal['priority','number','date','unscanned'] = 'priority'
     kind: Literal['shipment','receipt'] | None = None
     org_inn: str | None = Field(default=None,max_length=12)
     scan_state: Literal['all','unscanned','scanned'] = 'all'
@@ -213,7 +216,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def documents(filters: Annotated[WarehouseFilters, Query()]):
         if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
             raise WarehouseError('Начало периода позже окончания')
-        return {'documents': store_getter().list(**filters.model_dump())}
+        return store_getter().list_page(**filters.model_dump())
 
     @router.get('/api/warehouse/documents/{document_id}')
     async def document(document_id: str):
@@ -450,7 +453,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def admin_documents(filters: Annotated[AdminFilters, Query()]):
         if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
             raise WarehouseError('Начало периода позже окончания')
-        return {'documents': store_getter().list(admin=True, **filters.model_dump())}
+        return store_getter().list_page(admin=True, **filters.model_dump())
 
     @admin.post('/documents/shipped')
     def mark_selected_shipped(body: BulkShipmentBody):

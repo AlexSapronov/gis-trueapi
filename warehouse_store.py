@@ -22,6 +22,7 @@ from receipt_bridge import ReceiptBridgeStore
 from marking_policy import MarkingPolicies
 from warehouse_workflow import WarehouseWorkflow
 from warehouse_readiness import WarehouseReadiness
+from warehouse_state import check_current, locked_splits
 
 
 class WarehouseError(Exception):
@@ -38,15 +39,12 @@ def now():
 def shipment_owner_warning_active(until=None):
     if until is None:
         from app_settings import defaults
-        until=defaults()['owner_mismatch_until']
+        until = defaults()['owner_mismatch_until']
     return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
 
 
 def _check_current(doc):
-    result = doc['result']
-    return (result is not None and doc['result_version'] == doc['version']
-            and (doc.get('shipped_at') or not result.get('owner_mismatch_warnings')
-                 or shipment_owner_warning_active((result.get('policy') or {}).get('owner_mismatch_until'))))
+    return check_current(doc, warning_active=shipment_owner_warning_active)
 
 
 class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, ReceiptBridgeStore, WarehouseIssues, RuntimeSettings, UpdStore, GtdExcelStore):
@@ -209,6 +207,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN sales_username TEXT')
             c.execute('''CREATE INDEX IF NOT EXISTS warehouse_sales_tasks
                 ON warehouse_documents(sales_username, created_at DESC) WHERE sales_username IS NOT NULL''')
+            c.execute('''CREATE INDEX IF NOT EXISTS warehouse_live_documents
+                ON warehouse_documents(created_at DESC,id)
+                WHERE deleted_at IS NULL AND archived_at IS NULL AND shipped_at IS NULL''')
             c.commit()
             self.init_settings(c)
             self.init_upd(c)
@@ -217,6 +218,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             from paper_withdrawal import initialize
             initialize(c)
         c.close()
+        from warehouse_documents import DocumentQueries
+        self.documents = DocumentQueries(self)
 
     @contextmanager
     def connection(self, write=False):
@@ -253,25 +256,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
     @staticmethod
     def _locked_splits(c, document_id):
         rows = [dict(r) for r in c.execute('SELECT state,expected_codes FROM warehouse_splits WHERE document_id=?', (document_id,))]
-        result_row = c.execute('SELECT result FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
-        result = json.loads(result_row['result']) if result_row and result_row['result'] else {}
-        checked = {code.get('cis'): code for code in result.get('codes', [])}
-        locked = []
-        for row in rows:
-            if row['state'] != 'done':
-                locked.append(row)
-                continue
-            for item in json.loads(row['expected_codes']):
-                identity = item.get('cis', '')
-                if len(identity) == 38 and identity.startswith('01') and identity[16:18] == '21':
-                    identity = identity[2:16] + identity[18:]
-                code = checked.get(identity)
-                if (not code or code.get('status') == 'EMITTED' or
-                        (code.get('status') == 'INTRODUCED' and code.get('quantity') != item.get('quantity'))):
-                    locked.append({**row, 'state':'introducing'})
-                    break
-
-        return locked
+        row = c.execute('SELECT result FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
+        return locked_splits(rows, json.loads(row['result']) if row and row['result'] else None)
 
     @staticmethod
     def _assert_split_unlocked(c, document_id, scan=None):
@@ -732,74 +718,12 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
         with self.connection() as c:
             return self._snapshot(c, document_id, include_deleted)
 
-    def list(self, admin=False, kind=None, org_inn=None, scan_state='all', status=None,
-             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False, warehouse_state=None, shipped=False, receipt_state=None):
-        with self.connection() as c:
-            c.create_function('casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
-            if admin and trash:
-                section = 'deleted_at IS NOT NULL'
-            elif admin and shipped:
-                section = 'deleted_at IS NULL AND shipped_at IS NOT NULL'
-            elif admin and archived:
-                section = 'deleted_at IS NULL AND archived_at IS NOT NULL'
-            else:
-                section = 'deleted_at IS NULL AND archived_at IS NULL AND shipped_at IS NULL'
-            clauses, args = [section], []
-            if not admin:
-                clauses.append("(status = 'active' OR (kind='shipment' AND status='completed'))")
-            for field, value in [('kind',kind),('org_inn',org_inn),('status',status)]:
-                if value:
-                    clauses.append(field+'=?'); args.append(value)
-            if scan_state != 'all':
-                clauses.append('scan_count=0' if scan_state=='unscanned' else 'scan_count>0')
-            if query.strip():
-                if admin:
-                    clauses.append("instr(casefold(number || ' ' || recipient_name || ' ' || recipient_inn || ' ' || org_name || ' ' || org_inn),?)>0")
-                else:
-                    clauses.append('instr(casefold(number),?)>0')
-                args.append(query.strip().casefold())
-            if date_from:
-                clauses.append('date>=?'); args.append(str(date_from))
-            if date_to:
-                clauses.append('date<=?'); args.append(str(date_to))
-            if admin:
-                if issue_state != 'all':
-                    clauses.append({'open':'open_issues>0','closed':'issue_count>0 AND open_issues=0','none':'issue_count=0'}[issue_state])
-            sql = '''SELECT * FROM (SELECT d.*,
-                (SELECT count(*) FROM warehouse_scans s WHERE s.document_id=d.id) AS scan_count,
-                CASE WHEN d.kind='receipt' THEN EXISTS(SELECT 1 FROM warehouse_events e WHERE e.document_id=d.id AND e.action='scan_added') ELSE 0 END AS receipt_has_scanned,
-                (SELECT count(*) FROM warehouse_issues i WHERE i.document_id=d.id) AS issue_count,
-                (SELECT count(*) FROM warehouse_issues i WHERE i.document_id=d.id AND i.resolved_at IS NULL) AS open_issues
-                ,(SELECT count(*) FROM warehouse_returns r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL) AS pending_returns
-                ,(SELECT count(*) FROM warehouse_unmarked_lines u WHERE u.document_id=d.id) AS unmarked_count
-                FROM warehouse_documents d) WHERE '''
-            values=self._settings(c)['values']
-            features={'reports':values['report_issues'],'returns':values['report_issues'] and values['return_to_warehouse']}
-            rows = c.execute(sql + ' AND '.join(clauses) + ' ORDER BY CASE WHEN ? THEN pending_returns>0 ELSE 0 END DESC,CASE WHEN ? THEN open_issues>0 ELSE 0 END DESC,created_at DESC,id', args+[int(admin or features['returns']),int(admin or features['reports'])])
-            result = []
-            for r in rows:
-                d = dict(r)
-                d['workflow_features']=features
-                d['awaiting_invoice_inn'] = self._awaiting_invoice_inn(d)
-                d['marking_policy'] = self._marking_policy(c, d)
-                d.pop('recipient_choice_key', None)
-                d['result'] = json.loads(d['result']) if d['result'] else None
-                d['check_current'] = _check_current(d)
-                d['checking'] = bool(d['check_id'] and (d['check_until'] or 0) > time.time())
-                d['splits'] = [dict(row) for row in c.execute('SELECT state FROM warehouse_splits WHERE document_id=?',(d['id'],))]
-                d['split_locked'] = bool(self._locked_splits(c,d['id']))
-                d['scan_rejection'] = bool(c.execute('SELECT 1 FROM warehouse_scan_rejections WHERE document_id=? AND acknowledged_at IS NULL',(d['id'],)).fetchone())
-                attach_stage(d)
-                d.pop('splits',None);d.pop('scan_rejection',None)
-                d.pop('check_id', None); d.pop('check_until', None)
-                if warehouse_state and d['warehouse_state'] != warehouse_state:
-                    continue
-                if receipt_state and d['receipt_state'] != receipt_state:
-                    continue
-                if not admin and not visible_to_worker(d):
-                    continue
-                result.append(d)
-            return result
+    def list(self, **filters):
+        """Compatibility facade for internal consumers needing the complete selection."""
+        return self.documents.list(**filters)
+
+    def list_page(self, *, page=1, page_size=50, sort='priority', **filters):
+        return self.documents.page(page=page, page_size=page_size, sort=sort, **filters)
 
     def delete(self, document_id, version, revision):
         """Remove from active use, retaining the document and audit data in SQLite."""

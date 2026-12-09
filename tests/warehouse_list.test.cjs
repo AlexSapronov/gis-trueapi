@@ -20,12 +20,11 @@ function setup() {
   vm.runInContext(render,context);
   return {context,container,sort,writes:()=>writes,focused:()=>focused,draw:()=>context.renderDocumentList()};
 }
-test('priority preserves server order; number/date/unscanned sorts are selectable and do not mutate it',()=>{
+test('list preserves the globally sorted server page',()=>{
   const x=setup();
   const ids=()=>[...x.container.innerHTML.matchAll(/data-doc="([^"]+)"/g)].map(m=>m[1]);
   x.draw();assert.deepEqual(ids(),['a','b']);
-  for (const order of ['number','date','unscanned']) {x.sort.value=order;x.draw();assert.deepEqual(ids(),['b','a']);}
-  x.sort.value='priority';x.draw();assert.deepEqual(ids(),['a','b']);
+  x.context.listedDocuments.reverse();x.draw();assert.deepEqual(ids(),['b','a']);
 });
 test('unchanged polling preserves DOM; changed data restores focused document without scrolling',()=>{
   const x=setup();x.draw();x.draw();assert.equal(x.writes(),1);

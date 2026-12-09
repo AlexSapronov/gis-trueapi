@@ -6,6 +6,7 @@
   let authenticated = false;
   let flow = null;
   let listedDocuments = [];
+  let listPage = 1, listPages = 0, lastListFilters = null;
   const flarpSelected = new Set();
   const viewKey = 'warehouse-document-view-' + (admin ? 'admin' : 'worker');
   const sortKey = 'warehouse-document-sort-' + (admin ? 'admin' : 'worker');
@@ -402,9 +403,18 @@
     const serial=++listSerial, requestedKind=kind;
     $('warehouse-status-filter').hidden=kind!=='shipment';
     $('receipt-status-filter').hidden=kind!=='receipt';
-    const data = await json(apiBase + '/documents?' + new URLSearchParams(filterValues()));
+    const filters = {...filterValues(), sort:$('document-sort').value};
+    const signature = JSON.stringify(filters);
+    if (signature !== lastListFilters) { listPage = 1; lastListFilters = signature; }
+    const data = await json(apiBase + '/documents?' + new URLSearchParams({...filters, page:listPage, page_size:50}));
     if (serial !== listSerial || requestedKind !== kind || current || (admin && section !== 'documents')) return;
-    $('filter-count').textContent = 'Документов: ' + data.documents.length;
+    listPages = data.pages;
+    if (listPage > Math.max(1, listPages)) { listPage = Math.max(1, listPages); return list(); }
+    $('filter-count').textContent = 'Документов: ' + data.total;
+    $('list-page').textContent = listPages ? 'Страница ' + listPage + ' из ' + listPages : '';
+    $('list-prev').disabled = listPage <= 1;
+    $('list-next').disabled = listPage >= listPages;
+    $('list-pagination').hidden = listPages <= 1;
     $('list-title').textContent=listPrefix()+(kind==='shipment'?'Отгрузки':'Приёмки');
     document.querySelectorAll('[data-kind]').forEach(b => b.classList.toggle('primary', b.dataset.kind === kind));
     listedDocuments = data.documents;
@@ -419,14 +429,7 @@
       button.setAttribute('aria-pressed', String(selected));
       button.classList.toggle('primary', selected);
     });
-    const order = $('document-sort').value;
-    const documents = [...listedDocuments];
-    // The priority option preserves the server's ordering of replies/issues/new tasks.
-    if (order !== 'priority') documents.sort((a, b) => {
-      if (order === 'number') return String(a.number).localeCompare(String(b.number), 'ru', {numeric:true});
-      if (order === 'date') return String(b.date).localeCompare(String(a.date));
-      return Number(a.scan_count > 0) - Number(b.scan_count > 0);
-    });
+    const documents = listedDocuments;
     const header = '<div class="wh-list-columns" aria-hidden="true"><span>Накладная / дата</span><span>Организация / получатель</span><span>Статус</span><span>Считано</span><span></span></div>';
     if (admin) updateFlarpSelection();
     const html = documents.length ? header + documents.map(original => {
@@ -927,8 +930,10 @@
   });
   $('document-sort').onchange = () => {
     try { localStorage.setItem(sortKey, $('document-sort').value); } catch (_) { /* optional preference */ }
-    renderDocumentList();
+    listPage = 1; action(list);
   };
+  $('list-prev').onclick = () => action(() => { if (listPage > 1) listPage--; return list(); });
+  $('list-next').onclick = () => action(() => { if (listPage < listPages) listPage++; return list(); });
   $('document-list').onclick = e => {
     if (e.target.closest('[data-reset-filters]')) { $('document-filters').reset(); return; }
     if (e.target.closest('[data-export-select],.wh-export-select')) return;
