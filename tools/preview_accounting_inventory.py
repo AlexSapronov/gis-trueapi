@@ -121,7 +121,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exclude-inn', action='append', default=[])
     parser.add_argument('--stop-current', action='store_true',
-                        help='Briefly restart GIS and defer the next inventory attempt by one hour')
+                        help='Briefly restart GIS and defer the next inventory attempt until the next scheduled slot')
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--worker-fd', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--defer-folder', type=Path, help=argparse.SUPPRESS)
@@ -154,7 +154,7 @@ def main():
     if args.stop_current:
         print('Короткий перезапуск GIS: прекращаем локальное ожидание отчёта.', flush=True)
         stop_current('gis-trueapi.service', settings.accounting_export_dir.resolve(), run_as)
-        print('GIS запущен. Следующая автоматическая попытка остатков — через час.', flush=True)
+        print('GIS запущен. Следующая автоматическая попытка остатков — по расписанию.', flush=True)
 
     folder = Path(tempfile.mkdtemp(prefix='gis-inventory-preview-', dir=parent))
     os.chown(folder, owner.pw_uid, owner.pw_gid)

@@ -8,7 +8,7 @@
     scans: [document.getElementById('accounting-generate-scans')]
   };
   function disable(kind, disabled) { buttons[kind].forEach(button => { button.disabled = disabled; }); }
-  const date = value => new Date(value).toLocaleString('ru-RU');
+  const date = value => new Date(value).toLocaleString('ru-RU', {timeZone: 'Europe/Moscow'}) + ' МСК';
   function error(kind, message) {
     const el = document.getElementById('accounting-' + kind + '-error');
     el.textContent = message || ''; el.hidden = !message;
@@ -24,6 +24,9 @@
         document.getElementById('accounting-' + kind + '-schedule').textContent = stream.running ? 'Формируется XML. Ожидайте завершения.' :
           !stream.enabled ? 'Автоматическое формирование отключено. Доступен запуск вручную.' :
           stream.next_run_at ? 'Следующий запуск: ' + date(stream.next_run_at) : 'Ожидается первый автоматический запуск.';
+        if (kind === 'inventory' && stream.enabled && stream.next_full_run_at) {
+          document.getElementById('accounting-' + kind + '-schedule').textContent += ' Полный аудит: ' + date(stream.next_full_run_at) + '.';
+        }
         document.getElementById('accounting-' + kind + '-folder').textContent = 'Папка на сервере: ' + stream.folder;
         error(kind, stream.error);
       }

@@ -437,3 +437,107 @@ async def test_concurrent_async_triggers_launch_only_one_export(tmp_path, store,
     finally:
         release.set()
         await exporter.close()
+
+
+@pytest.mark.asyncio
+async def test_wall_clock_schedule_daily_full_retry_and_restart(tmp_path, store, svc, monkeypatch):
+    from datetime import timedelta
+    clock = [NOW.replace(hour=1, minute=39)]
+    monkeypatch.setattr(module.time, 'time', lambda: clock[0].timestamp())
+    monkeypatch.setattr(module, 'utc_now', lambda: clock[0])
+    calls = []
+    fail = [False]
+    async def collect(*args, **kwargs):
+        calls.append(kwargs['strict_external_receipts'])
+        if fail[0]:
+            raise ExportError('temporary')
+        return rows(), [], []
+    monkeypatch.setattr(module, 'collect', collect)
+    e = exchange(tmp_path, store, svc)
+    inv, bcib = e.streams['inventory'], e.streams['scans']
+    assert inv.interval == 1200 and bcib.interval == 600
+    assert await inv.tick() and await bcib.tick()
+    assert calls == [True]
+    clock[0] += timedelta(minutes=1)
+    assert await inv.tick() and await bcib.tick()
+    assert calls == [True, False]
+    clock[0] += timedelta(minutes=10)
+    assert not await inv.tick() and await bcib.tick()
+    clock[0] += timedelta(minutes=9)
+    assert await inv.run()  # manual delta immediately before 05:00 Moscow
+    clock[0] += timedelta(minutes=1)
+    fail[0] = True
+    restarted = exchange(tmp_path, store, svc)
+    inv = restarted.streams['inventory']
+    assert not await inv.tick()
+    assert calls[-1] is True and inv.status()['error'] == 'temporary'
+    assert not await inv.tick()
+    clock[0] += timedelta(minutes=20)
+    fail[0] = False
+    assert await inv.tick()
+    assert calls[-1] is True
+    assert inv.status()['runs'][0]['full']
+    restarted = exchange(tmp_path, store, svc)
+    assert not await restarted.streams['inventory'].tick()
+    clock[0] += timedelta(minutes=20)
+    assert await restarted.streams['inventory'].tick()
+    assert calls[-1] is False
+    assert not restarted.streams['inventory'].status()['runs'][0]['full']
+    assert restarted.streams['inventory'].status()['next_full_run_at'] == (
+        clock[0].replace(hour=2, minute=0) + timedelta(days=1)).isoformat()
+
+
+@pytest.mark.asyncio
+async def test_declaration_only_change_is_published_and_survives_restart(tmp_path, store, svc, monkeypatch):
+    current = rows()
+    async def collect(*args, **kwargs):
+        return current, [], []
+    monkeypatch.setattr(module, 'collect', collect)
+    e = exchange(tmp_path, store, svc)
+    inv = e.streams['inventory']
+    assert await inv.run()
+    current[0]['DeclarationNumber'] = 'NEW-GTD'
+    before = {r['id'] for r in inv.status()['runs']}
+    assert await inv.run()
+    run = next(r for r in inv.status()['runs'] if r['id'] not in before)
+    assert not run['full'] and run['inventory_count'] == 1
+    assert ET.parse(e.file(run['id'], 'inventory.xml')).findtext('Item/DeclarationNumber') == 'NEW-GTD'
+    restarted = exchange(tmp_path, store, svc)
+    before = {r['id'] for r in restarted.status()['runs']}
+    assert await restarted.streams['inventory'].run()
+    run = next(r for r in restarted.status()['runs'] if r['id'] not in before)
+    assert run['inventory_count'] == 0
+
+
+@pytest.mark.asyncio
+async def test_full_audit_external_receipt_before_and_after_edo(store, svc):
+    from test_accounting_export import Api, Owned
+    d = document(store, 'receipt')
+    accepted, removed = ki('accepted'), ki('removed')
+    scan(store, d, accepted, days=8, quantity=99)
+    entry = scan(store, d, removed, days=8, quantity=99)
+    store.delete_scan(d['id'], entry['id'])
+    api = Api()
+    svc.client = api
+    supplier = '7770000000'
+    for code in (accepted, removed):
+        api.infos[code] = {'status': 'INTRODUCED', 'ownerInn': supplier, 'quantityInPack': 12}
+    api.short[accepted] = {'declarationRegNumber': 'FRESH-GTD'}
+    inventory, scans, _ = await module.collect(store, svc, [ORG], [28],
+        inventory_client=Owned(), now=NOW, strict_external_receipts=True)
+    assert scans == []
+    assert len(inventory) == 1
+    assert inventory[0]['Code'] == accepted
+    assert inventory[0]['QuantityInPack'] == 12
+    assert inventory[0]['DeclarationNumber'] == 'FRESH-GTD'
+    # A missing fresh quantity cannot silently overwrite the full accounting inventory.
+    del api.infos[accepted]['quantityInPack']
+    with pytest.raises(ExportError, match='актуальное количество'):
+        await module.collect(store, svc, [ORG], [28],
+            inventory_client=Owned(), now=NOW, strict_external_receipts=True)
+    # EDI transfer: one code, not two copies from scan history and owned inventory.
+    api.infos[accepted].update(ownerInn=ORG, quantityInPack=10)
+    inventory, _, _ = await module.collect(store, svc, [ORG], [28],
+        inventory_client=Owned([{'requestedCis': accepted}]), now=NOW, strict_external_receipts=True)
+    assert len(inventory) == 1 and inventory[0]['QuantityInPack'] == 10
+    assert inventory[0]['DeclarationNumber'] == 'FRESH-GTD'
