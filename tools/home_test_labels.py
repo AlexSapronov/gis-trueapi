@@ -33,9 +33,10 @@ def generate(manifest, output):
     for doc in manifest:
         for raw in doc['codes']:
             rows.append({**doc, 'raw': raw})
-    base = next(d for d in manifest if d['number']=='TEST-REJECT')
-    rows.append({**base, 'raw': code('INTRODUCEDQ100EXTRA').replace(GTIN, '04640638345225'),
-                 'expected': 'Лишний GTIN: отклонение либо выбор PN согласно политике сервера'})
+    base = next((d for d in manifest if d['number']=='TEST-REJECT'), None)
+    if base:
+        rows.append({**base, 'raw': code('INTRODUCEDQ100EXTRA').replace(GTIN, '04640638345225'),
+                     'expected': 'Лишний GTIN: отклонение либо выбор PN согласно политике сервера'})
     canvas = Canvas(str(output), pagesize=(210*mm, 297*mm))
     expected_pages = []
     for start in range(0, len(rows), 4):
@@ -56,7 +57,9 @@ def generate(manifest, output):
             canvas.setFont('HomeTestSans', 10)
             canvas.drawString(49*mm, top-5*mm, row['number'] + ' · ' + row['operation'])
             canvas.setFont('HomeTestSans', 9)
-            canvas.drawString(49*mm, top-12*mm, row['pn'] + ' · план ' + str(row['quantity']) + ' шт.')
+            import re
+            amount = re.search(r'Q([0-9]+)', raw)
+            canvas.drawString(49*mm, top-12*mm, row['pn'] + ' · КМ ' + (amount[1] if amount else '?') + ' шт. · план ' + str(row['quantity']))
             words=row['expected'].split(); line=''; yy=top-19*mm
             for word in words:
                 if pdfmetrics.stringWidth(line+' '+word, 'HomeTestSans', 9)>113*mm:

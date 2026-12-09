@@ -31,10 +31,61 @@ class PilotIntegrationTest {
         instrumentation.runOnMainSync { view.evaluateJavascript(expression) { result=it;latch.countDown() } }
         assertTrue(latch.await(5,TimeUnit.SECONDS));return result
     }
+    private fun openTask(base: String, id: String): Pair<MainActivity,WebView> {
+        val context=instrumentation.targetContext
+        context.getSharedPreferences("installation",0).edit().putString("origin",base).putString("channel","broadcast")
+            .putString("name","ПИЛОТ S55").putString("action","ru.gistrueapi.warehouse.SCAN").putString("extra","barcode").commit()
+        val activity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        waitFor {
+            var clicked=false
+            instrumentation.runOnMainSync { descendants(activity.window.decorView).filterIsInstance<Button>().firstOrNull { it.text.toString()=="Сборка отгрузки" }?.let { it.performClick();clicked=true } }
+            clicked
+        }
+        var view: WebView?=null
+        waitFor { instrumentation.runOnMainSync { view=descendants(activity.window.decorView).filterIsInstance<WebView>().firstOrNull() };view!=null }
+        instrumentation.runOnMainSync { view!!.loadUrl("$base/warehouse?kind=shipment&doc=$id") }
+        waitFor { js(view!!,"!!window.WarehouseMobile && !document.getElementById('document').hidden && !document.getElementById('wh-scan').disabled")=="true" }
+        Thread.sleep(600)
+        return activity to view!!
+    }
+    @Test fun prepareOpticalPilot() {
+        val args=InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("pilotPhase")=="optical")
+        val pair=openTask(args.getString("pilotOrigin")!!,args.getString("pilotDocument")!!)
+        // Test runner exits afterwards. Keep the task displayed for the employee.
+        assertTrue(js(pair.second,"!!window.WarehouseMobile")=="true")
+    }
+    @Test fun persistQueueBeforeForceStop() {
+        val args=InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("pilotPhase")=="persist")
+        val id=args.getString("pilotDocument")!!
+        val raw=String(android.util.Base64.decode(args.getString("pilotCode"),android.util.Base64.NO_WRAP),Charsets.UTF_8)
+        val (activity,view)=openTask(args.getString("pilotOrigin")!!,id)
+        try {
+            instrumentation.targetContext.sendBroadcast(Intent("ru.gistrueapi.warehouse.SCAN").setPackage(instrumentation.targetContext.packageName).putExtra("barcode",raw))
+            waitFor { js(view,"WarehouseMobile.rows.some(r=>r.state==='pending' && r.attempts>0)")=="true" }
+            assertEquals("0",js(view,"Object.keys(localStorage).filter(k=>k.startsWith('warehouse-pending-v1-')).length"))
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
+    @Test fun recoveredQueueRequiresExplicitSelection() {
+        val args=InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("pilotPhase")=="recover")
+        val id=args.getString("pilotDocument")!!
+        val base=args.getString("pilotOrigin")!!
+        val context=instrumentation.targetContext
+        val activity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            Thread.sleep(1200)
+            assertEquals(0,Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length())
+            var clicked=false
+            waitFor { instrumentation.runOnMainSync { descendants(activity.window.decorView).filterIsInstance<Button>().firstOrNull { it.text.toString().startsWith("Продолжить:") && it.text.toString().contains("TEST-NETWORK") }?.let { it.performClick();clicked=true } };clicked }
+            waitFor { Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length()==1 }
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
     @Test fun broadcastToRoomToServerWithoutJavascriptQueue() {
         val args=InstrumentationRegistry.getArguments()
         val base=args.getString("pilotOrigin")
-        assumeTrue(base!=null)
+        assumeTrue(base!=null && args.getString("pilotPhase")==null)
         val id=args.getString("pilotDocument")!!
         val raw=String(android.util.Base64.decode(args.getString("pilotCode"),android.util.Base64.NO_WRAP),Charsets.UTF_8)
         val context=instrumentation.targetContext

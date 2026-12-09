@@ -6,8 +6,6 @@ services:
       dockerfile: deploy/home-test/Dockerfile
     init: true
     restart: unless-stopped
-    ports:
-      - "${HOME_BIND_IP:-127.0.0.1}:${HOME_PORT:-8001}:8000"
     environment:
       GIS_ENV: test
       GIS_MODE: mock
@@ -34,9 +32,26 @@ services:
       timeout: 6s
       retries: 5
       start_period: 30s
+  ingress:
+    image: nginxinc/nginx-unprivileged:1.28.0-alpine
+    restart: unless-stopped
+    user: "101:101"
+    ports:
+      - "${HOME_BIND_IP:-127.0.0.1}:${HOME_PORT:-8001}:8080"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [entry, isolated]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
 volumes:
   home-test-data:
     name: gis-home-test-data
 networks:
+  entry: {}
   isolated:
     internal: true
