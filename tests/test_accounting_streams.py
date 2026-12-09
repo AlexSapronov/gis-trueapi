@@ -372,3 +372,49 @@ async def test_failed_forced_full_preserves_checkpoint_and_published_files(tmp_p
     assert await inventory.run()
     delta=next(r for r in inventory.status()['runs'] if r['id']!=first['id'])
     assert not delta['full'] and delta['inventory_count']==0
+
+
+@pytest.mark.asyncio
+async def test_bcib_excludes_removed_scans_and_deleted_shipments(tmp_path,store,svc,monkeypatch):
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    wrong=document(store);invoice(store,wrong,'111')
+    right=document(store);invoice(store,right,'222')
+    deleted=document(store);invoice(store,deleted,'333')
+    scan_entry=scan(store,wrong,ki('moved'),quantity=100)
+    store.delete_scan(wrong['id'],scan_entry['id'])
+    scan(store,right,ki('moved'),quantity=25)
+    scan(store,deleted,ki('deleted-document'),quantity=50)
+    current=store.get(deleted['id'])
+    store.delete(deleted['id'],current['version'],current['revision'])
+    with store.connection(True) as c:
+        c.execute("UPDATE warehouse_documents SET status='completed',shipped_at=?,worker_hidden_at=? WHERE id=?",
+                  (NOW.isoformat(),NOW.isoformat(),right['id']))
+    e=exchange(tmp_path,store,svc)
+    assert await e.streams['scans'].run()
+    run=e.status()['runs'][0]
+    root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
+    assert root.attrib['Count']=='1'
+    assert [(x.findtext('InvoiceId'),x.findtext('Code'),x.findtext('QuantityInPack')) for x in root]==[
+        ('222',ki('moved'),'25')]
+
+
+@pytest.mark.asyncio
+async def test_bcib_split_source_is_excluded_until_actually_rescanned(tmp_path,store,svc,monkeypatch):
+    monkeypatch.setattr(module,'utc_now',lambda:NOW)
+    d=document(store);invoice(store,d,'444')
+    source=scan(store,d,ki('split-source'),quantity=100)
+    store.create_split(d['id'],source['id'],'split-req',[40],
+                       {'id':'split-batch','state':'ordering','expected_codes':[]})
+    e=exchange(tmp_path,store,svc)
+    assert await e.streams['scans'].run()
+    run=e.status()['runs'][0]
+    root=ET.parse(e.file(run['id'],'scans.xml')).getroot()
+    assert root.attrib['Count']=='0'
+    split=store.get(d['id'])['splits'][0]
+    store.update_split(d['id'],split['id'],{'state':'done','expected_codes':[]})
+    scan(store,d,ki('split-source'),quantity=60)
+    scan(store,d,ki('split-child'),quantity=40)
+    actual,warnings=await module.collect_scans(store,NOW)
+    assert {x['Code']:x['QuantityInPack'] for x in actual}=={
+        ki('split-source'):60,ki('split-child'):40}
+    assert all(x['InvoiceId']=='444' for x in actual) and not warnings

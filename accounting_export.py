@@ -95,20 +95,23 @@ def declaration(info):
     return str(numbers or '')
 
 
-def local_snapshot(store, include_parents=True, since=None, shipments_only=False):
-    """All scan occurrences, including removed source codes and completed documents."""
+def local_snapshot(store, include_parents=True, since=None, shipments_only=False, active_only=False):
+    """Retain history for inventory; BCIB uses only current scan membership."""
     with store.connection() as c:
-        documents = {r['id']: dict(r) for r in c.execute('''SELECT d.id,d.org_inn,d.recipient_inn,d.kind,s.invoice_id
+        documents = {r['id']: dict(r) for r in c.execute('''SELECT d.id,d.org_inn,d.recipient_inn,d.kind,d.deleted_at,s.invoice_id
             FROM warehouse_documents d LEFT JOIN warehouse_shipment_sources s ON s.document_id=d.id''')}
         scans = {}
-        for event in c.execute("""SELECT document_id,action,details,created_at FROM warehouse_events
-                WHERE action IN ('scan_added','scan_removed','scan_removed_for_gtd_split') ORDER BY id"""):
-            record = json.loads(event['details'])
-            if event['action'] == 'scan_removed_for_gtd_split':
-                record = record.get('scan', {})
-            if record.get('id'):
-                scans.setdefault(record['id'], {}).update(record, document_id=event['document_id'])
+        if not active_only:
+            for event in c.execute("""SELECT document_id,action,details,created_at FROM warehouse_events
+                    WHERE action IN ('scan_added','scan_removed','scan_removed_for_gtd_split') ORDER BY id"""):
+                record = json.loads(event['details'])
+                if event['action'] == 'scan_removed_for_gtd_split':
+                    record = record.get('scan', {})
+                if record.get('id'):
+                    scans.setdefault(record['id'], {}).update(record, document_id=event['document_id'])
+        active_ids = set()
         for row in c.execute('SELECT * FROM warehouse_scans'):
+            active_ids.add(row['id'])
             scans.setdefault(row['id'], {}).update(dict(row))
         evidence = {}
         quantities = {}
@@ -155,6 +158,9 @@ def local_snapshot(store, include_parents=True, since=None, shipments_only=False
             doc = documents.get(scan.get('document_id'))
             if not doc or (shipments_only and doc['kind'] != 'shipment'):
                 continue
+            active_scan = scan_id in active_ids and not doc['deleted_at']
+            if active_only and not active_scan:
+                continue
             if since and scan.get('scanned_at', '') < since.isoformat():
                 continue
             code = code38(scan.get('full_code') or scan.get('raw_code') or scan.get('cis'))
@@ -167,6 +173,7 @@ def local_snapshot(store, include_parents=True, since=None, shipments_only=False
             records.append(dict(code=code, quantity=quantity, pn=pn, info=info,
                 status=info.get('status') or detail.get('status') or api.get('status'),
                 org_inn=doc['org_inn'], recipient_inn=doc['recipient_inn'], kind=doc['kind'],
+                active_scan=active_scan,
                 invoice_id=doc['invoice_id'] or '', scanned_at=scan.get('scanned_at') or '',
                 checked_at=evidence.get(scan_id, ('', {}))[0]))
         return records, parent
@@ -331,7 +338,7 @@ def recent_scan_rows(scans, now, infos=None):
     infos = infos or {}
     cutoff = now - timedelta(days=3)
     for scan in scans:
-        if scan['kind'] != 'shipment':
+        if scan['kind'] != 'shipment' or not scan['active_scan']:
             continue
         try:
             scanned = datetime.fromisoformat(scan['scanned_at'].replace('Z', '+00:00'))
@@ -350,7 +357,8 @@ def recent_scan_rows(scans, now, infos=None):
 
 
 async def collect_scans(store, now):
-    scans, _ = await asyncio.to_thread(local_snapshot, store, False, now - timedelta(days=3), True)
+    scans, _ = await asyncio.to_thread(local_snapshot, store, include_parents=False,
+                                       since=now - timedelta(days=3), shipments_only=True, active_only=True)
     return recent_scan_rows(scans, now)
 
 
