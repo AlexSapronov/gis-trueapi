@@ -293,7 +293,7 @@ async def test_warehouse_only_reload_preserves_last_valid_accounting_association
     doc_id, values = imported(store)
     await ready(store, svc, doc_id)
     report = import_bulk(store, excel(row(quantity=100)))
-    assert not report['results'][0]['accounting_links']
+    assert report['results'][0]['accounting_links'][0]['number'] == 'BUH-1'
     assert store.get(doc_id)['warehouse_state'] == 'packing_ready'
     rows, problems = table(enrich_invoices(store, source(values)))
     assert len(rows) == 3 and len(problems) == 1
