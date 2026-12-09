@@ -84,7 +84,7 @@ def seed():
                               ('ready' if number.endswith('SPLIT') else 'pending', doc_id))
                     if number.endswith('SPLIT'):
                         for pos, quantity in enumerate((40, 60)):
-                            c.execute('INSERT INTO warehouse_gtd_rows VALUES (?,?,?,?,?,?,?,?,?)',
+                            c.execute('INSERT INTO warehouse_gtd_rows VALUES (?,?,?,?,?,?,?,?)',
                                       (doc_id, pos, 'TEST-GOOD', GTIN, quantity, f'TEST-GTD-{pos}', 'TEST', pos + 1))
                 c.execute('INSERT INTO home_test_seed VALUES (?,?)', (number, doc_id))
         manifest.append(dict(number=number, document_id=doc_id, operation='receipt' if kind=='pn' else kind,

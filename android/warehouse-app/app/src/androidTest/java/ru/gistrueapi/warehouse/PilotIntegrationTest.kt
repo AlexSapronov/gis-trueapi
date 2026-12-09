@@ -1,0 +1,67 @@
+package ru.gistrueapi.warehouse
+
+import android.content.Intent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.Button
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Optional real backend test. CI still runs Room/outcome tests without a backend. */
+@RunWith(AndroidJUnit4::class)
+class PilotIntegrationTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private fun descendants(view: View): List<View> = listOf(view) +
+        if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
+    private fun waitFor(condition: () -> Boolean) {
+        val until=System.currentTimeMillis()+30000
+        while(System.currentTimeMillis()<until) { if(condition()) return; Thread.sleep(150) }
+        fail("Pilot condition timed out")
+    }
+    private fun js(view: WebView, expression: String): String {
+        val latch=CountDownLatch(1); var result=""
+        instrumentation.runOnMainSync { view.evaluateJavascript(expression) { result=it;latch.countDown() } }
+        assertTrue(latch.await(5,TimeUnit.SECONDS));return result
+    }
+    @Test fun broadcastToRoomToServerWithoutJavascriptQueue() {
+        val args=InstrumentationRegistry.getArguments()
+        val base=args.getString("pilotOrigin")
+        assumeTrue(base!=null)
+        val id=args.getString("pilotDocument")!!
+        val raw=String(android.util.Base64.decode(args.getString("pilotCode"),android.util.Base64.NO_WRAP),Charsets.UTF_8)
+        val context=instrumentation.targetContext
+        context.getSharedPreferences("installation",0).edit().putString("origin",base).putString("channel","broadcast")
+            .putString("name","ПИЛОТ S55").putString("action","ru.gistrueapi.warehouse.SCAN").putString("extra","barcode").commit()
+        val activity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            waitFor {
+                var clicked=false
+                instrumentation.runOnMainSync { descendants(activity.window.decorView).filterIsInstance<Button>().firstOrNull { it.text.toString()=="Сборка отгрузки" }?.let { it.performClick();clicked=true } }
+                clicked
+            }
+            var view: WebView?=null
+            waitFor { instrumentation.runOnMainSync { view=descendants(activity.window.decorView).filterIsInstance<WebView>().firstOrNull() };view!=null }
+            instrumentation.runOnMainSync { view!!.loadUrl("$base/warehouse?kind=shipment&doc=$id") }
+            waitFor { js(view!!,"!!window.WarehouseMobile && !document.getElementById('document').hidden && !document.getElementById('wh-scan').disabled")=="true" }
+            Thread.sleep(600)
+            context.sendBroadcast(Intent("ru.gistrueapi.warehouse.SCAN").setPackage(context.packageName).putExtra("barcode",raw))
+            waitFor { Api(base!!,"pilot-test").json("/api/warehouse/documents/$id").body.optJSONArray("scans")?.length()==1 }
+            val data=Api(base!!,"pilot-test").json("/api/warehouse/documents/$id").body
+            assertEquals(raw,data.getJSONArray("scans").getJSONObject(0).getString("raw_code"))
+            assertEquals("0",js(view!!,"Object.keys(localStorage).filter(k=>k.startsWith('warehouse-pending-v1-')).length"))
+            // A deliberate repeated scan is delivered again and is a server duplicate.
+            Thread.sleep(2000)
+            context.sendBroadcast(Intent("ru.gistrueapi.warehouse.SCAN").setPackage(context.packageName).putExtra("barcode",raw))
+            waitFor { js(view!!,"WarehouseMobile.rows.some(r=>r.state==='duplicate')")=="true" }
+            assertEquals(1,Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length())
+        } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
+}

@@ -106,6 +106,9 @@
     }
   }
   async function download(path, fallback, options) {
+    if (mobile && fallback.endsWith('.pdf') && !options) {
+      mobile.post('download',{url:new URL(path,location.origin).href}); return;
+    }
     const r = await request(path, options), blob = await r.blob();
     let filename = fallback;
     const m = /filename\*=UTF-8''(.+)/.exec(r.headers.get('Content-Disposition') || '');

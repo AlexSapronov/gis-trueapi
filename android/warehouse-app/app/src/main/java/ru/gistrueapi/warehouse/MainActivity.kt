@@ -327,7 +327,9 @@ class MainActivity : Activity() {
                         while (true) { val n = input.read(buf); if (n < 0) break; total += n; check(total <= 25*1024*1024); out.write(buf, 0, n) }
                     } }
                 } finally { c.disconnect() }
-                check(file.inputStream().use { String(it.readNBytes(5), Charsets.US_ASCII) } == "%PDF-")
+                check(java.io.DataInputStream(file.inputStream()).use { input ->
+                    val header = ByteArray(5); input.readFully(header); String(header, Charsets.US_ASCII)
+                } == "%PDF-")
                 runOnUiThread {
                     val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
                     val intent = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri)
