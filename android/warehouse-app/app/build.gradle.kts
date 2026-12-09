@@ -47,8 +47,10 @@ android {
         getByName("debug") { applicationIdSuffix = ".dev" }
         getByName("release") { isMinifyEnabled = false }
     }
-    productFlavors.getByName("homeTest").signingConfig = signingConfigs.getByName("testPilot")
-    productFlavors.getByName("office").signingConfig = signingConfigs.getByName("officeRelease")
+    if (System.getenv("WAREHOUSE_TEST_KEYSTORE") != null)
+        productFlavors.getByName("homeTest").signingConfig = signingConfigs.getByName("testPilot")
+    if (System.getenv("WAREHOUSE_OFFICE_KEYSTORE") != null)
+        productFlavors.getByName("office").signingConfig = signingConfigs.getByName("officeRelease")
     buildFeatures { buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

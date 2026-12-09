@@ -5,6 +5,7 @@ from config import settings
 from mockclient import MockTrueApiClient
 from trueapi import TrueApiError
 from models import ErrorCategory
+from local_work import run_local
 
 
 class HomeTestClient(MockTrueApiClient):
@@ -19,8 +20,48 @@ class HomeTestClient(MockTrueApiClient):
             if faults.get('unavailable'):
                 raise TrueApiError(ErrorCategory.API_UNAVAILABLE, 'ТЕСТ: проверка временно недоступна')
         records = await super().info(cises, token)
+        return await run_local(self._division_state, cises, records)
+
+    def _division_state(self, cises, records):
         for cis, record in zip(cises, records):
+            # Reconcile demo division results from the same durable database.
+            # This branch is exclusive to test/mock, not a warehouse-rule override.
+            import sqlite3
+            gtin, serial = self._split(cis)
+            identity = '01' + gtin + '21' + serial if gtin else ''
+            if settings.warehouse_db.exists():
+                with sqlite3.connect(settings.warehouse_db) as c:
+                    c.row_factory = sqlite3.Row
+                    exists = c.execute("SELECT 1 FROM sqlite_master WHERE name='division_operations'").fetchone()
+                    if exists:
+                        issued = c.execute('SELECT quantity,state,pn FROM division_operations WHERE substr(new_code,1,38)=?', (identity,)).fetchone()
+                        if issued:
+                            record['cisInfo'].update(quantityInPack=issued['quantity'],
+                                status='INTRODUCED' if issued['state']=='done' else 'EMITTED',
+                                ownerInn='0000000001', ownerName='ТЕСТ · организация 1')
+                        else:
+                            done=c.execute("SELECT COALESCE(SUM(quantity),0) FROM division_operations WHERE source=? AND state='done'", (identity,)).fetchone()[0]
+                            record['cisInfo']['quantityInPack'] -= done
             if 'WRONGOWNER' in cis:
                 record['cisInfo'].update(ownerInn='0000000002', ownerName='ТЕСТ · другой владелец')
         return records
+
+
+def install_demo_signer(division):
+    """Drive existing demo protocol with a non-cryptographic 'demo' signature."""
+    if settings.environment != 'test' or not settings.is_mock or division.settings.mode != 'demo':
+        raise RuntimeError('Demo signer is restricted to home test/mock/demo')
+    advance = division.advance_once
+    lock = asyncio.Lock()
+    async def advance_test():
+        if settings.environment != 'test' or not settings.is_mock or division.settings.mode != 'demo':
+            raise RuntimeError('Demo signer outside home test')
+        async with lock:
+            await advance()
+            jobs = await run_local(division.store.all,
+                "SELECT id FROM division_jobs WHERE state='prepared' AND kind IN ('order','report')")
+            for job in jobs:
+                await division.service.submit(job['id'], 'demo')
+            await advance()
+    division.advance_once = advance_test
 

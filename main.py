@@ -273,6 +273,9 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 # One process, one warehouse database and the existing GIS signer endpoints.
 division = DivisionBackend(warehouse, svc.tokens, settings.mode)
+if settings.environment == 'test':
+    from home_test_mock import install_demo_signer
+    install_demo_signer(division)
 svc.division = division
 
 from warehouse_coordinator import WarehouseCoordinator
