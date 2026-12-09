@@ -27,6 +27,12 @@ class WarehouseCoordinator:
         self.task: asyncio.Task[None] | None = None
         self.running: dict[str, asyncio.Task[None]] = {}
         self.last_attempt: dict[str, datetime] = {}
+        self.initialized = False
+
+    async def initialize(self) -> None:
+        if not self.initialized:
+            await run_local(self.store_getter().background.recover)
+            self.initialized = True
 
     def start(self) -> None:
         if not self.task or self.task.done():
@@ -42,6 +48,7 @@ class WarehouseCoordinator:
         for task in pending:task.cancel()
         if pending:await asyncio.gather(*pending,return_exceptions=True)
         self.running.clear()
+        self.initialized = False
 
     @timed_async('warehouse.coordinate', id_arg=1)
     async def process(self, document_id: str) -> None:
@@ -102,7 +109,7 @@ class WarehouseCoordinator:
             self.running[key]=asyncio.create_task(self.process(key))
 
     async def _loop(self) -> None:
-        await run_local(self.store_getter().background.recover)
+        await self.initialize()
         while True:
             try:await self.tick()
             except Exception:safe_failure(logging.getLogger(__name__), 'Warehouse coordinator failed')

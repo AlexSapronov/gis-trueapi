@@ -50,6 +50,9 @@ async def lifespan(app: FastAPI):
             (paper_withdrawals, paper_withdrawals.aclose),
         ):
             stack.push_async_callback(close)
+            initialize = getattr(component, 'initialize', None)
+            if initialize is not None:
+                await initialize()
             component.start()
         yield
 

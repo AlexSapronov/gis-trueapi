@@ -53,3 +53,34 @@ async def test_lifespan_cleans_up_partial_start(monkeypatch, fail_at):
         started = fail_at + 1
     assert [i for event, i in events if event == 'start'] == list(range(started))
     assert [i for event, i in events if event == 'close'] == list(reversed(range(started))) + [-1]
+
+
+@pytest.mark.parametrize('fail_recovery', [False, True])
+async def test_recovery_is_awaited_before_start_and_failures_close_resources(monkeypatch, fail_recovery):
+    events = []
+    def component(index):
+        async def initialize():
+            import asyncio
+            await asyncio.sleep(0)
+            events.append(('initialize', index))
+            if fail_recovery and index == 1:
+                raise RuntimeError('recovery failed')
+        def start():
+            assert ('initialize', index) in events
+            events.append(('start', index))
+        async def close():
+            events.append(('close', index))
+        return SimpleNamespace(initialize=initialize, start=start, close=close, aclose=close)
+    for i, name in enumerate(('division','warehouse_coordinator','accounting_exporter','paper_withdrawals')):
+        monkeypatch.setattr(main, name, component(i))
+    monkeypatch.setattr(main, 'svc', component(-1))
+    async def run():
+        async with main.lifespan(main.app):
+            assert events == [(event, i) for i in range(4) for event in ('initialize','start')]
+    if fail_recovery:
+        with pytest.raises(RuntimeError, match='recovery failed'):
+            await run()
+        assert [i for event, i in events if event == 'start'] == [0]
+        assert [i for event, i in events if event == 'close'] == [1, 0, -1]
+    else:
+        await run()

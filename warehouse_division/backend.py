@@ -68,6 +68,13 @@ class DivisionBackend:
         self.service=Service(self.settings,self.store,SharedGateway(self.settings,self.store,tokens,transport))
         self.lock=asyncio.Lock()
         self.task=None
+        self.initialized=False
+
+    async def initialize(self):
+        async with self.lock:
+            if not self.initialized:
+                await run_local(self.service.recover_interrupted)
+                self.initialized=True
 
     @property
     def enabled(self):
@@ -79,6 +86,7 @@ class DivisionBackend:
             try: await self.task
             except asyncio.CancelledError: pass
             self.task=None
+        self.initialized=False
 
     def start(self):
         if not self.task or self.task.done():
@@ -337,7 +345,7 @@ class DivisionBackend:
                     safe_failure(logging.getLogger(__name__), 'Division status update failed: %s',batch['id'])
 
     async def _worker(self):
-        await run_local(self.service.recover_interrupted)
+        await self.initialize()
         while True:
             try:await self.advance_once()
             except Exception:safe_failure(logging.getLogger(__name__), 'Division worker failed')

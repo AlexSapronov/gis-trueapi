@@ -419,6 +419,7 @@ class PaperWithdrawals:
         self.enabled_getter = enabled_getter
         self.task = None
         self.guard = asyncio.Lock()
+        self.initialized = False
 
     def view(self, document_id):
         store = self.store_getter()
@@ -716,12 +717,18 @@ class PaperWithdrawals:
         if job: await self.poll(job['id'])
         return (await run_local(self.view, document_id))
 
+    async def initialize(self):
+        async with self.guard:
+            if not self.initialized:
+                await run_local(self._recover_dispatches)
+                self.initialized = True
+
     def start(self):
         if not self.task or self.task.done(): self.task = asyncio.create_task(self.worker())
 
     async def worker(self):
         # A previous process may have dispatched before it stopped. Never replay.
-        await run_local(self._recover_dispatches)
+        await self.initialize()
         while True:
             ids = await run_local(self._pending_dispatches)
             for job_id in ids:
@@ -735,3 +742,4 @@ class PaperWithdrawals:
             try: await self.task
             except asyncio.CancelledError: pass
             self.task = None
+        self.initialized = False
