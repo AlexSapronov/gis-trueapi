@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 import sys
 import time
 from collections.abc import Callable, Coroutine
@@ -21,6 +22,8 @@ def timed_async(name: str, *, id_arg: int | None = None) -> Callable[[Callable[P
         async def measured(*args: P.args, **kwargs: P.kwargs) -> T:
             # Only explicitly selected internal document/job IDs are allowed here.
             identifier = str(args[id_arg]) if id_arg is not None and len(args) > id_arg else operation_id.get()
+            if identifier != '-' and not re.fullmatch(r'[0-9a-f]{32}|[0-9a-fA-F-]{36}', identifier):
+                identifier = '[invalid-id]'
             token = operation_id.set(identifier)
             started = time.perf_counter()
             outcome = 'ok'

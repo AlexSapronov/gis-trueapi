@@ -33,6 +33,11 @@ jobs:
         run: |
           python -m pytest -q
 
+      - name: Check types in refactored modules
+        run: |
+          pip install -r requirements-typecheck.txt
+          python -m mypy
+
       - name: Run Node.js unit tests
         run: |
           node --test tests/*.test.cjs
@@ -56,6 +61,7 @@ jobs:
           python tests/browser_warehouse_stages.py
           python tests/browser_warehouse_pending.py
           python tests/browser_warehouse_readiness.py
+          python tests/browser_warehouse_pagination.py
           python tests/browser_warehouse_flow.py
           python tests/browser_pn_receipt.py
           python tests/browser_shipment_pn_memory.py

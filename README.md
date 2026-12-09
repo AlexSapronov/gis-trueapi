@@ -28,7 +28,7 @@ cd gis-trueapi
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-lock.txt
 cp .env.example .env
-.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 Откройте `http://127.0.0.1:8000`. По умолчанию используется `GIS_MODE=mock`. Для административного входа задайте в `.env` собственный случайный `ADMIN_KEY` и перезапустите приложение. Для live настройте фактические организации, `GIS_MODE=live` и авторизацию каждой организации по инструкции эксплуатации. Примеры ИНН в `.env.example` вымышлены.
@@ -121,3 +121,15 @@ node --check static/app.js
 (московское время). Поля XML сохранены.
 
 Образцы без бухгалтерской накладной и ЭДО: [пакетный вывод](docs/SAMPLE_SHIPMENTS.md).
+
+
+### Архитектура и однопроцессный запуск
+
+На одну складскую БД запускается **ровно один веб-процесс** (`--workers 1`).
+Несколько uvicorn/gunicorn workers и две копии приложения с общей БД
+не поддерживаются: часть блокировок и координатор действуют внутри процесса.
+[Описание компонентов, API пагинации, восстановления, замеров и порядка обновления](docs/refactoring/architecture.md).
+
+Типы переработанных модулей: `pip install -r requirements-typecheck.txt && python -m mypy`.
+Для диагностических длительностей: `--no-access-log --log-config deploy/logging.json`;
+логи операций содержат внутренние ID и длительности, без КМ/подписей/токенов.

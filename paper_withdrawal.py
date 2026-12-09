@@ -375,7 +375,7 @@ class PaperWithdrawals:
             state = db.execute('SELECT state FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()[0]
         return state
 
-    def _claim_dispatch(self, body, current_manifest, doc, job_id, manifest, original, result, row, store):
+    def _claim_dispatch(self, job_id, manifest, original, result, row, store):
         with store.connection(True) as db:
             current = db.execute('SELECT state,lease,lease_until FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
             if current['state'] != 'leased' or current['lease'] != result.lease or current['lease_until'] < time.time():
@@ -390,7 +390,6 @@ class PaperWithdrawals:
             doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
             if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
                 raise WarehouseError('Данные отгрузки или бухгалтерской накладной изменились',409)
-        return body, current_manifest, doc
 
     def _read_signer_job(self, job_id, result, store):
         with store.connection() as db:
@@ -602,16 +601,28 @@ class PaperWithdrawals:
                        (state,error[:4000],remote_id,now(),job_id))
             if release: db.execute('DELETE FROM paper_withdrawal_codes WHERE job_id=?',(job_id,))
 
+    def _interrupt_dispatch(self, job_id):
+        # Cancellation may arrive after the accepted checkpoint was committed.
+        # Preserve a known outcome and its remote ID; only unresolved sending
+        # becomes unknown and keeps its reservations.
+        with self.store_getter().connection(True) as db:
+            db.execute("""UPDATE paper_withdrawals SET state='unknown',error=?,updated_at=?
+                WHERE id=? AND state='sending'""",
+                ('Ответ на отправку не получен или неоднозначен. Автоматический повтор запрещён.', now(), job_id))
+
     async def signer_result(self, result):
         async with self.guard:
             store = self.store_getter(); job_id = result.id.removeprefix('withdrawal:')
             row = await run_local(self._read_signer_job, job_id, result, store)
             original = json.loads(row['body']); manifest = json.loads(row['manifest'])
             try:
-                body, current_manifest, doc = await run_local(self._validate_signed_plan, manifest, original, row, store)
+                await run_local(self._validate_signed_plan, manifest, original, row, store)
                 await self.fresh(manifest,original['inn'])
                 token = self.service_getter()._org_token(original['inn'])
-                await run_local(self._claim_dispatch, body, current_manifest, doc, job_id, manifest, original, result, row, store)
+                await run_local(self._claim_dispatch, job_id, manifest, original, result, row, store)
+            except asyncio.CancelledError:
+                await run_local(self._interrupt_dispatch, job_id)
+                raise
             except Exception as exc:
                 state = await run_local(self._read_dispatch_state, job_id, store)
                 if state in ('queued','leased'):
@@ -630,7 +641,7 @@ class PaperWithdrawals:
                     remote_id = receipt_document_id(response)
                     (await run_local(self.update, job_id,'accepted',remote_id=remote_id))
             except BaseException as exc:
-                (await run_local(self.update, job_id,'unknown','Ответ на отправку не получен или неоднозначен. Проверьте ЛК ЧЗ; автоматический повтор запрещён.'))
+                await run_local(self._interrupt_dispatch, job_id)
                 if not isinstance(exc,Exception): raise
             return dict(id=result.id,state=(await run_local(self.view, row['document_id']))['job']['state'])
 

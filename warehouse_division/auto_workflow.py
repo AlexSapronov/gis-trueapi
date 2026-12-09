@@ -1,5 +1,6 @@
 """Employee-selected split: report and introduce codes before offering labels."""
 from local_work import run_local
+from operation_diagnostics import safe_failure
 import json
 import logging
 from .codes import parse, with_quantity, GS
@@ -50,7 +51,7 @@ async def advance_before_print(store, service, row, update):
                 try:
                     job = await service.poll_report(job_id)
                 except Exception:
-                    logging.exception('Report check failed: %s', job_id)
+                    safe_failure(logging.getLogger(__name__), 'Report check failed: %s', job_id)
             jobs.append(job)
         if jobs and all(j['state'] == 'done' for j in jobs):
             (await run_local(update, batch_id,state='introducing',error=None))

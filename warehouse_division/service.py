@@ -28,7 +28,7 @@ class Service:
 
     def _mark_codes_unknown(self, exc, op_id):
         with self.store.transaction() as db:
-            db.execute("UPDATE division_operations SET state='codes_unknown',error=?,updated=? WHERE id=?", (str(exc), now(), op_id))
+            db.execute("UPDATE division_operations SET state='codes_unknown',error=?,updated=? WHERE id=? AND state='codes_fetching'", (str(exc), now(), op_id))
 
     def _save_received_code(self, new_code, op_id, result):
         with self.store.transaction() as db:
@@ -89,7 +89,7 @@ class Service:
             if available < 1:
                 raise ValueError('Недостаточный остаток после разделений')
 
-    def _reserve_division(self, code, existing, fingerprint, info, op_id, order, quantity, request_id):
+    def _reserve_division(self, code, fingerprint, info, op_id, order, quantity, request_id):
         with self.store.transaction() as db:
             existing = db.execute('SELECT id,fingerprint FROM division_operations WHERE request_id=?', (request_id,)).fetchone()
             if existing:
@@ -221,7 +221,7 @@ class Service:
         # Optional for global-range GTINs whose cards require owner identification.
         if org.get('producer_inn'):
             order['products'][0]['attributes'] = {'producer': org['producer_inn']}
-        op_id = await run_local(self._reserve_division, code, existing, fingerprint, info, op_id, order, quantity, request_id)
+        op_id = await run_local(self._reserve_division, code, fingerprint, info, op_id, order, quantity, request_id)
         return (await run_local(self.operation, op_id))
 
     async def _validate_sources(self, ops):
@@ -401,9 +401,9 @@ class Service:
         if result[0].get('bufferStatus') != 'ACTIVE' or result[0].get('availableCodes', 0) < 1:
             return op
         # GET /codes consumes the buffer. Claim it durably; never retry blindly.
-        if not await run_local(self._claim_codes, op_id):
-            return await run_local(self.operation, op_id)
         try:
+            if not await run_local(self._claim_codes, op_id):
+                return await run_local(self.operation, op_id)
             result = await self.gateway.oms(op['inn'], '/api/v3/codes', {'orderId': op['order_id'], 'gtin': op['gtin'], 'quantity': 1})
             codes = result.get('codes', [])
             if len(codes) != 1 or parse(codes[0]).gtin != op['gtin'] or not result.get('blockId'):
@@ -411,6 +411,9 @@ class Service:
             new_code = with_quantity(codes[0], op['quantity'])
             # Persist raw issued code even if a later PDF generation fails.
             await run_local(self._save_received_code, new_code, op_id, result)
+        except asyncio.CancelledError:
+            await run_local(self._mark_codes_unknown, ValueError('Code retrieval interrupted; automatic replay blocked'), op_id)
+            raise
         except (RemoteError, ValueError) as exc:
             await run_local(self._mark_codes_unknown, exc, op_id)
             raise

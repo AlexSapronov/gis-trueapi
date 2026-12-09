@@ -1,28 +1,38 @@
 """Debounced bulk verification; never selects a split source for the employee."""
+from __future__ import annotations
+
 from local_work import run_local
 import asyncio
 import logging
+from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING
 from operation_diagnostics import timed_async, safe_failure
 from warehouse_service import check_document, refresh_gtd_splits, split_needs_refresh
 from warehouse_status import timestamp, utc_now, attention_blocked
 from warehouse_store import WarehouseError
 
+if TYPE_CHECKING:
+    from warehouse_store import WarehouseStore
+    from service import Service
+
 
 class WarehouseCoordinator:
-    def __init__(self, store_getter, service_getter, quiet_seconds=3, poll_seconds=5):
+    def __init__(self, store_getter: Callable[[], WarehouseStore], service_getter: Callable[[], Service],
+                 quiet_seconds: float = 3, poll_seconds: float = 5) -> None:
         self.store_getter=store_getter
         self.service_getter=service_getter
         self.quiet_seconds=quiet_seconds
         self.poll_seconds=poll_seconds
-        self.task=None
-        self.running={}
-        self.last_attempt={}
+        self.task: asyncio.Task[None] | None = None
+        self.running: dict[str, asyncio.Task[None]] = {}
+        self.last_attempt: dict[str, datetime] = {}
 
-    def start(self):
+    def start(self) -> None:
         if not self.task or self.task.done():
             self.task=asyncio.create_task(self._loop())
 
-    async def close(self):
+    async def close(self) -> None:
         if self.task:
             self.task.cancel()
             try:await self.task
@@ -34,7 +44,7 @@ class WarehouseCoordinator:
         self.running.clear()
 
     @timed_async('warehouse.coordinate', id_arg=1)
-    async def process(self, document_id):
+    async def process(self, document_id: str) -> None:
         store,service=self.store_getter(),self.service_getter()
         state, error = 'done', ''
         await run_local(store.background.begin, document_id)
@@ -70,7 +80,7 @@ class WarehouseCoordinator:
         finally:
             await run_local(store.background.finish, document_id, state, error)
 
-    async def tick(self):
+    async def tick(self) -> None:
         self.running={key:task for key,task in self.running.items() if not task.done()}
         now=utc_now()
         store=self.store_getter()
@@ -91,7 +101,7 @@ class WarehouseCoordinator:
             self.last_attempt[key]=now
             self.running[key]=asyncio.create_task(self.process(key))
 
-    async def _loop(self):
+    async def _loop(self) -> None:
         await run_local(self.store_getter().background.recover)
         while True:
             try:await self.tick()

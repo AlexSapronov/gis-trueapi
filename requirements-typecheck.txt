@@ -1,0 +1,2 @@
+# Scoped checks; production dependencies remain unchanged.
+mypy==2.4.1
