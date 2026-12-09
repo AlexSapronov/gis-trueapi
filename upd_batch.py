@@ -146,14 +146,13 @@ def analyse(store,content,manual_ids=None):
     with store.connection() as c:
         documents=[store._snapshot(c,row['id'],include_deleted=True) for row in c.execute(
             "SELECT id FROM warehouse_documents WHERE kind='shipment' AND org_inn=? AND recipient_inn=? ORDER BY created_at,id",(seller,buyer))]
-        # Keep the newest nonempty link set matching the current parties/breakdown.
-        reports=[json.loads(r['report']) for r in c.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC')]
+        from shipment_report import latest_accounting_items
+        latest=latest_accounting_items(c)
     linked=defaultdict(list)
-    for report in reports:
-        for item in report['results']:
-            if (item.get('status') in ('created','updated','unchanged') and item.get('accounting_links')
-                    and (item.get('org_inn'),item.get('recipient_inn'))==(seller,buyer)):
-                linked[item.get('document_id')].append(item)
+    for doc_id,item in latest.items():
+        if (item.get('accounting_links')
+                and (item.get('org_inn'),item.get('recipient_inn'))==(seller,buyer)):
+            linked[doc_id].append(item)
     ready=[]
     for doc in documents:
         try:check_source(doc);ready.append(doc)
