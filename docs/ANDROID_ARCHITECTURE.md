@@ -82,6 +82,10 @@ sending возвращается в pending с тем же request UUID и те�
 сохранённый receipt остаётся доступным после закрытия или физической изоляции.
 Fingerprint SHA-256 включает весь JSON, document, operation, version/revision и instance.
 Ключ `(device, request_id)` с другим fingerprint даёт request_id_conflict.
+Отдельный короткий claim закрепляет fingerprint до проверки PN/доступности,
+даже если запрос закончился требованием выбора PN и мутации ещё нет. Пустой
+result в claim не считается успешным receipt. Выбор PN требует нового UUID;
+успешный result заполняется только вместе с мутацией.
 
 `finish` записывает receipt в warehouse_mobile_requests **в том же BEGIN IMMEDIATE**,
 что INSERT скана/PN binding/verification/аудит/версия или запись отклонения.

@@ -7,6 +7,8 @@ import android.webkit.WebView
 import android.widget.Button
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -81,6 +83,31 @@ class PilotIntegrationTest {
             waitFor { instrumentation.runOnMainSync { descendants(activity.window.decorView).filterIsInstance<Button>().firstOrNull { it.text.toString().startsWith("Продолжить:") && it.text.toString().contains("TEST-NETWORK") }?.let { it.performClick();clicked=true } };clicked }
             waitFor { Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length()==1 }
         } finally { instrumentation.runOnMainSync { activity.finish() } }
+    }
+    @Test fun recreatedActivityRebindsOneScanner() {
+        val args=InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("pilotPhase")=="recreate")
+        val base=args.getString("pilotOrigin")!!;val id=args.getString("pilotDocument")!!
+        val raw=String(android.util.Base64.decode(args.getString("pilotCode"),android.util.Base64.NO_WRAP),Charsets.UTF_8)
+        val context=instrumentation.targetContext
+        val number=Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getString("number")
+        val before=Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length()
+        val (old,_)=openTask(base,id)
+        instrumentation.runOnMainSync { old.recreate() }
+        var current: MainActivity?=null
+        waitFor { instrumentation.runOnMainSync { current=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().firstOrNull { it!==old } }; current!=null }
+        try {
+            var clicked=false
+            waitFor { instrumentation.runOnMainSync { descendants(current!!.window.decorView).filterIsInstance<Button>().firstOrNull { it.text.toString().startsWith("Продолжить:") && it.text.toString().contains(number) }?.let { it.performClick();clicked=true } };clicked }
+            var view: WebView?=null
+            waitFor { instrumentation.runOnMainSync { view=descendants(current!!.window.decorView).filterIsInstance<WebView>().firstOrNull() };view!=null }
+            waitFor { js(view!!,"!!window.WarehouseMobile && !document.getElementById('document').hidden && !document.getElementById('wh-scan').disabled")=="true" }
+            Thread.sleep(500)
+            context.sendBroadcast(Intent("ru.gistrueapi.warehouse.SCAN").setPackage(context.packageName).putExtra("barcode",raw))
+            waitFor { Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length()==before+1 }
+            Thread.sleep(700)
+            assertEquals(before+1,Api(base,"pilot-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length())
+        } finally { instrumentation.runOnMainSync { current?.finish() } }
     }
     @Test fun broadcastToRoomToServerWithoutJavascriptQueue() {
         val args=InstrumentationRegistry.getArguments()

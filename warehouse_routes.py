@@ -211,7 +211,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @router.post('/api/warehouse/mobile/scans')
     async def mobile_scan(body: MobileScanBody, request: Request):
-        from warehouse_mobile import prepare, current_scan, begin, finish, ReplayScan
+        from warehouse_mobile import prepare, current_scan, begin, finish, claim, ReplayScan
         store = store_getter()
         try:
             context = await run_local(prepare, store, body, request.headers.get('X-Warehouse-Device', ''))
@@ -226,6 +226,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
                 begin(c, body.document_id)
                 return finish(c, body.document_id, result)
         try:
+            await run_local(claim, store)
             await run_local(preflight)
             await run_local(visible, body.document_id)
             result = await add_warehouse_scan(store, service_getter(), body.document_id, body.code,

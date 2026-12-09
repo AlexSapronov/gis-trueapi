@@ -55,7 +55,8 @@ def begin(c: sqlite3.Connection, document_id: str) -> None:
     if prior:
         if prior['fingerprint'] != request.fingerprint:
             raise WarehouseError('Идентификатор запроса уже использован с другими данными.', 409, 'request_id_conflict')
-        raise ReplayScan(json.loads(prior['result']))
+        if prior['result']:
+            raise ReplayScan(json.loads(prior['result']))
     doc = c.execute('SELECT * FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
     if (not doc or request.document_id != document_id or doc['kind'] != request.operation
             or doc['version'] != request.version or doc['revision'] != request.revision):
@@ -68,10 +69,29 @@ def finish(c: sqlite3.Connection, document_id: str, result: dict[str, Any]) -> d
         return result
     doc = c.execute('SELECT version,revision FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
     result = {**result, 'mobile': {'request_id': request.request_id, 'version': doc['version'], 'revision': doc['revision']}}
-    c.execute('INSERT INTO warehouse_mobile_requests VALUES (?,?,?,?,?)',
+    c.execute('''INSERT INTO warehouse_mobile_requests VALUES (?,?,?,?,?)
+              ON CONFLICT(device,request_id) DO UPDATE SET result=excluded.result''',
               (request.device, request.request_id, request.fingerprint, document_id,
                json.dumps(result, ensure_ascii=False)))
     return result
+
+
+def claim(store):
+    """Pin fingerprint even when PN selection or validation returns no mutation."""
+    request = current_scan.get()
+    if request is None:
+        return
+    with store.connection(True) as c:
+        prior=c.execute('SELECT * FROM warehouse_mobile_requests WHERE device=? AND request_id=?',
+                        (request.device,request.request_id)).fetchone()
+        if prior:
+            if prior['fingerprint']!=request.fingerprint:
+                raise WarehouseError('Идентификатор запроса уже использован с другими данными.',409,'request_id_conflict')
+            if prior['result']:
+                raise ReplayScan(json.loads(prior['result']))
+        else:
+            c.execute('INSERT INTO warehouse_mobile_requests VALUES (?,?,?,?,?)',
+                      (request.device,request.request_id,request.fingerprint,request.document_id,''))
 
 
 def prepare(store, body, device):

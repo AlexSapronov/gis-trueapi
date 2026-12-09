@@ -88,7 +88,23 @@ def test_failed_transaction_does_not_save_receipt(client, store, monkeypatch):
     with pytest.raises(RuntimeError):
         send(client, payload)
     with store.connection() as c:
-        assert c.execute('SELECT COUNT(*) FROM warehouse_mobile_requests').fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM warehouse_mobile_requests WHERE result<>''").fetchone()[0] == 0
         assert c.execute('SELECT COUNT(*) FROM warehouse_scans').fetchone()[0] == 0
     monkeypatch.setattr(store, '_event', original)
     assert send(client, payload).status_code == 200
+
+
+def test_pn_changes_need_new_request_uuid_even_after_selection_error(client, store):
+    doc=store.create(dict(kind='receipt',receipt_mode='pn',number='MOBILE-PN',date='2026-12-09',
+                         org_inn='0000000001',org_name='ТЕСТ'),
+                     [dict(gtin='',pn='TEST-PN',pn_source='test',quantity=100)],[])
+    doc=store.start(doc['id'])
+    payload=body(store,doc)
+    first=send(client,payload)
+    assert first.status_code==422 and first.json()['code']=='pn_selection_required'
+    selected={**payload,'pn_line_id':doc['lines'][0]['pn_line_id']}
+    assert send(client,selected).json()['code']=='request_id_conflict'
+    selected['request_id']=str(uuid4())
+    accepted=send(client,selected)
+    assert accepted.status_code==200 and accepted.json()['validated'] is True, accepted.text
+    assert send(client,selected).json()==accepted.json()
