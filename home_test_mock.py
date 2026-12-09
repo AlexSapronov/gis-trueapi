@@ -89,4 +89,3 @@ def install_http_faults(app):
         if fault.get('mode')=='after_commit' and response.status_code==200:
             return JSONResponse({'message':'ТЕСТ: ответ после commit потерян'},status_code=503)
         return response
-
