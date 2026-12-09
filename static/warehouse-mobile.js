@@ -3,7 +3,7 @@
   'use strict';
   if (!window.WarehouseHost || window.top !== window) return;
   const host = window.WarehouseHost;
-  let listeners = {}, current = null;
+  let listeners = {}, current = null, lastContext = null;
   const mobile = window.WarehouseMobile = {
     available: true, device: '', rows: [],
     post(type, data = {}) { host.postMessage(JSON.stringify({v:1,type,data})); },
@@ -11,6 +11,9 @@
     capture(raw) { this.post('enqueue', {raw}); },
     context(document, allowed) {
       current = document;
+      const serialized=JSON.stringify({document,allowed});
+      if(serialized===lastContext)return;
+      lastContext=serialized;
       // Send the existing server snapshot; native never makes business decisions.
       this.post('context', {document,allowed});
     },
@@ -43,7 +46,7 @@
     let m;try {m=JSON.parse(event.data);}catch(_){return;}
     if(m.v!==1)return;
     if(m.type==='hello') {mobile.device=m.device; if(window.WarehouseGuide) WarehouseGuide.device=m.device;}
-    if(m.type==='queue') {mobile.rows=m.rows || [];mobile.render();}
+    if(m.type==='queue') {mobile.rows=m.rows || [];mobile.render();listeners.queueUpdated?.();}
     if(m.type==='lookup') listeners.lookup?.(m.raw);
     if(m.type==='local') listeners.notice?.('Считано устройством. Сохранено локально; подтверждение сервера ещё не получено.');
     if(m.type==='refresh') await listeners.refresh?.();

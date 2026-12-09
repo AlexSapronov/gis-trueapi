@@ -39,6 +39,8 @@ window.WarehouseFlow = {
     }
     function renderStatus() {
       const s=getState(),doc=s.current,input=doc ? $('wh-scan') : $('document-scan');
+      const native=window.WarehouseMobile?.available;
+      const queueCount=native ? window.WarehouseMobile.pending() : s.queue.length;
       const dialog=!!document.querySelector('dialog[open]');
       const offline=$('connection').dataset.state==='offline';
       const blocked=doc && (input.disabled || $('scan-form').hidden);
@@ -46,14 +48,14 @@ window.WarehouseFlow = {
       let text=resolving ? 'Ищем накладную…' : dialog ? 'Завершите действие в окне' : unavailable ? 'Задание недоступно — вернитесь к списку' : doc?.scan_rejection ? 'Скан остановлен: изымите ошибочную упаковку'
         : doc?.packing_allowed ? 'КМ проверены — можно передать в упаковку' : blocked ? doc?.warehouse_status || 'Сканирование пока недоступно'
         : s.queueError ? 'Отправка остановлена — код сохранён на ТСД' : offline ? 'Нет связи — сканы остаются на ТСД'
-        : document.activeElement===input ? doc ? 'Готов к сканированию КМ' : 'Готов к скану накладной' : 'Поле сканирования не в фокусе';
+        : native || document.activeElement===input ? doc ? 'Готов к сканированию КМ' : 'Готов к скану накладной' : 'Поле сканирования не в фокусе';
       $('scanner-state').textContent=text;
       const pendingCheck=doc ? WarehouseGuide.summary(doc).pending : 0;
       const checking=doc?.checking || (s.flushing && doc?.check_on_scan);
-      $('scanner-sync').textContent=`Не сохранено: ${s.queue.length}${checking ? ' · ЧЗ: проверяем' : pendingCheck ? ' · Ожидают проверки: '+pendingCheck : ''}`;
+      $('scanner-sync').textContent=`Не сохранено: ${queueCount}${checking ? ' · ЧЗ: проверяем' : pendingCheck ? ' · Ожидают проверки: '+pendingCheck : ''}`;
       const button=$('scanner-resume');
       const retry=s.queueError && s.queue.length && !doc?.scan_rejection && !doc?.split_locked && !dialog;
-      button.hidden=resolving || dialog || (!retry && (blocked || document.activeElement===input));
+      button.hidden=native || resolving || dialog || (!retry && (blocked || document.activeElement===input));
       button.textContent=retry ? 'Повторить отправку' : 'Продолжить сканирование';
       button.dataset.action=retry ? 'retry' : 'focus';
       $('warehouse-live-status').dataset.state=s.queueError || doc?.scan_rejection ? 'error' : offline || pendingCheck || s.queue.length ? 'pending' : 'ready';

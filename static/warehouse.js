@@ -801,12 +801,13 @@
   }
   function syncMobileContext() {
     if (!mobile) return;
-    mobile.context(current, !!current && current.status==='active' && !input.disabled
+    mobile.context(current ? {...current,mobile_instruction:$('scanner-state')?.textContent || '',mobile_progress:WarehouseGuide.summary(current)} : null, !!current && current.status==='active' && !input.disabled
       && !busy && !selectingSplit && !document.querySelector('dialog[open]') && !current.scan_rejection);
   }
   if (mobile) mobile.bind({
     refresh: async()=>{await refresh();syncMobileContext();},
     sync:syncMobileContext,
+    queueUpdated:()=>flow?.render(),
     notice:message,
     lookup:code=>{const lookup=$('document-scan'); if(lookup && !current){lookup.value=code;$('document-scan-form').requestSubmit();}},
     selectPn:async text=>{

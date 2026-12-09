@@ -65,3 +65,28 @@ def install_demo_signer(division):
             await advance()
     division.advance_once = advance_test
 
+
+def install_http_faults(app):
+    """Local-file fault control, explicitly gated; never an unauthenticated API."""
+    import os
+    if settings.environment != 'test' or not settings.is_mock:
+        raise RuntimeError('HTTP faults outside test/mock')
+    if os.getenv('HOME_TEST_FAULTS') != '1':
+        return
+    from fastapi.responses import JSONResponse
+    def read_fault():
+        path=settings.warehouse_db.parent/'http-faults.json'
+        return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    @app.middleware('http')
+    async def test_http_fault(request, call_next):
+        if request.method!='POST' or request.url.path!='/api/warehouse/mobile/scans':
+            return await call_next(request)
+        fault=await run_local(read_fault)
+        await asyncio.sleep(min(max(float(fault.get('delay_seconds',0)),0),60))
+        if fault.get('mode')=='before_commit':
+            return JSONResponse({'message':'ТЕСТ: нет подтверждения сервера'},status_code=503)
+        response=await call_next(request)
+        if fault.get('mode')=='after_commit' and response.status_code==200:
+            return JSONResponse({'message':'ТЕСТ: ответ после commit потерян'},status_code=503)
+        return response
+

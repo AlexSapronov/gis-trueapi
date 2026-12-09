@@ -2,6 +2,7 @@ import asyncio
 import subprocess
 import sys
 import pytest
+from test_warehouse import store, svc
 
 
 def test_test_env_refuses_live_and_integrations(monkeypatch):
@@ -74,3 +75,38 @@ def test_seed_idempotency_and_no_network(tmp_path, monkeypatch):
         await service.aclose()
     asyncio.run(exercise())
     assert len(store.get(first[2]['document_id'])['scans']) == 2
+
+
+def test_http_after_commit_fault_keeps_atomic_receipt(store, svc, monkeypatch, tmp_path):
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from config import settings
+    from warehouse_routes import install_warehouse
+    from warehouse_mobile import initialize
+    from home_test_mock import install_http_faults
+    from test_warehouse import document
+    from test_warehouse_mobile import body, send
+    monkeypatch.setattr(settings,'environment','test')
+    monkeypatch.setattr(settings,'mode','mock')
+    monkeypatch.setattr(settings,'warehouse_db',store.path)
+    monkeypatch.setenv('HOME_TEST_FAULTS','1')
+    initialize(store)
+    app=FastAPI()
+    install_http_faults(app)
+    install_warehouse(app,lambda:svc,lambda:store,None)
+    client=TestClient(app)
+    doc=document(store)
+    payload=body(store,doc)
+    path=store.path.parent/'http-faults.json'
+    path.write_text(json.dumps({'mode':'before_commit'}))
+    assert send(client,payload).status_code==503
+    assert not store.get(doc['id'])['scans']
+    path.write_text(json.dumps({'mode':'after_commit'}))
+    assert send(client,payload).status_code==503
+    assert len(store.get(doc['id'])['scans'])==1
+    path.write_text('{}')
+    response=send(client,payload)
+    assert response.status_code==200
+    assert response.json()['duplicate'] is False
+    assert len(store.get(doc['id'])['scans'])==1

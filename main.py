@@ -58,6 +58,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="GIS MT True API — internal tool", lifespan=lifespan)
+if settings.environment == 'test':
+    from home_test_mock import install_http_faults
+    install_http_faults(app)
 
 svc: Service = build_service()
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))

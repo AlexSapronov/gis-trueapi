@@ -46,7 +46,11 @@ docker compose --env-file deploy/home-test/.env -f deploy/home-test/compose.yaml
 ```
 
 Compose project `gis-home-test`, volume `gis-home-test-data`, isolated internal
-network. Контейнер не имеет маршрута в интернет. Внутренний healthcheck доступен
+network для API. API не имеет маршрута в интернет. Отдельный непривилегированный
+nginx ingress публикует выбранный порт и проксирует только фиксированный API;
+он не является forward proxy. Это нужно, поскольку Docker internal network
+сама по себе не публикует порт API на хост. Существующие proxy/80/443 не меняются.
+Внутренний healthcheck доступен
 только после lifespan FastAPI. Один Uvicorn worker без reload. Процесс uid/gid
 10001, образ создаёт каталог /data с тем же владельцем до создания volume;
 не нужен chown checkout. Не используйте bind mount чужой БД вместо volume.
@@ -100,8 +104,14 @@ docker compose --env-file deploy/home-test/.env -f deploy/home-test/compose.yaml
 # Вернуть проверки: записать {} или удалить только /data/faults.json.
 ```
 
-Faults работают только в test/mock + явный флаг. Потерю HTTP после commit проверяет
-серверная регрессия повтором неизменного UUID; на ТСД отключите Wi-Fi/force-stop в
+Faults работают только в test/mock + явный флаг. Для отказа HTTP запишите
+`/data/http-faults.json`: `{"mode":"before_commit"}` вернёт 503 без мутации,
+`{"mode":"after_commit"}` подменит ответ после атомарной мутации на 503;
+`{"delay_seconds":5}` задержит запрос. `{}` выключает отказ. Файл не доступен
+складу через HTTP. После снятия after_commit исходный request UUID воспроизводит
+первоначальный receipt без повторного учёта.
+
+На ТСД отключите Wi-Fi/force-stop в
 нужной точке и сверьте один scan_added в аудите. Тесты реального контура не нужны.
 
 ## Restart, backup, restore, update, reset

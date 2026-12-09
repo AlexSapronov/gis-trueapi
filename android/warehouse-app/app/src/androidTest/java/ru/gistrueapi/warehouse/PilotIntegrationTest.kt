@@ -103,6 +103,12 @@ class PilotIntegrationTest {
             instrumentation.runOnMainSync { view!!.loadUrl("$base/warehouse?kind=shipment&doc=$id") }
             waitFor { js(view!!,"!!window.WarehouseMobile && !document.getElementById('document').hidden && !document.getElementById('wh-scan').disabled")=="true" }
             Thread.sleep(600)
+            val rowsBefore=js(view!!,"WarehouseMobile.rows.length")
+            val attack=JSONObject().put("v",1).put("type","enqueue").put("data",JSONObject().put("raw",raw)).toString()
+            js(view!!,"(()=>{const f=document.createElement('iframe');f.src='/api/status';f.onload=()=>f.contentWindow.WarehouseHost?.postMessage(${JSONObject.quote(attack)});document.body.append(f);return true;})()")
+            Thread.sleep(500)
+            assertEquals(rowsBefore,js(view!!,"WarehouseMobile.rows.length"))
+            assertEquals("true",js(view!!,"(()=>{const f=document.createElement('iframe');f.src='data:text/html,untrusted';document.body.append(f);return true;})()"))
             context.sendBroadcast(Intent("ru.gistrueapi.warehouse.SCAN").setPackage(context.packageName).putExtra("barcode",raw))
             waitFor { Api(base!!,"pilot-test").json("/api/warehouse/documents/$id").body.optJSONArray("scans")?.length()==1 }
             val data=Api(base!!,"pilot-test").json("/api/warehouse/documents/$id").body

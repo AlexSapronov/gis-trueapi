@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private var reply: JavaScriptReplyProxy? = null
     private var adapter: ScannerAdapter? = null
     private var queueText: TextView? = null
+    private var taskText: TextView? = null
     private var resumedTask: String? = null
     private var keyboard = StringBuilder()
     private var keyboardDevice = -1
@@ -65,12 +66,21 @@ class MainActivity : Activity() {
     private fun info(value: String) { runOnUiThread { Toast.makeText(this, value, Toast.LENGTH_LONG).show() } }
     private fun nativeStatus(value: String) { runOnUiThread { queueText?.text = value } }
     private fun api() = Api(origin, device)
-    private fun destroyWeb() { reply = null; web?.destroy(); web = null }
+    private fun destroyWeb() {
+        reply = null
+        val previous=web;web=null
+        if(previous!=null) {
+            previous.stopLoading()
+            (previous.parent as? ViewGroup)?.removeView(previous)
+            previous.removeAllViews()
+            previous.destroy()
+        }
+    }
 
     private fun home(note: String = "Выберите операцию или продолжите сохранённую работу") {
         ready = false; allowed = false; task = null; resumedTask = null; adapter?.stop(); destroyWeb()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val root = layout(); setContentView(root)
+        val root = layout(); val scroll=ScrollView(this);scroll.addView(root);setContentView(scroll)
         text(root, if (BuildConfig.HOME_TEST) "ТЕСТ · склад · только mock" else "Склад")
         text(root, prefs.getString("name", "ТСД") + " · " + device.take(8))
         text(root, note)
@@ -114,12 +124,15 @@ class MainActivity : Activity() {
     private fun openWeb(operation: String, document: String?) {
         destroyWeb()
         val root = layout(); setContentView(root)
-        queueText = text(root, if (BuildConfig.HOME_TEST) "ТЕСТ · локальная очередь Room" else "Очередь устройства")
+        if (BuildConfig.HOME_TEST) text(root, "ТЕСТ · только mock").apply { textSize=13f }
+        queueText = text(root, "Очередь устройства")
+        taskText = text(root, "Выберите задание").apply { textSize=13f;setPadding(0,0,0,2) }
         val bar = LinearLayout(this)
         bar.addView(Button(this).apply { text = "Операции"; setOnClickListener { home() } })
         bar.addView(Button(this).apply { text = "Очередь"; setOnClickListener { showQueue() } })
         root.addView(bar)
         val view = WebView(this); web = view
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         view.settings.apply {
             javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false
@@ -137,6 +150,9 @@ class MainActivity : Activity() {
             try { handle(JSONObject(message.data ?: "{}")) } catch (_: Exception) { info("Сообщение приложения не распознано") }
         }
         view.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(v: WebView, url: String) {
+                if (BuildConfig.DEBUG) android.util.Log.d("WarehouseDiag", "page finished; width=${v.width}; height=${v.height}")
+            }
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val u = r.url
                 if (!ServerPolicy.sameOrigin(u.toString(), origin)) return true
@@ -147,6 +163,10 @@ class MainActivity : Activity() {
                 if (r.isForMainFrame) home("Соединение прервано. Очередь сохранена на устройстве.")
             }
             override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: android.net.http.SslError) { handler.cancel() }
+            override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                home("WebView остановлен. Очередь сохранена. Выберите задание заново.")
+                return true
+            }
         }
         view.setDownloadListener { url, _, _, _, _ -> download(url) }
         view.loadUrl(origin + "/warehouse?kind=" + operation + (document?.let { "&doc=$it" } ?: ""))
@@ -167,10 +187,15 @@ class MainActivity : Activity() {
                 task = next
                 allowed = d.optBoolean("allowed") && foreground && ready
                 if (next != null) {
+                    val operation=if(next.optString("kind")=="receipt") "Приёмка" else "Сборка"
+                    val progress=next.optJSONObject("mobile_progress")
+                    taskText?.text="$operation № ${next.optString("number")}\n${next.optString("org_name")} → ${next.optString("recipient_name").ifEmpty { "—" }}" +
+                        (progress?.let { "\n${it.optInt("quantity")} / ${it.optInt("total")} шт. · КМ ${next.optJSONArray("scans")?.length() ?: 0}" } ?: "") +
+                        "\n${next.optString("mobile_instruction") }"
                     val saved = SavedTask("$instance/${next.getString("id")}", origin, instance, next.getString("id"), next.getString("kind"), next.toString())
                     io.execute { dao.saveTask(saved); publishQueue() }
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                } else { taskText?.text="Выберите задание";window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
             "enqueue" -> receive(d.getString("raw"))
             "retry" -> retry(d.getString("id"), d.optJSONObject("mapping"))
@@ -252,6 +277,7 @@ class MainActivity : Activity() {
             val saved = row.copy(state=state, attempts=row.attempts+1, result=response.body.toString(),
                 error=response.body.optString("message", if (response.status in 200..299) "" else "Проверьте задание и повторите явно"))
             dao.update(saved)
+            nativeStatus(ScanOutcome.label(state))
             if (state != "pending") allowed = false // Wait for a fresh web scenario/context, including isolation/PN gates.
             if (state == "pending") nextAttemptAt = System.currentTimeMillis() + (2000L shl row.attempts.coerceAtMost(5))
             else nextAttemptAt = 0
