@@ -78,8 +78,19 @@ def matching_accounting_links(document, item):
         return str(row['good_id']), row['declaration'], row['quantity']
     if Counter(map(key, links)) != Counter(map(key, document['gtd_rows'])):
         return []
-    if any((link.get('from_inn', document['org_inn']), link.get('to_inn', document['recipient_inn']))
-           != (document['org_inn'], document['recipient_inn']) for link in links):
+    # A legacy Excel numeric recipient cell can lose leading zeroes. Only
+    # tolerate this inside an already exactly bound report item, never when
+    # identifying a new counterparty or matching the sender.
+    def same_recipient(value, expected):
+        if value == expected:
+            return True
+        return (isinstance(value, str) and isinstance(expected, str)
+                and value.isascii() and expected.isascii()
+                and value.isdigit() and expected.isdigit()
+                and expected.startswith('0') and value == expected.lstrip('0'))
+    if any(link.get('from_inn', document['org_inn']) != document['org_inn']
+           or not same_recipient(link.get('to_inn', document['recipient_inn']), document['recipient_inn'])
+           for link in links):
         return []
     return links
 
