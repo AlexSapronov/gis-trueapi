@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Межфирменные продажи</title>
+<link rel="stylesheet" href="/static/style.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/warehouse.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/admin.css?v={{ build_id }}">
+<script src="/static/theme.js?v={{ build_id }}"></script>
+<script defer src="/static/admin-nav.js?v={{ build_id }}"></script>
+</head>
+<body class="warehouse-page" data-admin="true">
+<header class="wh-header"><div><span class="wh-eyebrow">Честный ЗНАК · Администрирование</span><h1>Межфирменные продажи</h1></div><button id="theme-btn" class="icon-btn" type="button" aria-label="Тема">☾</button></header>
+<main class="wh-main"><div class="admin-layout">
+{% include '_admin_nav.html' %}
+<div class="admin-content"><section class="wh-card">
+<h2>Сводная по отгрузкам</h2>
+<p>Выберите юридическое лицо-отправителя и период. Учитываются накладные с отметкой «Отгружено» по дате этой отметки (МСК, обе границы включительно). Образцы исключены.</p>
+<form action="/admin/intercompany-report" method="get">
+<label>Юридическое лицо <select name="org_inn" required>
+<option value="">Выберите организацию</option>
+{% for org in organizations %}<option value="{{ org.inn }}" {% if org.inn == org_inn %}selected{% endif %}>{{ org.name }} ({{ org.inn }})</option>{% endfor %}
+</select></label>
+<label>Дата с <input type="date" name="start" value="{{ start }}" required></label>
+<label>Дата по <input type="date" name="end" value="{{ end }}" required></label>
+<button class="btn primary" type="submit">Сформировать</button>
+<button class="btn" type="submit" formaction="/api/admin/intercompany-report.xlsx">Скачать Excel</button>
+</form>
+{% if error %}<p class="wh-bad" role="alert">{{ error }}</p>{% endif %}
+{% if report is not none %}
+<p>Накладных в периоде: {{ report.documents }} · Накладных с данными: {{ report.included_documents }} · Строк в сводной: {{ report.rows|length }} · Итого: {{ report.quantity }} шт.</p>
+{% if report.problems %}<p class="wh-bad" role="alert">Отчёт неполный: {{ report.problems|length }} проблемных строк. Не используйте его как полный перечень до сверки. Немаркируемые позиции без сохранённого ГТД также перечислены в проблемах.</p>{% endif %}
+<div class="wh-table" tabindex="0" aria-label="Сводная по PN и ГТД"><table>
+<thead><tr><th>PN</th><th>Количество, шт.</th><th>ГТД</th></tr></thead>
+<tbody>{% for row in report.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="3">Нет данных для сводной за выбранный период</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if report.problems %}<details open><summary>Проблемы ({{ report.problems|length }})</summary>
+<div class="wh-table" tabindex="0"><table><thead><tr><th>Дата</th><th>Накладная</th><th>ИНН получателя</th><th>PN</th><th>GoodId</th><th>Количество</th><th>Причина</th></tr></thead>
+<tbody>{% for row in report.problems %}<tr>{% for cell in row %}<td>{{ cell if cell is not none else '' }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></details>{% endif %}
+{% endif %}
+</section></div></div></main></body></html>

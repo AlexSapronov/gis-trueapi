@@ -420,3 +420,5 @@ svc.paper_withdrawals = paper_withdrawals
 
 from invoice_excel_routes import install_invoice_excel
 install_invoice_excel(app, lambda: warehouse, templates)
+from intercompany_report_routes import install_intercompany_report
+install_intercompany_report(app, lambda: warehouse, templates)
