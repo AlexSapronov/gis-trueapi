@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 import io
 
 import openpyxl
@@ -50,6 +50,25 @@ def test_period_sender_grouping_and_exclusions(store):
     assert build_report(store, '333', DAY, DAY)['quantity'] == 100
     with pytest.raises(WarehouseError):
         build_report(store, '111', date(2026, 12, 2), DAY)
+
+
+def test_daily_summary_and_exact_mark_timestamp(store):
+    seed(store, 'a', shipped='2026-11-30T21:00:00+00:00')
+    seed(store, 'b', shipped='2026-12-01T10:15:42+00:00')
+    seed(store, 'c', shipped='2026-12-01T21:00:00+00:00')
+    end = date(2026, 12, 2)
+    report = build_report(store, '111', DAY, end)
+    assert report['rows'] == [['000PN', 180, 'DT1'], ['000PN', 120, 'DT2']]
+    assert report['daily'] == [
+        ['000PN', 120, 'DT1', '2026-12-01'], ['000PN', 80, 'DT2', '2026-12-01'],
+        ['000PN', 60, 'DT1', '2026-12-02'], ['000PN', 40, 'DT2', '2026-12-02']]
+    wb = openpyxl.load_workbook(io.BytesIO(export_report(report, '111', DAY, end)))
+    assert wb['Сводная по дням']['D2'].value == datetime(2026, 12, 1)
+    assert wb['Сводная по дням']['D4'].value == datetime(2026, 12, 2)
+    assert wb['Отгрузки']['A2'].value == datetime(2026, 12, 1)
+    assert wb['Отгрузки']['H2'].value == datetime(2026, 12, 1)
+    assert wb['Отгрузки']['H4'].value == datetime(2026, 12, 1, 13, 15, 42)
+    assert wb['Отгрузки']['H6'].value == datetime(2026, 12, 2)
 
 
 def test_missing_or_mismatched_gtd_is_not_guessed(store):
