@@ -1,4 +1,4 @@
-"""Hourly, restart-safe XML streams for the accounting system.
+"""Restart-safe XML streams for the accounting system.
 
 Each stream publishes immutable generations independently. Legacy two-file
 publications and their inventory checkpoints remain readable after migration.
@@ -216,7 +216,7 @@ async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
         await asyncio.sleep(poll)
 
 
-async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None, scan_organizations=None):
+async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None, scan_organizations=None, strict_external_receipts=False):
     now = now or utc_now()
     scans, parents = await run_local(local_snapshot, store)
     if scan_organizations is not None:
@@ -311,11 +311,13 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
             if isinstance(product.get('model'), str) and product['model'].strip():
                 models.setdefault(product.get('gtin'), set()).add(product['model'].strip())
     return await run_local(build_export_rows, candidates, infos, metadata, tokens, buyers,
-                           scanned_codes, parents, models, warnings, scans, now)
+                           scanned_codes, parents, models, warnings, scans, now, strict_external_receipts)
 
 
 def build_export_rows(candidates, infos, metadata, tokens, buyers, scanned_codes,
-                      parents, models, warnings, scans, now):
+                      parents, models, warnings, scans, now, strict_external_receipts=False):
+    active_receipts = {s['code'] for s in scans if s['kind'] == 'receipt' and s['active_scan']}
+    shipment_codes = {s['code'] for s in scans if s['kind'] == 'shipment'}
     inventory = []
     for code in sorted(candidates):
         info, saved = infos[code], metadata.get(code, {})
@@ -326,17 +328,33 @@ def build_export_rows(candidates, infos, metadata, tokens, buyers, scanned_codes
             continue  # already transferred to this shipment's buyer
         if saved.get('owned') and owner and owner not in tokens and code not in scanned_codes:
             continue
-        quantity = positive(info.get('quantityInPack')) or saved.get('quantity') or 1
-        number = (declaration(info) or declaration(saved.get('inventory_info') or {})
-                  or declaration(saved.get('info') or {}))
-        node, seen = code, set()
-        while node in parents and not number:
+        external = bool(owner and owner not in tokens)
+        if external and code not in active_receipts and code not in shipment_codes:
+            continue  # removed/deleted receipt alone is not evidence of physical stock
+        external_receipt = external and code in active_receipts
+        quantity = positive(info.get('quantityInPack'))
+        if external_receipt and quantity is None:
+            if strict_external_receipts:
+                raise ExportError('ЧЗ не вернул актуальное количество принятого КМ стороннего владельца: ' + code)
+            warnings.append('Нет актуального количества принятого КМ стороннего владельца: ' + code)
+        quantity = quantity or saved.get('quantity') or 1
+        # Prefer fresh information along the entire split chain over historical evidence.
+        chain, seen, node = [], set(), code
+        while True:
             if node in seen:
                 raise ExportError('Циклическая связь разделённых КМ')
+            chain.append(node)
             seen.add(node)
+            if node not in parents:
+                break
             node = parents[node]['code']
-            number = (declaration(infos.get(node, {})) or declaration(metadata.get(node, {}).get('inventory_info') or {})
-                      or declaration(metadata.get(node, {}).get('info') or {}))
+        number = next((value for node in chain if (value :=
+            declaration(infos.get(node, {})) or declaration(metadata.get(node, {}).get('inventory_info') or {}))), '')
+        if not number:
+            number = next((value for node in chain if (value :=
+                declaration(metadata.get(node, {}).get('info') or {}))), '')
+            if external_receipt and number:
+                warnings.append('Актуальный ГТД не получен; сохранён ранее известный ГТД КМ: ' + code)
         choices = models.get(code[2:16], set())
         pn = next(iter(choices)) if len(choices) == 1 else saved.get('pn') or parents.get(code, {}).get('pn') or ''
         inventory.append(dict(Code=code, QuantityInPack=quantity, DeclarationNumber=number, GTIN=code[2:16], PN=pn))
@@ -408,12 +426,13 @@ class AccountingExporter:
         with self.db() as db:
             db.execute('UPDATE state SET error=? WHERE id=1', (str(exc)[:2000],))
 
-    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False, kind='both'):
+    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False, kind='both', aligned=False, daily_full=False):
         self.store_getter, self.service_getter = store_getter, service_getter
         self.folder = Path(folder)
         self.organizations, self.groups = organizations, groups
         self.enabled, self.mock, self.interval = enabled, mock, interval
         self.signer_enabled = signer_enabled
+        self.aligned, self.daily_full = aligned, daily_full
         if kind not in ('both', 'inventory', 'scans'):
             raise ValueError('Неизвестный вид выгрузки')
         self.kind = kind
@@ -430,6 +449,7 @@ class AccountingExporter:
                     successful INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '');
                 INSERT OR IGNORE INTO state(id) VALUES(1);
                 CREATE TABLE IF NOT EXISTS baseline(code TEXT PRIMARY KEY,quantity INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS baseline_declarations(code TEXT PRIMARY KEY, declaration TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,full INTEGER NOT NULL,
                     inventory_count INTEGER NOT NULL,scan_count INTEGER NOT NULL,warnings TEXT NOT NULL,
                     state TEXT NOT NULL,snapshot TEXT NOT NULL);
@@ -442,7 +462,11 @@ class AccountingExporter:
         snapshot = json.loads(run['snapshot'])
         if run['kind'] != 'scans':
             db.execute('DELETE FROM baseline')
-            db.executemany('INSERT INTO baseline VALUES(?,?)', snapshot.items())
+            db.executemany('INSERT INTO baseline VALUES(?,?)',
+                ((code, value[0] if isinstance(value, list) else value) for code, value in snapshot.items()))
+            db.execute('DELETE FROM baseline_declarations')
+            db.executemany('INSERT INTO baseline_declarations VALUES(?,?)',
+                ((code, value[1]) for code, value in snapshot.items() if isinstance(value, list)))
         db.execute("UPDATE runs SET state='completed',snapshot='{}' WHERE id=?", (run['id'],))
         db.execute("UPDATE state SET successful=1,error='' WHERE id=1")
 
@@ -469,13 +493,45 @@ class AccountingExporter:
         os.replace(temporary, self.folder / 'latest')
         sync_directory(self.folder)
 
+    def _schedule(self, db, now):
+        """Return next eligible attempt and daily full deadline, using persisted history."""
+        attempted = db.execute('SELECT attempted FROM state').fetchone()[0]
+        if self.aligned:
+            regular = (int(attempted // self.interval) + 1) * self.interval if attempted else now
+        else:
+            regular = attempted + self.interval
+        if not self.daily_full:
+            return regular, None, False
+        local = datetime.fromtimestamp(now, ZoneInfo('Europe/Moscow'))
+        slot = local.replace(hour=5, minute=0, second=0, microsecond=0)
+        if local < slot:
+            slot -= timedelta(days=1)
+        deadline = slot.timestamp()
+        last = db.execute("SELECT MAX(created_at) FROM runs WHERE state='completed' AND full=1 AND kind!='scans'").fetchone()[0]
+        due = not last or datetime.fromisoformat(last).timestamp() < deadline
+        if due:
+            # At 05:00 the full audit takes precedence, even after a manual delta.
+            # A failed attempt retries at the next normal slot, not every ten seconds.
+            full_at = deadline if attempted < deadline else regular
+            return min(regular, full_at), full_at, True
+        full_at = (slot + timedelta(days=1)).timestamp()
+        return min(regular, full_at), full_at, False
+
+    def _scheduled_due(self):
+        with self.db() as db:
+            now = time.time()
+            return now >= self._schedule(db, now)[0]
+
     def _begin_run(self, scheduled, force_full):
         with self.db() as db:
-            if scheduled and time.time() < db.execute('SELECT attempted FROM state').fetchone()[0] + self.interval:
+            now = time.time()
+            next_at, _, daily_due = self._schedule(db, now)
+            if scheduled and now < next_at:
                 return None
-            db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (time.time(),))
-            full = force_full or not bool(db.execute('SELECT successful FROM state').fetchone()[0])
-            baseline = {r['code']: r['quantity'] for r in db.execute('SELECT * FROM baseline')}
+            db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (now,))
+            full = force_full or (scheduled and daily_due) or not bool(db.execute('SELECT successful FROM state').fetchone()[0])
+            baseline = {r['code']: (r['quantity'], r['declaration']) for r in db.execute(
+                'SELECT b.code,b.quantity,d.declaration FROM baseline b LEFT JOIN baseline_declarations d ON d.code=b.code')}
         return full, baseline
 
     def _publish_run(self, staging, run_id, at, full, rows, scans, inventory, warnings):
@@ -488,7 +544,7 @@ class AccountingExporter:
                 stream.flush()
                 os.fsync(stream.fileno())
         sync_directory(staging)
-        snapshot = {r['Code']: r['QuantityInPack'] for r in inventory}
+        snapshot = {r['Code']: [r['QuantityInPack'], r['DeclarationNumber']] for r in inventory}
         with self.db() as db:
             db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?)', (run_id, at, int(full), len(rows), len(scans), json.dumps(warnings, ensure_ascii=False), 'pending', json.dumps(snapshot), self.kind))
         os.replace(staging, self.folder / run_id)
@@ -525,8 +581,8 @@ class AccountingExporter:
                 else:
                     inventory, scans, warnings = await collect(self.store_getter(), self.service_getter(),
                         self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at),
-                        auth_refresh=renew if self.signer_enabled else None)
-                rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != r['QuantityInPack']]
+                        auth_refresh=renew if self.signer_enabled else None, strict_external_receipts=full)
+                rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != (r['QuantityInPack'], r['DeclarationNumber'])]
                 run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
                 OPERATION_LOG.info('accounting run_id=%s operation_id=%s kind=%s', run_id, operation_id.get(), self.kind)
                 staging = self.folder / ('.building-' + run_id)
@@ -546,13 +602,15 @@ class AccountingExporter:
     def status(self):
         with self.db() as db:
             state = dict(db.execute('SELECT * FROM state').fetchone())
+            next_at, full_at, _ = self._schedule(db, time.time())
             runs = [dict(r) for r in db.execute("SELECT id,created_at,full,inventory_count,scan_count,warnings,kind FROM runs WHERE state='completed' ORDER BY created_at DESC LIMIT 100")]
         for run in runs:
             run['warnings'] = json.loads(run['warnings'])
             run['files'] = list(FILES) if run['kind'] == 'both' else [run['kind'] + '.xml']
             run['filenames'] = {name: self._path(run, name).name for name in run['files']}
         return dict(kind=self.kind, enabled=self.enabled, running=self.running(), folder=str(self.folder), interval_seconds=self.interval,
-            next_run_at=datetime.fromtimestamp(state['attempted'] + self.interval, timezone.utc).isoformat() if state['attempted'] else None,
+            next_run_at=datetime.fromtimestamp(next_at, timezone.utc).isoformat() if state['attempted'] else None,
+            next_full_run_at=datetime.fromtimestamp(full_at, timezone.utc).isoformat() if full_at is not None else None,
             error=state['error'], runs=runs)
 
     def running(self):
@@ -600,8 +658,7 @@ class AccountingExporter:
     async def tick(self):
         if self.manual_task and not self.manual_task.done():
             return False
-        attempted = await run_local(self._last_attempt)
-        if time.time() >= attempted + self.interval:
+        if await run_local(self._scheduled_due):
             return await self.run(scheduled=True)
         return False
 
@@ -637,11 +694,12 @@ class AccountingExporter:
 class AccountingExchange:
     """Independent schedules, locks, errors and checkpoints for each XML stream."""
     def __init__(self, store_getter, service_getter, folder, organizations, groups, **options):
+        interval = options.pop('interval', None)
         self.streams = {
             'inventory': AccountingExporter(store_getter, service_getter, folder, organizations, groups,
-                                            kind='inventory', **options),
+                                            kind='inventory', interval=interval or 1200, aligned=True, daily_full=True, **options),
             'scans': AccountingExporter(store_getter, service_getter, Path(folder) / 'scans', organizations, groups,
-                                        kind='scans', **options),
+                                        kind='scans', interval=interval or 600, aligned=True, **options),
         }
 
     def start(self):
