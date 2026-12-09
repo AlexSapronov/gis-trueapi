@@ -1,4 +1,5 @@
 """Background Excel checks share the existing administrator-only router."""
+from local_work import run_local
 import asyncio
 from pathlib import PurePath
 from urllib.parse import quote
@@ -17,14 +18,19 @@ from warehouse_store import WarehouseError
 def install_gtd_excel(app, admin, service_getter, store_getter):
     tasks=set()
 
-    @app.on_event('startup')
     async def recover_excel_jobs():
-        store_getter().gtd_excel_recover()
+        (await run_local(store_getter().gtd_excel_recover))
 
-    @app.on_event('shutdown')
     async def stop_excel_jobs():
-        for task in tasks:task.cancel()
-        if tasks:await asyncio.gather(*tasks,return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        tasks.clear()
+
+    # The application owns the lifecycle, including recovery before serving traffic.
+    app.state.excel_start = recover_excel_jobs
+    app.state.excel_close = stop_excel_jobs
 
     @admin.get('/km-report/template')
     def km_report_template():
@@ -40,13 +46,13 @@ def install_gtd_excel(app, admin, service_getter, store_getter):
         if not (file.filename or '').lower().endswith('.xlsx'):
             raise WarehouseError('Поддерживается файл .xlsx')
         content = await file.read(MAX_FILE_SIZE + 1)
-        await asyncio.to_thread(read_codes, content)
+        (await run_local(read_codes, content))
         store = store_getter()
         filename = PurePath((file.filename or 'КМ.xlsx').replace('\\', '/')).name[:200]
-        job_id = store.gtd_excel_create(filename, content)
+        job_id = (await run_local(store.gtd_excel_create, filename, content))
         task = asyncio.create_task(process_report(store, service_getter(), job_id, org_inn))
         tasks.add(task); task.add_done_callback(tasks.discard)
-        return store.gtd_excel_get(job_id)
+        return (await run_local(store.gtd_excel_get, job_id))
 
     @admin.get('/km-report/{job_id}')
     def km_report_status(job_id: str):
@@ -74,8 +80,8 @@ def install_gtd_excel(app, admin, service_getter, store_getter):
     @admin.post('/gtd-catalog')
     async def upload_catalog(file:UploadFile=File(...)):
         content=await file.read(MAX_FILE_SIZE+1)
-        mapping=await asyncio.to_thread(read_catalog,content)
-        return store_getter().gtd_catalog_save(mapping)
+        mapping=(await run_local(read_catalog,content))
+        return (await run_local(store_getter().gtd_catalog_save, mapping))
 
     @admin.post('/gtd-excel')
     async def upload_gtd_excel(file:UploadFile=File(...)):
@@ -83,15 +89,15 @@ def install_gtd_excel(app, admin, service_getter, store_getter):
             raise WarehouseError('Поддерживается файл .xlsx')
         content=await file.read(MAX_FILE_SIZE+1)
         # Reject unreadable or incompatible inputs before scheduling any API work.
-        book=await asyncio.to_thread(load_book,content)
-        await asyncio.to_thread(read_rows,book)
+        book=(await run_local(load_book,content))
+        (await run_local(read_rows,book))
         book.close()
         filename=PurePath((file.filename or 'ГТД.xlsx').replace('\\','/')).name[:200]
         store=store_getter()
-        job_id=store.gtd_excel_create(filename,content)
+        job_id=(await run_local(store.gtd_excel_create, filename,content))
         task=asyncio.create_task(process_excel_job(store,service_getter(),job_id))
         tasks.add(task);task.add_done_callback(tasks.discard)
-        return store.gtd_excel_get(job_id)
+        return (await run_local(store.gtd_excel_get, job_id))
 
     @admin.get('/gtd-excel/{job_id}')
     def gtd_excel_status(job_id:str):
@@ -111,13 +117,13 @@ def install_gtd_excel(app, admin, service_getter, store_getter):
         if not (file.filename or '').lower().endswith('.xlsx'):
             raise WarehouseError('Поддерживается файл .xlsx')
         content = await file.read(MAX_FILE_SIZE + 1)
-        await asyncio.to_thread(validate_workbook, content)
+        (await run_local(validate_workbook, content))
         filename = PurePath((file.filename or 'Контрагенты.xlsx').replace('\\', '/')).name[:200]
         store = store_getter()
-        job_id = store.gtd_excel_create(filename, content)
+        job_id = (await run_local(store.gtd_excel_create, filename, content))
         task = asyncio.create_task(process_participants(store, service_getter(), job_id, settings.is_mock))
         tasks.add(task); task.add_done_callback(tasks.discard)
-        return store.gtd_excel_get(job_id)
+        return (await run_local(store.gtd_excel_get, job_id))
 
     @admin.get('/participants-excel/{job_id}')
     def participants_status(job_id: str):

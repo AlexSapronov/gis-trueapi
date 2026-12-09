@@ -465,3 +465,40 @@ async def test_explicit_price_rub_column_for_foreign_currency(store,svc):
     out=io.BytesIO();book.save(out)
     model=backend.import_accounting(doc_id,out.getvalue(),model['version'],model['revision'],model['accounting']['sha'])
     assert model['preview']['rows'][0]['price']==890
+
+
+async def test_cancel_after_accepted_checkpoint_preserves_remote_id_and_blocks_replay(store, svc):
+    import asyncio
+    import threading
+    backend, doc_id, _ = await setup_ready(store, svc)
+    await queue(backend, doc_id)
+    signed = result(backend.signer_next('A'*40))
+    entered, release = threading.Event(), threading.Event()
+    remote_id = str(uuid4())
+    requests = []
+    def respond(request):
+        requests.append(request.method)
+        return httpx.Response(200, json=remote_id)
+    update = backend.update
+    def paused_checkpoint(job_id, state, *args, **kwargs):
+        update(job_id, state, *args, **kwargs)
+        if state == 'accepted':
+            entered.set()
+            assert release.wait(5)
+    backend.update = paused_checkpoint
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        svc.client.http = http
+        svc.client._url = lambda path: 'https://example.test' + path
+        task = asyncio.create_task(backend.signer_result(signed))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        saved = backend.view(doc_id)['job']
+        assert saved['state'] == 'accepted' and saved['remote_id'] == remote_id
+        with pytest.raises(WarehouseError):
+            await backend.signer_result(signed)
+    assert requests == ['POST']

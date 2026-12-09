@@ -1,4 +1,5 @@
 """Read complete KMs and export quantityInPack and customs data from True API."""
+from local_work import run_local
 import asyncio
 
 from gtd_excel import load_book
@@ -52,11 +53,11 @@ def read_codes(content):
 
 async def process_report(store, service, job_id, org_inn):
     try:
-        job = store.gtd_excel_get(job_id, files=True)
-        rows = await asyncio.to_thread(read_codes, job['source'])
+        job = (await run_local(store.gtd_excel_get, job_id, files=True))
+        rows = (await run_local(read_codes, job['source']))
         cises = list(dict.fromkeys(row['cis'] for row in rows if row['cis']))
         results = {}
-        store.gtd_excel_progress(job_id, 0, len(cises))
+        (await run_local(store.gtd_excel_progress, job_id, 0, len(cises)))
         for start in range(0, len(cises), 100):
             batch = cises[start:start + 100]
             try:
@@ -64,20 +65,20 @@ async def process_report(store, service, job_id, org_inn):
             except AppError as exc:
                 # Identify every row whose API lookup failed.
                 results.update({cis: dict(message='Ошибка запроса ЧЗ: ' + exc.message) for cis in batch})
-            store.gtd_excel_progress(job_id, min(start + 100, len(cises)), len(cises))
+            (await run_local(store.gtd_excel_progress, job_id, min(start + 100, len(cises)), len(cises)))
         output = [OUTPUT]
         for row in rows:
             info = results.get(row['cis'], {})
             reason = '; '.join(filter(None, [row['reason'], info.get('message')]))
             output.append([row['sheet'], row['row'], row['raw'], row['cis'], row['gtin'], info.get('quantity_in_pack'),
                            info.get('declaration_number'), info.get('status'), reason])
-        content = await asyncio.to_thread(make_xlsx, {'КМ и ГТД': output})
+        content = (await run_local(make_xlsx, {'КМ и ГТД': output}))
         report = dict(kind='km-report', total=len(rows), unique=len(cises),
                       with_quantity=sum(results.get(row['cis'], {}).get('quantity_in_pack') is not None for row in rows),
                       with_gtd=sum(bool(results.get(row['cis'], {}).get('declaration_number')) for row in rows))
-        store.gtd_excel_finish(job_id, content, report, {})
+        (await run_local(store.gtd_excel_finish, job_id, content, report, {}))
     except asyncio.CancelledError:
-        store.gtd_excel_fail(job_id, 'Обработка прервана. Загрузите файл повторно.')
+        (await run_local(store.gtd_excel_fail, job_id, 'Обработка прервана. Загрузите файл повторно.'))
         raise
     except Exception:
-        store.gtd_excel_fail(job_id, 'Не удалось сформировать отчёт. Загрузите файл повторно.')
+        (await run_local(store.gtd_excel_fail, job_id, 'Не удалось сформировать отчёт. Загрузите файл повторно.'))

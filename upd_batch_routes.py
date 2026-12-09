@@ -1,4 +1,5 @@
 """Admin HTTP endpoints for bulk XML preparation and download acknowledgement."""
+from local_work import run_local
 import asyncio
 from typing import Literal
 
@@ -32,31 +33,31 @@ def install_upd_batch(admin,store_getter,service_getter):
             if not content or len(content)>MAX_XML_SIZE:raise WarehouseError('Каждый XML должен быть от 1 байта до 10 МБ')
             if total>50*1024*1024:raise WarehouseError('Общий размер XML не должен превышать 50 МБ')
             sources.append((file.filename or 'УПД.xml',content))
-        store=store_getter();batch_id=await asyncio.to_thread(store.upd_batch_create,sources)
-        for item in store.upd_batch_get(batch_id,files=True)['files']:
+        store=store_getter();batch_id=await run_local(store.upd_batch_create,sources)
+        for item in (await run_local(store.upd_batch_get, batch_id,files=True))['files']:
             try:
-                meta=await asyncio.to_thread(analyse,store,item['source'])
-                store.upd_batch_info(batch_id,item['id'],meta,meta.get('message',''),
-                                     'matched' if meta.get('selection') else 'needs_mapping')
+                meta=await run_local(analyse,store,item['source'])
+                (await run_local(store.upd_batch_info, batch_id,item['id'],meta,meta.get('message',''),
+                                     'matched' if meta.get('selection') else 'needs_mapping'))
             except WarehouseError as exc:
-                store.upd_batch_info(batch_id,item['id'],{},exc.message,'error')
-        return store.upd_batch_get(batch_id)
+                (await run_local(store.upd_batch_info, batch_id,item['id'],{},exc.message,'error'))
+        return (await run_local(store.upd_batch_get, batch_id))
 
     @admin.get('/upd-batches/{batch_id}')
     def view(batch_id:str):return store_getter().upd_batch_get(batch_id)
 
     @admin.post('/upd-batches/{batch_id}/files/{file_id}/select')
     async def select(batch_id:str,file_id:str,body:BatchSelection):
-        store=store_getter();item=store.upd_batch_file(batch_id,file_id)
-        meta=await asyncio.to_thread(analyse,store,item['source'],body.document_ids)
-        store.upd_batch_info(batch_id,file_id,meta)
-        return store.upd_batch_get(batch_id)
+        store=store_getter();item=(await run_local(store.upd_batch_file, batch_id,file_id))
+        meta=await run_local(analyse,store,item['source'],body.document_ids)
+        (await run_local(store.upd_batch_info, batch_id,file_id,meta))
+        return (await run_local(store.upd_batch_get, batch_id))
 
     @admin.post('/upd-batches/{batch_id}/files/{file_id}/prepare')
     async def prepare(batch_id:str,file_id:str,body:BatchPrepare):
         store=store_getter()
         await prepare_file(store,service_getter(),batch_id,file_id,body.mapping,body.fill_gtd,body.save_links,body.withdrawal_reason)
-        return store.upd_batch_get(batch_id)
+        return (await run_local(store.upd_batch_get, batch_id))
 
     @admin.get('/upd-batches/{batch_id}/download')
     def download(batch_id:str):

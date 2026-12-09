@@ -1,26 +1,44 @@
 """Debounced bulk verification; never selects a split source for the employee."""
+from __future__ import annotations
+
+from local_work import run_local
 import asyncio
 import logging
+from collections.abc import Callable
+from datetime import datetime
+from typing import TYPE_CHECKING
+from operation_diagnostics import timed_async, safe_failure
 from warehouse_service import check_document, refresh_gtd_splits, split_needs_refresh
 from warehouse_status import timestamp, utc_now, attention_blocked
 from warehouse_store import WarehouseError
 
+if TYPE_CHECKING:
+    from warehouse_store import WarehouseStore
+    from service import Service
+
 
 class WarehouseCoordinator:
-    def __init__(self, store_getter, service_getter, quiet_seconds=3, poll_seconds=5):
+    def __init__(self, store_getter: Callable[[], WarehouseStore], service_getter: Callable[[], Service],
+                 quiet_seconds: float = 3, poll_seconds: float = 5) -> None:
         self.store_getter=store_getter
         self.service_getter=service_getter
         self.quiet_seconds=quiet_seconds
         self.poll_seconds=poll_seconds
-        self.task=None
-        self.running={}
-        self.last_attempt={}
+        self.task: asyncio.Task[None] | None = None
+        self.running: dict[str, asyncio.Task[None]] = {}
+        self.last_attempt: dict[str, datetime] = {}
+        self.initialized = False
 
-    def start(self):
+    async def initialize(self) -> None:
+        if not self.initialized:
+            await run_local(self.store_getter().background.recover)
+            self.initialized = True
+
+    def start(self) -> None:
         if not self.task or self.task.done():
             self.task=asyncio.create_task(self._loop())
 
-    async def close(self):
+    async def close(self) -> None:
         if self.task:
             self.task.cancel()
             try:await self.task
@@ -30,15 +48,19 @@ class WarehouseCoordinator:
         for task in pending:task.cancel()
         if pending:await asyncio.gather(*pending,return_exceptions=True)
         self.running.clear()
+        self.initialized = False
 
-    async def process(self, document_id):
+    @timed_async('warehouse.coordinate', id_arg=1)
+    async def process(self, document_id: str) -> None:
         store,service=self.store_getter(),self.service_getter()
+        state, error = 'done', ''
+        await run_local(store.background.begin, document_id)
         try:
-            doc=store.get(document_id)
+            doc=(await run_local(store.get, document_id))
             if doc['status']!='active' or doc.get('shipped_at') or doc['checking'] or doc.get('scan_rejection'):
                 return
             if doc['can_complete'] and not attention_blocked(doc):
-                store.complete(document_id,ready_at=doc.get('result_at'),automatic=True)
+                (await run_local(store.complete, document_id,ready_at=doc.get('result_at'),automatic=True))
                 return
             if any(s['state'] in ('failed','unknown') for s in doc['splits']):
                 return
@@ -51,32 +73,25 @@ class WarehouseCoordinator:
                     return
             checked=await check_document(store,service,document_id)
             if checked['can_complete'] and not attention_blocked(checked):
-                store.complete(document_id,ready_at=checked.get('result_at'),automatic=True)
+                (await run_local(store.complete, document_id,ready_at=checked.get('result_at'),automatic=True))
+        except asyncio.CancelledError:
+            state = 'interrupted'
+            raise
         except WarehouseError as exc:
+            state, error = 'conflict' if exc.status in (404,409) else 'failed', f'WarehouseError HTTP {exc.status}'
             if exc.status not in (404,409):
-                logging.exception('Warehouse status update failed: %s',document_id)
-        except Exception:
-            logging.exception('Warehouse status update failed: %s',document_id)
+                safe_failure(logging.getLogger(__name__), 'Warehouse status update failed: %s', document_id)
+        except Exception as exc:
+            state, error = 'failed', type(exc).__name__
+            safe_failure(logging.getLogger(__name__), 'Warehouse status update failed: %s', document_id)
+        finally:
+            await run_local(store.background.finish, document_id, state, error)
 
-    async def tick(self):
+    async def tick(self) -> None:
         self.running={key:task for key,task in self.running.items() if not task.done()}
         now=utc_now()
         store=self.store_getter()
-        with store.connection() as connection:
-            features=store._settings(connection)['values']
-            reports=features['report_issues'];returns=reports and features['return_to_warehouse']
-            rows=connection.execute("""SELECT id,updated_at FROM warehouse_documents d
-                WHERE kind='shipment' AND status='active' AND deleted_at IS NULL AND archived_at IS NULL AND shipped_at IS NULL
-                  AND (EXISTS(SELECT 1 FROM warehouse_scans s WHERE s.document_id=d.id)
-                       OR EXISTS(SELECT 1 FROM warehouse_splits s WHERE s.document_id=d.id))
-                  AND NOT EXISTS(SELECT 1 FROM warehouse_scan_rejections r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL)
-                  AND (?=0 OR NOT EXISTS(SELECT 1 FROM warehouse_issues i WHERE i.document_id=d.id AND i.resolved_at IS NULL))
-                  AND (?=0 OR NOT EXISTS(SELECT 1 FROM warehouse_returns r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL))
-                  AND NOT EXISTS(SELECT 1 FROM warehouse_splits s WHERE s.document_id=d.id AND s.state IN ('failed','unknown'))
-                  AND (result IS NULL OR result_version IS NULL OR result_version!=version
-                       OR json_extract(result,'$.ok')=1
-                       OR EXISTS(SELECT 1 FROM warehouse_splits s WHERE s.document_id=d.id))
-                ORDER BY updated_at,id""",(int(reports),int(returns))).fetchall()
+        rows = (await run_local(store.documents.coordinator_candidates))
         active={row['id'] for row in rows}
         self.last_attempt={key:value for key,value in self.last_attempt.items() if key in active}
         for row in rows:
@@ -84,7 +99,7 @@ class WarehouseCoordinator:
             key=row['id'];updated=timestamp(row['updated_at'])
             if key in self.running or (updated and (now-updated).total_seconds()<self.quiet_seconds):
                 continue
-            doc=store.get(key)
+            doc=(await run_local(store.get, key))
             if doc['checking'] or (doc['check_current'] and not doc['can_complete'] and not split_needs_refresh(doc)):
                 continue
             last=self.last_attempt.get(key)
@@ -93,8 +108,9 @@ class WarehouseCoordinator:
             self.last_attempt[key]=now
             self.running[key]=asyncio.create_task(self.process(key))
 
-    async def _loop(self):
+    async def _loop(self) -> None:
+        await self.initialize()
         while True:
             try:await self.tick()
-            except Exception:logging.exception('Warehouse coordinator failed')
+            except Exception:safe_failure(logging.getLogger(__name__), 'Warehouse coordinator failed')
             await asyncio.sleep(2)

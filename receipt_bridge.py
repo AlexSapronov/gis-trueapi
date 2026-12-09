@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from local_work import run_local
+
 import hashlib
 import hmac
 import json
@@ -384,4 +386,4 @@ def install_receipt_bridge(app, store_getter):
             raise HTTPException(422, "Некорректный формат состава приёмки") from None
         import asyncio
 
-        return await asyncio.to_thread(store_getter().revoke_receipt if revoking else store_getter().sync_receipt, payload)
+        return await run_local(store_getter().revoke_receipt if revoking else store_getter().sync_receipt, payload)

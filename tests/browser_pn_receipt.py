@@ -40,7 +40,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             browser=p.chromium.launch(headless=True,executable_path=os.getenv('PLAYWRIGHT_CHROMIUM_EXECUTABLE'),args=['--no-sandbox'])
             context=browser.new_context(viewport={'width':390,'height':844})
             assert context.request.post(base+'/api/admin/session',data={'key':'pn-browser-admin'}).ok
-            page=context.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+            page=context.new_page();errors=[];page.on('pageerror',lambda error:(errors.append(str(error)),print('PN browser JavaScript error:',error,flush=True)))
             page.goto(base+'/admin?kind=receipt')
             page.locator('#new-document').click()
             page.locator('#receipt-mode').select_option('pn')
@@ -58,10 +58,18 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(page.locator('#notice')).to_be_empty()
             key=parse_qs(urlparse(page.url).query)['doc'][0]
             page.locator('#start').click()
+            # Both draft and active PN receipts display 'К приёмке'. Await the
+            # actual transition before navigating away from the POST /start.
+            expect(page.locator('#start')).not_to_be_visible()
             expect(page.locator('#doc-badge')).to_have_text('К приёмке')
             page.goto(base+'/warehouse?kind=receipt&doc='+key)
             expect(page.locator('#wh-scan')).to_be_enabled()
-            expect(page.locator('#check-on-scan')).to_be_checked()
+            try:
+                expect(page.locator('#check-on-scan')).to_be_checked()
+            except AssertionError:
+                saved=context.request.get(base+'/api/admin/warehouse/documents/'+key).json()
+                print('PN initial state:',{k:saved.get(k) for k in ('id','receipt_mode','status','check_on_scan','receipt_state')},'errors:',errors,flush=True)
+                raise
             expect(page.locator('#check-on-scan')).to_be_disabled()
             expect(page.locator('#warehouse-stage')).to_have_text('К приёмке')
             page.locator('#receipt-requires-scanning').check()

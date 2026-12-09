@@ -4,10 +4,13 @@ Frontend никогда не получает bearer-токены и не обр
 """
 from __future__ import annotations
 
+from local_work import run_local
+
 import base64
 import hmac
 import re
 from pathlib import Path
+from contextlib import asynccontextmanager, AsyncExitStack
 from typing import Optional
 
 from fastapi import FastAPI, Form, Request, HTTPException
@@ -33,7 +36,28 @@ from warehouse_division.backend import DivisionBackend
 
 BASE_DIR = Path(__file__).resolve().parent
 
-app = FastAPI(title="GIS MT True API — internal tool")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Register cleanup before start: start itself can fail after allocating resources.
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(svc.aclose)
+        stack.push_async_callback(app.state.excel_close)
+        await app.state.excel_start()
+        for component, close in (
+            (division, division.aclose),
+            (warehouse_coordinator, warehouse_coordinator.close),
+            (accounting_exporter, accounting_exporter.close),
+            (paper_withdrawals, paper_withdrawals.aclose),
+        ):
+            stack.push_async_callback(close)
+            initialize = getattr(component, 'initialize', None)
+            if initialize is not None:
+                await initialize()
+            component.start()
+        yield
+
+
+app = FastAPI(title="GIS MT True API — internal tool", lifespan=lifespan)
 
 svc: Service = build_service()
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -51,23 +75,6 @@ class SignerHeartbeat(BaseModel):
     thumbprint: str = Field(min_length=40, max_length=64)
     expires: str = Field(min_length=1, max_length=80)
     status: str = Field(max_length=120)
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    division.start()
-    warehouse_coordinator.start()
-    accounting_exporter.start()
-    paper_withdrawals.start()
-
-
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    await paper_withdrawals.aclose()
-    await accounting_exporter.close()
-    await warehouse_coordinator.close()
-    await division.aclose()
-    await svc.aclose()
 
 
 def _error_body(e: AppError) -> JSONResponse:
@@ -128,7 +135,7 @@ async def signer_result(body: SignerResult, request: Request):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
     try:
-        job = warehouse.signer_claim_result(body.id, body.lease, body.sha256)
+        job = (await run_local(warehouse.signer_claim_result, body.id, body.lease, body.sha256))
     except Exception as exc:
         from warehouse_store import WarehouseError
         if isinstance(exc, WarehouseError):
@@ -137,18 +144,18 @@ async def signer_result(body: SignerResult, request: Request):
     try:
         await svc.exchange_token(job["inn"], job["challenge_uuid"], body.signature)
     except AppError as exc:
-        warehouse.signer_job_finish(body.id, "failed", exc.message)
+        (await run_local(warehouse.signer_job_finish, body.id, "failed", exc.message))
         return {"id": body.id, "state": "failed", "message": exc.message}
     except Exception:
-        warehouse.signer_job_finish(body.id, "failed", "Не удалось подтвердить авторизацию в True API. Запросите новый challenge.")
+        (await run_local(warehouse.signer_job_finish, body.id, "failed", "Не удалось подтвердить авторизацию в True API. Запросите новый challenge."))
         return {"id": body.id, "state": "failed",
                 "message": "Не удалось подтвердить авторизацию в True API. Запросите новый challenge."}
-    warehouse.signer_job_finish(body.id, "done")
+    (await run_local(warehouse.signer_job_finish, body.id, "done"))
     return {"id": body.id, "state": "done", "message": "Токен True API обновлён"}
 
 
 @app.get("/api/status")
-async def api_status():
+def api_status():
     orgs = []
     for o in registry.all():
         orgs.append(
@@ -167,139 +174,6 @@ async def api_status():
         "trueapi": svc.trueapi_state(),
         "organizations": orgs,
         "signer": {"configured": bool(settings.signer_token and settings.signer_thumbprint)},
-    }
-
-
-@app.post("/api/scan")
-async def api_scan(req: ScanRequest):
-    result = await svc.scan(req.code, req.org_inn)
-    return result.as_dict()
-
-
-@app.post("/api/scan_batch")
-async def api_scan_batch(req: ScanBatchRequest):
-    results = await svc.scan_batch(req.codes, req.org_inn)
-    return {"results": [r.as_dict() for r in results]}
-
-
-@app.post("/api/balance")
-async def api_balance(req: BalanceRequest):
-    try:
-        out = await svc.balance(req.gtin)
-    except AppError as e:
-        return _error_body(e)
-    return out
-
-
-# ---- /admin/token ------------------------------------------------------
-
-
-def _check_admin(key: Optional[str]) -> bool:
-    """Fail-closed: без настроенного ADMIN_KEY доступ запрещён.
-
-    Сравнение через hmac.compare_digest (constant-time, не палит длину ключа).
-    """
-    return valid_key(key, settings.admin_key)
-
-
-@app.get("/admin/token")
-async def admin_token_page():
-    return RedirectResponse('/admin?section=token', status_code=307)
-
-
-@app.post("/admin/token")
-async def admin_token_post(
-    request: Request,
-    inn: str = Form(...),
-    uuid: str = Form(...),
-    signature: str = Form(...),
-):
-    if not authorized(request, settings.admin_key):
-        return JSONResponse({"ok": False, "message": "Доступ запрещён"}, status_code=403)
-    try:
-        token = await svc.exchange_token(inn.strip(), uuid.strip(), signature.strip())
-    except AppError as e:
-        return JSONResponse({"ok": False, "inn": inn, "message": e.message})
-    # НЕ возвращаем сам токен обратно в ответ
-    return {"ok": True, "inn": inn.strip(), "message": "Токен обновлён"}
-
-
-# ---- Warehouse documents ------------------------------------------------
-from sales_shipments import install_sales_shipments
-from warehouse_store import WarehouseStore
-from warehouse_routes import install_warehouse
-
-warehouse = WarehouseStore(settings.warehouse_db)
-svc.policy_getter = lambda: warehouse.application_settings()['values']
-install_admin_sessions(app, lambda: settings.admin_key)
-install_warehouse(app, lambda: svc, lambda: warehouse, templates)
-install_sales_shipments(app, lambda: svc, lambda: warehouse, templates)
-install_cis_check(app, lambda: svc)
-
-
-@app.get("/admin/participants", response_class=HTMLResponse, include_in_schema=False)
-async def participants_page(request: Request):
-    if not authorized(request, settings.admin_key):
-        return RedirectResponse("/admin", status_code=303)
-    return templates.TemplateResponse(
-        request=request, name="participants.html",
-        context={"build_id": get_build_id(), "mock": settings.is_mock},
-        headers={"Cache-Control": "no-store"},
-    )
-
-
-# ---- static ------------------------------------------------------------
-
-@app.get("/", response_class=HTMLResponse)
-async def index(request: Request):
-    return templates.TemplateResponse(
-        request=request,
-        name="index.html",
-        context={"build_id": get_build_id()},
-    )
-
-
-app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    pass
-
-
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    await svc.aclose()
-
-
-def _error_body(e: AppError) -> JSONResponse:
-    return JSONResponse(
-        status_code=422,
-        content={"error": True, "category": e.category, "message": e.message},
-    )
-
-
-# ---- REST API ----------------------------------------------------------
-
-@app.get("/api/status")
-async def api_status():
-    orgs = []
-    for o in registry.all():
-        orgs.append(
-            {
-                "inn": o.inn,
-                "name": o.name,
-                "token_configured": svc.tokens.has(o.inn),
-                "token_updated_at": svc.tokens.updated_at(o.inn),
-            }
-        )
-    return {
-        "status": "ok",
-        "mode": settings.mode,
-        "backend": "online",
-        "build_id": get_build_id(),
-        "trueapi": svc.trueapi_state(),
-        "organizations": orgs,
     }
 
 

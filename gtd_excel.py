@@ -1,4 +1,6 @@
 """Match a multi-document ERP workbook to completed scans and verified DTs."""
+from local_work import run_local
+from operation_diagnostics import safe_failure
 from collections import Counter, defaultdict
 from copy import copy
 from datetime import date, datetime
@@ -309,7 +311,7 @@ def export_book(book, rows):
                 target+=1
         if target<=sheet.max_row:sheet.delete_rows(target,sheet.max_row-target+1)
     name='Проверка ГТД'
-    while name in book.sheetnames:name+='_' 
+    while name in book.sheetnames:name+='_'
     report=book.create_sheet(name)
     report.append(['Лист','Исходная строка','Накладная БП','PN','Исходная ГТД','ГТД из ЧЗ','Результат','Пояснение','Складская накладная','Дата складской накладной'])
     for item in rows:
@@ -329,23 +331,23 @@ def export_book(book, rows):
 
 async def process_excel_job(store, service, job_id):
     try:
-        job=store.gtd_excel_get(job_id,files=True)
-        book=await asyncio.to_thread(load_book,job['source'])
-        rows=await asyncio.to_thread(read_rows,book)
-        catalog=store.gtd_catalog()
-        groups=await asyncio.to_thread(match_rows,store,rows,{item['good_id']:item['gtin'] for item in catalog['rows']})
+        job=(await run_local(store.gtd_excel_get, job_id,files=True))
+        book=(await run_local(load_book,job['source']))
+        rows=(await run_local(read_rows,book))
+        catalog=(await run_local(store.gtd_catalog))
+        groups=(await run_local(match_rows,store,rows,{item['good_id']:item['gtin'] for item in catalog['rows']}))
         documents=defaultdict(list)
         for (document_id,pn),items in groups.items():documents[document_id].append(items)
         versions={'_catalog_revision':catalog['revision']};progress=0
-        store.gtd_excel_progress(job_id,0,len(documents))
+        (await run_local(store.gtd_excel_progress, job_id,0,len(documents)))
         for document_id,units in documents.items():
-            doc=store.get(document_id)
+            doc=(await run_local(store.get, document_id))
             if any(item['_match_version']!=[doc['version'],doc['revision']] for items in units for item in items):
                 raise WarehouseError('Отгрузка изменилась после сопоставления. Проверьте Excel повторно.',409)
             versions[document_id]=[doc['version'],doc['revision']]
             allocated=[]
             for items in units:
-                try:allocated.append((items,*allocate_items(doc,items)))
+                try:allocated.append((items,*(await run_local(allocate_items, doc, items))))
                 except WarehouseError as exc:
                     for item in items:item['reason']=exc.message
             cises=list(dict.fromkeys(s['cis'] for _,allocation,_ in allocated for group in allocation for s in group))
@@ -354,21 +356,21 @@ async def process_excel_job(store, service, job_id):
                     async with asyncio.timeout(180):
                         declarations=await service.lookup_gtd_batch(cises,doc['org_inn'],allow_missing=True)
                     for items,allocation,rebuilt in allocated:
-                        await asyncio.to_thread(apply_declarations,book,items,allocation,rebuilt,declarations)
+                        (await run_local(apply_declarations,book,items,allocation,rebuilt,declarations))
             except (AppError,TimeoutError) as exc:
                 for items,_,_ in allocated:
                     for item in items:item['reason']=str(exc) or 'Истекло время получения ГТД'
-            progress+=1;store.gtd_excel_progress(job_id,progress,len(documents))
-        output=await asyncio.to_thread(export_book,book,rows)
+            progress+=1;(await run_local(store.gtd_excel_progress, job_id,progress,len(documents)))
+        output=(await run_local(export_book,book,rows))
         public=[{k:v for k,v in item.items() if k in {'sheet','row','number','pn','before','after','status','reason','changed','match_source','warehouse_number','warehouse_date'}} for item in rows]
         report=dict(rows=public,total=len(rows),changed=sum(i['status']=='changed' for i in rows),
                     confirmed=sum(i['status']=='confirmed' for i in rows),unconfirmed=sum(i['status']=='unconfirmed' for i in rows))
-        store.gtd_excel_finish(job_id,output,report,versions)
+        (await run_local(store.gtd_excel_finish, job_id,output,report,versions))
     except asyncio.CancelledError:
-        store.gtd_excel_fail(job_id,'Обработка прервана. Загрузите файл повторно.');raise
+        (await run_local(store.gtd_excel_fail, job_id,'Обработка прервана. Загрузите файл повторно.'));raise
     except Exception as exc:
-        if not isinstance(exc,WarehouseError):logging.getLogger(__name__).exception('GTD Excel job failed: %s',job_id)
-        store.gtd_excel_fail(job_id,exc.message if isinstance(exc,WarehouseError) else 'Не удалось обработать Excel. Проверьте файл и повторите загрузку.')
+        if not isinstance(exc,WarehouseError):safe_failure(logging.getLogger(__name__), 'GTD Excel job failed: %s', job_id)
+        (await run_local(store.gtd_excel_fail, job_id,exc.message if isinstance(exc,WarehouseError) else 'Не удалось обработать Excel. Проверьте файл и повторите загрузку.'))
 
 
 def read_catalog(content):

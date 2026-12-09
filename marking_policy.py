@@ -112,18 +112,23 @@ class MarkingPolicies:
                     'last_import': dict(last) if last else None}
 
     def _marking_policy(self, c, doc):
-        if doc['kind'] != 'shipment':
-            return None
-        if doc.get('shipment_mode') == 'samples':
-            return dict(inn='', action='withdraw', label='Образцы · безвозмездная передача',
-                        warning='', source_action='samples', found=True)
-        inn = normalize_inn(doc.get('recipient_inn'))
-        entry = c.execute('SELECT * FROM warehouse_marking_policies WHERE inn=?', (inn,)).fetchone()
-        action = entry['action'] if entry else 'clarify'
-        warning = ''
-        if action == 'clarify':
-            warning = (f'Для ИНН {inn} действие с КМ не согласовано. ' if entry else
-                       (f'ИНН {inn} отсутствует в справочнике действий с КМ. ' if inn else 'ИНН получателя не указан. '))
-            warning += 'Уточните у менеджера, что делать с маркировкой.'
-        return dict(inn=inn, action=action, label=LABELS[action], warning=warning,
-                    source_action=entry['source_action'] if entry else '', found=entry is not None)
+        entry = c.execute('SELECT * FROM warehouse_marking_policies WHERE inn=?',
+                          (normalize_inn(doc.get('recipient_inn')),)).fetchone() if doc['kind'] == 'shipment' and doc.get('shipment_mode') != 'samples' else None
+        return policy_for_document(doc, entry)
+
+
+def policy_for_document(doc, entry):
+    if doc['kind'] != 'shipment':
+        return None
+    if doc.get('shipment_mode') == 'samples':
+        return dict(inn='', action='withdraw', label='Образцы · безвозмездная передача',
+                    warning='', source_action='samples', found=True)
+    inn = normalize_inn(doc.get('recipient_inn'))
+    action = entry['action'] if entry else 'clarify'
+    warning = ''
+    if action == 'clarify':
+        warning = (f'Для ИНН {inn} действие с КМ не согласовано. ' if entry else
+                   (f'ИНН {inn} отсутствует в справочнике действий с КМ. ' if inn else 'ИНН получателя не указан. '))
+        warning += 'Уточните у менеджера, что делать с маркировкой.'
+    return dict(inn=inn, action=action, label=LABELS[action], warning=warning,
+                source_action=entry['source_action'] if entry else '', found=entry is not None)

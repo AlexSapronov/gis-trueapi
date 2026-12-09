@@ -1,4 +1,5 @@
 """Match accounting XMLs to checked warehouse codes and deliver exact manifests."""
+from local_work import run_local
 import asyncio
 from collections import Counter, defaultdict
 import io
@@ -206,37 +207,43 @@ def analyse(store,content,manual_ids=None):
     return {**base,'selection':selected,'info':info,'method':method,'reason':reason,'policy':policy,'message':''}
 
 
+def source_documents(store, selection):
+    with store.connection() as connection:
+        return validate_sources(store, connection, selection)
+
+
 async def prepare_file(store,service,batch_id,file_id,mapping,fill_gtd,save_links,reason):
-    lease=store.upd_batch_begin(batch_id,file_id)
+    lease=(await run_local(store.upd_batch_begin, batch_id,file_id))
     if lease is None:return
     try:
-        item=store.upd_batch_file(batch_id,file_id)
+        item=(await run_local(store.upd_batch_file, batch_id,file_id))
         meta=item['meta']
         if not meta.get('selection'):
-            meta=await asyncio.to_thread(analyse,store,item['source'])
-            store.upd_batch_draft(file_id,lease,meta)
+            meta=await run_local(analyse,store,item['source'])
+            (await run_local(store.upd_batch_draft, file_id,lease,meta))
             if not meta.get('selection'):raise WarehouseError(meta.get('message') or 'Выберите отгрузки для XML')
-        with store.connection() as c:docs=validate_sources(store,c,meta['selection'])
+        docs = await run_local(source_documents, store, meta['selection'])
         virtual=virtual_document(docs,meta['selection'])
-        info=inspection(item['source'],virtual,store.upd_aliases(virtual['org_inn']),docs)
+        aliases = await run_local(store.upd_aliases, virtual['org_inn'])
+        info = await run_local(inspection, item['source'], virtual, aliases, docs)
         meta['info']=info
         selected=default_mapping(info,mapping)
         meta['mapping']=selected
-        store.upd_batch_draft(file_id,lease,meta)
+        (await run_local(store.upd_batch_draft, file_id,lease,meta))
         if set(selected)!={r['id'] for r in info['rows']}:
-            store.upd_batch_finish(batch_id,file_id,lease,meta,None,None,[],{},'Сопоставьте все строки XML, включая немаркируемые')
+            (await run_local(store.upd_batch_finish, batch_id,file_id,lease,meta,None,None,[],{},'Сопоставьте все строки XML, включая немаркируемые'))
             return
         if reason=='auto':reason=policy_reason(info,virtual.get('marking_policy') or {})
         if reason=='choose':raise WarehouseError('Выберите причину вывода из оборота')
         result,output,filename,aliases,used=await prepare_output(service,item['source'],virtual,selected,fill_gtd,save_links,None if reason=='keep' else reason)
         meta['result']=result
         claims=[dict(document_id=s['source_document_id'],scan_id=s['id'],cis=s['cis']) for s in used]
-        store.upd_batch_finish(batch_id,file_id,lease,meta,output,filename,claims,aliases,
-                              '' if output is not None else result.get('message','Требуется проверка границ КМ/ГТД'))
+        (await run_local(store.upd_batch_finish, batch_id,file_id,lease,meta,output,filename,claims,aliases,
+                              '' if output is not None else result.get('message','Требуется проверка границ КМ/ГТД')))
     except WarehouseError as exc:
-        store.upd_batch_fail(file_id,lease,exc.message)
+        (await run_local(store.upd_batch_fail, file_id,lease,exc.message))
     except BaseException:
-        store.upd_batch_fail(file_id,lease,'Подготовка XML прервана. Повторите попытку.')
+        (await run_local(store.upd_batch_fail, file_id,lease,'Подготовка XML прервана. Повторите попытку.'))
         raise
 
 

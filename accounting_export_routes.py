@@ -22,19 +22,19 @@ def install_accounting_export(app, exporter_getter, templates):
             context={'build_id': get_build_id(), 'mock': settings.is_mock}, headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/admin/accounting-export', dependencies=[Depends(auth)])
-    async def status():
+    def status():
         return exporter_getter().status()
 
     @app.post('/api/admin/accounting-export', dependencies=[Depends(auth)], status_code=202)
     async def generate(kind: Literal['inventory', 'scans'], full: bool = False):
         if full and kind != 'inventory':
             raise HTTPException(422, 'Полная актуализация доступна только для остатков')
-        if not exporter_getter().trigger(kind, force_full=full):
+        if not await exporter_getter().atrigger(kind, force_full=full):
             raise HTTPException(409, 'Выгрузка уже формируется')
         return {'started': True}
 
     @app.get('/api/admin/accounting-export/{run_id}/{filename}', dependencies=[Depends(auth)])
-    async def download(run_id: str, filename: str):
+    def download(run_id: str, filename: str):
         try:
             path = exporter_getter().file(run_id, filename)
         except ExportError as exc:

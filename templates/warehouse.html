@@ -194,7 +194,7 @@
 <label>Порядок <select id="document-sort"><option value="priority">Сначала ответы и обращения</option><option value="number">По номеру накладной</option><option value="date">Сначала новые по дате</option><option value="unscanned">Сначала без сканов</option></select></label></div>
 {% if admin %}
 <div id="flarp-selection" class="wh-toolbar wh-flarp-selection">
-<label><input id="flarp-select-all" type="checkbox"> Выбрать все в списке</label>
+<label><input id="flarp-select-all" type="checkbox"> Выбрать все на странице</label>
 <span id="flarp-selected-count" role="status">Выбрано накладных: 0</span><span id="flarp-selection-scope" class="wh-stale" role="status"></span>
 <div id="selection-actions" class="wh-toolbar" hidden>
 <button id="flarp-export-selected" type="button" class="btn primary" disabled>Выгрузить в Flarp · Excel</button>
@@ -203,6 +203,7 @@
 <button id="flarp-clear-selection" type="button" class="btn">Снять выбор</button>
 </div></div>
 {% endif %}
+<nav id="list-pagination" aria-label="Страницы документов" hidden><button class="btn" id="list-prev" type="button">Назад</button> <span id="list-page" role="status"></span> <button class="btn" id="list-next" type="button">Далее</button></nav>
 <section id="document-list" class="wh-list" data-view="list" aria-label="Список документов"></section>
 <section id="document" class="wh-card" hidden>
 {% if admin %}<p id="doc-marking-policy" role="status" hidden></p>{% endif %}

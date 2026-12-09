@@ -1,6 +1,8 @@
 """True API bulk inventory export (official dispenser API, no 10,000 search cap)."""
 from __future__ import annotations
 
+from local_work import run_local
+
 import asyncio
 import csv
 import io
@@ -148,7 +150,7 @@ class InventoryClient:
                         params['resultFilePartId'] = part['id']
                     await asyncio.sleep(6)
                     response = await self.request('GET', '/results/' + quote(str(entry['id']), safe='') + '/file', token, params=params, timeout=300)
-                    current.extend(await asyncio.to_thread(read_inventory_archive, response.content))
+                    current.extend(await run_local(read_inventory_archive, response.content))
                 snapshots.append(current)
             for snapshot in snapshots:
                 result.extend(snapshot)

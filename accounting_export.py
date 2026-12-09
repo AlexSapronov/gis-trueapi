@@ -5,8 +5,11 @@ publications and their inventory checkpoints remain readable after migration.
 """
 from __future__ import annotations
 
+from local_work import run_local
+from operation_diagnostics import timed_async, safe_failure, operation_id, LOG as OPERATION_LOG
+
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
@@ -179,36 +182,43 @@ def local_snapshot(store, include_parents=True, since=None, shipments_only=False
         return records, parent
 
 
-async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
-    """Use the existing auth queue; the Windows signer still owns the key."""
-    cutoff = (utc_now() - timedelta(seconds=timeout)).isoformat()
+def _find_auth_job(cutoff, inn, store):
     with store.connection() as c:
         existing = c.execute("""SELECT id FROM gis_signer_jobs WHERE inn=?
             AND state IN ('queued','leased','signing') AND created_at>=? ORDER BY created_at DESC LIMIT 1""",
             (inn, cutoff)).fetchone()
+    return existing
+
+def _expire_auth_job(job_id, store):
+    with store.connection(True) as c:
+        c.execute("""UPDATE gis_signer_jobs SET state='failed',error='Истекло ожидание подписи XML-выгрузки',
+            lease=NULL,lease_until=NULL WHERE id=? AND state IN ('queued','leased')""", (job_id,))
+
+async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
+    """Use the existing auth queue; the Windows signer still owns the key."""
+    cutoff = (utc_now() - timedelta(seconds=timeout)).isoformat()
+    existing = await run_local(_find_auth_job, cutoff, inn, store)
     if existing:
         job_id = existing['id']
     else:
         challenge = await service.auth_challenge(inn)
-        job_id = store.signer_job_create(inn, challenge['uuid'], challenge['data'])['id']
+        job_id = (await run_local(store.signer_job_create, inn, challenge['uuid'], challenge['data']))['id']
     deadline = time.monotonic() + timeout
     while True:
-        job = store.signer_job_get(job_id)
+        job = (await run_local(store.signer_job_get, job_id))
         if job['state'] == 'done':
-            return service._org_token(inn)
+            return await run_local(service._org_token, inn)
         if job['state'] == 'failed':
             raise ExportError(f'Подписант не обновил токен ЧЗ для ИНН {inn}: ' + job['error'])
         if time.monotonic() >= deadline:
-            with store.connection(True) as c:
-                c.execute("""UPDATE gis_signer_jobs SET state='failed',error='Истекло ожидание подписи XML-выгрузки',
-                    lease=NULL,lease_until=NULL WHERE id=? AND state IN ('queued','leased')""", (job_id,))
+            await run_local(_expire_auth_job, job_id, store)
             raise ExportError(f'Нет ответа Windows-подписанта для ИНН {inn}. Запустите подписант и повторите выгрузку.')
         await asyncio.sleep(poll)
 
 
 async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None, scan_organizations=None):
     now = now or utc_now()
-    scans, parents = await asyncio.to_thread(local_snapshot, store)
+    scans, parents = await run_local(local_snapshot, store)
     if scan_organizations is not None:
         allowed = set(scan_organizations)
         scans = [scan for scan in scans if scan['org_inn'] in allowed]
@@ -217,9 +227,9 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
         raise ExportError('Не настроены организации для выгрузки')
     tokens = {}
     for inn in inns:
-        if not service.tokens.get(inn) and auth_refresh:
+        if not (await run_local(service.tokens.get, inn)) and auth_refresh:
             await auth_refresh(inn)
-        tokens[inn] = service._org_token(inn)
+        tokens[inn] = await run_local(service._org_token, inn)
 
     async def api(inn, request):
         try:
@@ -300,6 +310,12 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
         for product in await api(inns[0], lambda token: service.client.product_info(gtins[offset:offset + 1000], token)):
             if isinstance(product.get('model'), str) and product['model'].strip():
                 models.setdefault(product.get('gtin'), set()).add(product['model'].strip())
+    return await run_local(build_export_rows, candidates, infos, metadata, tokens, buyers,
+                           scanned_codes, parents, models, warnings, scans, now)
+
+
+def build_export_rows(candidates, infos, metadata, tokens, buyers, scanned_codes,
+                      parents, models, warnings, scans, now):
     inventory = []
     for code in sorted(candidates):
         info, saved = infos[code], metadata.get(code, {})
@@ -357,9 +373,9 @@ def recent_scan_rows(scans, now, infos=None):
 
 
 async def collect_scans(store, now):
-    scans, _ = await asyncio.to_thread(local_snapshot, store, include_parents=False,
+    scans, _ = await run_local(local_snapshot, store, include_parents=False,
                                        since=now - timedelta(days=3), shipments_only=True, active_only=True)
-    return recent_scan_rows(scans, now)
+    return await run_local(recent_scan_rows, scans, now)
 
 
 def xml_bytes(kind, rows, run_id, at, full=False):
@@ -383,6 +399,15 @@ def xml_bytes(kind, rows, run_id, at, full=False):
 
 
 class AccountingExporter:
+    def _last_attempt(self):
+        with self.db() as db:
+            attempted = db.execute('SELECT attempted FROM state').fetchone()[0]
+        return attempted
+
+    def _record_run_failure(self, exc):
+        with self.db() as db:
+            db.execute('UPDATE state SET error=? WHERE id=1', (str(exc)[:2000],))
+
     def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False, kind='both'):
         self.store_getter, self.service_getter = store_getter, service_getter
         self.folder = Path(folder)
@@ -398,7 +423,7 @@ class AccountingExporter:
     @contextmanager
     def db(self):
         self.folder.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.folder / '.state.sqlite3', timeout=15) as db:
+        with closing(sqlite3.connect(self.folder / '.state.sqlite3', timeout=15)) as db, db:
             db.row_factory = sqlite3.Row
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), attempted REAL NOT NULL DEFAULT 0,
@@ -444,6 +469,36 @@ class AccountingExporter:
         os.replace(temporary, self.folder / 'latest')
         sync_directory(self.folder)
 
+    def _begin_run(self, scheduled, force_full):
+        with self.db() as db:
+            if scheduled and time.time() < db.execute('SELECT attempted FROM state').fetchone()[0] + self.interval:
+                return None
+            db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (time.time(),))
+            full = force_full or not bool(db.execute('SELECT successful FROM state').fetchone()[0])
+            baseline = {r['code']: r['quantity'] for r in db.execute('SELECT * FROM baseline')}
+        return full, baseline
+
+    def _publish_run(self, staging, run_id, at, full, rows, scans, inventory, warnings):
+        staging.mkdir()
+        for name, kind, data in zip(FILES, ('Inventory', 'WarehouseScans'), (rows, scans)):
+            if self.kind != 'both' and name != self.kind + '.xml':
+                continue
+            with (staging / xml_filename(name, at)).open('wb') as stream:
+                stream.write(xml_bytes(kind, data, run_id, at, full))
+                stream.flush()
+                os.fsync(stream.fileno())
+        sync_directory(staging)
+        snapshot = {r['Code']: r['QuantityInPack'] for r in inventory}
+        with self.db() as db:
+            db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?)', (run_id, at, int(full), len(rows), len(scans), json.dumps(warnings, ensure_ascii=False), 'pending', json.dumps(snapshot), self.kind))
+        os.replace(staging, self.folder / run_id)
+        sync_directory(self.folder)
+        with self.db() as db:
+            self._finish(db, db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone())
+        # Consumers use an immutable run directory. latest is a convenience pointer.
+        self._latest(run_id)
+
+    @timed_async('accounting.export', id_arg=None)
     async def run(self, *, scheduled=False, force_full=False):
         if force_full and self.kind == 'scans':
             raise ValueError('Полная актуализация доступна только для остатков')
@@ -453,13 +508,11 @@ class AccountingExporter:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return False
-            self._recover()
-            with self.db() as db:
-                if scheduled and time.time() < db.execute('SELECT attempted FROM state').fetchone()[0] + self.interval:
-                    return False
-                db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (time.time(),))
-                full = force_full or not bool(db.execute('SELECT successful FROM state').fetchone()[0])
-                baseline = {r['code']: r['quantity'] for r in db.execute('SELECT * FROM baseline')}
+            await run_local(self._recover)
+            beginning = await run_local(self._begin_run, scheduled, force_full)
+            if beginning is None:
+                return False
+            full, baseline = beginning
             staging = None
             try:
                 at = utc_now().isoformat()
@@ -475,37 +528,20 @@ class AccountingExporter:
                         auth_refresh=renew if self.signer_enabled else None)
                 rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != r['QuantityInPack']]
                 run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
+                OPERATION_LOG.info('accounting run_id=%s operation_id=%s kind=%s', run_id, operation_id.get(), self.kind)
                 staging = self.folder / ('.building-' + run_id)
-                staging.mkdir()
-                for name, kind, data in zip(FILES, ('Inventory', 'WarehouseScans'), (rows, scans)):
-                    if self.kind != 'both' and name != self.kind + '.xml':
-                        continue
-                    with (staging / xml_filename(name, at)).open('wb') as stream:
-                        stream.write(await asyncio.to_thread(xml_bytes, kind, data, run_id, at, full))
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                sync_directory(staging)
-                snapshot = {r['Code']: r['QuantityInPack'] for r in inventory}
-                with self.db() as db:
-                    db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?)', (run_id, at, int(full), len(rows), len(scans), json.dumps(warnings, ensure_ascii=False), 'pending', json.dumps(snapshot), self.kind))
-                os.replace(staging, self.folder / run_id)
+                await run_local(self._publish_run, staging, run_id, at, full, rows, scans, inventory, warnings)
                 staging = None
-                sync_directory(self.folder)
-                with self.db() as db:
-                    self._finish(db, db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone())
-                # Consumers use an immutable run directory. latest is a convenience pointer.
-                self._latest(run_id)
                 return True
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                LOG.exception('Accounting XML export failed')
-                with self.db() as db:
-                    db.execute('UPDATE state SET error=? WHERE id=1', (str(exc)[:2000],))
+                safe_failure(LOG, 'Accounting XML export failed')
+                await run_local(self._record_run_failure, exc)
                 return False
             finally:
                 if staging:
-                    shutil.rmtree(staging, ignore_errors=True)
+                    await run_local(shutil.rmtree, staging, ignore_errors=True)
 
     def status(self):
         with self.db() as db:
@@ -536,6 +572,19 @@ class AccountingExporter:
         self.manual_task = asyncio.create_task(self.run(force_full=force_full))
         return True
 
+    async def atrigger(self, *, force_full=False):
+        if force_full and self.kind == 'scans':
+            raise ValueError('Полная актуализация доступна только для остатков')
+        if self.manual_task and not self.manual_task.done():
+            return False
+        if await run_local(self.running):
+            return False
+        # Another request may have started a job while flock was checked.
+        if self.manual_task and not self.manual_task.done():
+            return False
+        self.manual_task = asyncio.create_task(self.run(force_full=force_full))
+        return True
+
     def start(self):
         if self.enabled and (not self.task or self.task.done()):
             self.task = asyncio.create_task(self._loop())
@@ -545,14 +594,13 @@ class AccountingExporter:
             try:
                 await self.tick()
             except Exception:
-                LOG.exception('Accounting export scheduler failed')
+                safe_failure(LOG, 'Accounting export scheduler failed')
             await asyncio.sleep(10)
 
     async def tick(self):
         if self.manual_task and not self.manual_task.done():
             return False
-        with self.db() as db:
-            attempted = db.execute('SELECT attempted FROM state').fetchone()[0]
+        attempted = await run_local(self._last_attempt)
         if time.time() >= attempted + self.interval:
             return await self.run(scheduled=True)
         return False
@@ -605,6 +653,9 @@ class AccountingExchange:
 
     def trigger(self, kind, *, force_full=False):
         return self.streams[kind].trigger(force_full=force_full)
+
+    async def atrigger(self, kind, *, force_full=False):
+        return await self.streams[kind].atrigger(force_full=force_full)
 
     def status(self):
         statuses = {kind: stream.status() for kind, stream in self.streams.items()}

@@ -1,4 +1,5 @@
 """Domestic receipts: planned PN quantities, discovered GTINs and mandatory API checks."""
+from local_work import run_local
 import asyncio
 import io
 import json
@@ -125,10 +126,10 @@ def save_scan(store, doc, scan, line_id, detail):
 
 
 async def add_pn_receipt_scan(store, service, doc, raw, selected=None):
-    store._active(doc)
+    (await run_local(store._active, doc))
     if doc.get('scan_rejection'):raise WarehouseError('Подтвердите изъятие ошибочной позиции для проверки.',409,code='isolation_required')
     try:scan=scan_data(raw)
-    except WarehouseError as exc:return store.reject_scan(doc['id'],raw,exc.message)
+    except WarehouseError as exc:return (await run_local(store.reject_scan, doc['id'],raw,exc.message))
     prior=next((item for item in doc['scans'] if item['cis']==scan['cis']),None)
     if prior:return {'duplicate':True,'scan':prior}
     binding=next((item for item in doc['pn_bindings'] if item['gtin']==scan['gtin']),None)
@@ -139,9 +140,9 @@ async def add_pn_receipt_scan(store, service, doc, raw, selected=None):
             detail=(await verify_codes(service,doc,[{**scan,'id':'candidate','document_gtin':line_id}]))[0]
         if detail.get('verification_pending'):raise unavailable()
         if detail['errors']:raise WarehouseError('; '.join(detail['errors']))
-        return save_scan(store,doc,scan,line_id,detail)
+        return await run_local(save_scan, store, doc, scan, line_id, detail)
     except WarehouseError as exc:
         if exc.status in (409,503):raise
-        return store.reject_scan(doc['id'],raw,exc.message,scan['cis'])
+        return (await run_local(store.reject_scan, doc['id'],raw,exc.message,scan['cis']))
     except Exception:
         raise unavailable()

@@ -8,6 +8,9 @@ MarkingApiClient (Protocol). Только реализация клиента р
 """
 from __future__ import annotations
 
+from local_work import run_local
+from operation_diagnostics import timed_async, safe_failure
+
 import asyncio
 import re
 import time
@@ -264,7 +267,7 @@ class Service:
     # cises/short/list failures/successes must not overwrite the scanner health.
     async def lookup_gtd_batch(self, cises: list[str], org_inn: str, *, allow_missing: bool = False) -> dict[str, str | None]:
         """Resolve every KI; never associate reordered short/list replies by position."""
-        token = self._org_token(self._pick_org_inn(org_inn))
+        token = (await run_local(self._org_token, (await run_local(self._pick_org_inn, org_inn))))
         expected = set(cises)
         identities_to_cis = {key: cis for cis in expected
                              for key in (cis, cis[2:16] + cis[18:])}
@@ -312,7 +315,7 @@ class Service:
 
     async def lookup_km_report_batch(self, cises: list[str], org_inn: str) -> dict[str, dict]:
         """Read quantityInPack via info and DT via short/list, paired by KI."""
-        token = self._org_token(self._pick_org_inn(org_inn))
+        token = (await run_local(self._org_token, (await run_local(self._pick_org_inn, org_inn))))
         aliases = {key: cis for cis in cises for key in (cis, cis[2:16] + cis[18:])}
         found = {cis: dict(quantity_in_pack=None, declaration_number=None, status=None, message='') for cis in cises}
 
@@ -377,7 +380,7 @@ class Service:
 
     async def lookup_cis_for_sql(self, codes: list[str], org_inn: str) -> dict[str, dict]:
         """Fetch per-code facts for the SQL integration under its fixed organization."""
-        token = self._org_token(self._pick_org_inn(org_inn))
+        token = (await run_local(self._org_token, (await run_local(self._pick_org_inn, org_inn))))
         try:
             timeout = 35 * ceil(len(codes) / MAX_INFO_BATCH)
             records = await asyncio.wait_for(self.client.info(codes, token), timeout=timeout)
@@ -397,7 +400,7 @@ class Service:
                 rows[cis] = dict(resultCode="UPSTREAM_ERROR", message="Нет корректных сведений ЧЗ по КИ")
                 continue
             if record.get("errorCode") or record.get("errorMessage"):
-                category = self._info_error_category(record)
+                category = (await run_local(self._info_error_category, record))
                 code = {
                     ErrorCategory.KM_NOT_FOUND: "NOT_FOUND",
                     ErrorCategory.NO_PERMISSION: "FORBIDDEN",
@@ -425,7 +428,7 @@ class Service:
                 row.update(resultCode="PARTIAL", message="ЧЗ не вернул корректные поля: " + ", ".join(missing))
             declaration = info.get("declaration")
             if isinstance(declaration, dict):
-                self._add_sql_declaration(row, declaration.get("declarationRegNumber"), declaration.get("declarationDate"))
+                (await run_local(self._add_sql_declaration, row, declaration.get("declarationRegNumber"), declaration.get("declarationDate")))
             rows[cis] = row
 
         found = [cis for cis, row in rows.items() if "GTIN" in row]
@@ -467,7 +470,7 @@ class Service:
             except ValueError:
                 continue
             if details.get("gtin") == cis[2:16]:
-                self._add_sql_declaration(rows[cis], details.get("declaration_number"), details.get("declaration_date"))
+                (await run_local(self._add_sql_declaration, rows[cis], details.get("declaration_number"), details.get("declaration_date")))
 
     async def _add_sql_articles(self, rows: dict[str, dict], codes: list[str], gtins: list[str], token: str) -> None:
         try:
@@ -497,8 +500,8 @@ class Service:
             )
             raise AppError(category, parsed.structure_error or CATEGORY_MESSAGES[category])
 
-        use_inn = self._pick_org_inn(org_inn)
-        token = self._org_token(use_inn)
+        use_inn = (await run_local(self._pick_org_inn, org_inn))
+        token = (await run_local(self._org_token, use_inn))
         try:
             records = await self.client.short_info([parsed.api_cis], token)
         except TrueApiError as exc:
@@ -528,7 +531,7 @@ class Service:
     # ---- scan (один КМ) ------------------------------------------------
 
     async def scan(self, raw_code: str, org_inn: Optional[str] = None) -> ScanResult:
-        policy = self.policy_getter()
+        policy = (await run_local(self.policy_getter))
         result = ScanResult(raw_code=raw_code)
 
         parsed = parse(raw_code)
@@ -554,14 +557,14 @@ class Service:
             return result
 
         try:
-            use_inn = self._pick_org_inn(org_inn)
+            use_inn = (await run_local(self._pick_org_inn, org_inn))
         except AppError as e:
             result.error_category = e.category
             result.error_message = e.message
             return result
 
         try:
-            token = self._org_token(use_inn)
+            token = (await run_local(self._org_token, use_inn))
         except AppError as e:
             result.error_category = e.category
             result.error_message = e.message
@@ -617,7 +620,7 @@ class Service:
 
         # запись может содержать индивидуальную ошибку по этому КИ
         if rec.get("errorMessage") or rec.get("errorCode"):
-            result.error_category = self._info_error_category(rec)
+            result.error_category = (await run_local(self._info_error_category, rec))
             result.error_message = rec.get("errorMessage") or CATEGORY_MESSAGES[result.error_category]
             # при 422/owner — владелец недоступен, но не ошибка структуры КМ
             return result
@@ -627,16 +630,17 @@ class Service:
             result.error_message = INFO_PAIRING_ERROR
             return result
 
-        self._apply_cisinfo(result, rec, policy)
-        self._classify_owner(result)
+        (await run_local(self._apply_cisinfo, result, rec, policy))
+        (await run_local(self._classify_owner, result))
         return result
 
     # ---- batch ---------------------------------------------------------
 
+    @timed_async('chz.scan_batch', id_arg=None)
     async def scan_batch(
         self, lines: list[str], org_inn: Optional[str] = None
     ) -> list[ScanResult]:
-        policy = self.policy_getter()
+        policy = (await run_local(self.policy_getter))
         cleaned = [ln.strip() for ln in lines if ln.strip()]
         results: list[ScanResult] = []
         valid: list[tuple[int, str]] = []
@@ -671,7 +675,7 @@ class Service:
             return results
 
         try:
-            use_inn = self._pick_org_inn(org_inn)
+            use_inn = (await run_local(self._pick_org_inn, org_inn))
         except AppError as e:
             for sr in results:
                 if sr.structure_valid:
@@ -680,7 +684,7 @@ class Service:
             return results
 
         try:
-            token = self._org_token(use_inn)
+            token = (await run_local(self._org_token, use_inn))
         except AppError as e:
             for sr in results:
                 if sr.structure_valid:
@@ -736,15 +740,15 @@ class Service:
                 sr.error_message = CATEGORY_MESSAGES[ErrorCategory.KM_NOT_FOUND]
                 continue
             if rec.get("errorMessage") or rec.get("errorCode"):
-                sr.error_category = self._info_error_category(rec)
+                sr.error_category = (await run_local(self._info_error_category, rec))
                 sr.error_message = rec.get("errorMessage") or CATEGORY_MESSAGES[sr.error_category]
                 continue
             if not _info_record_gtin_matches(rec, cis):
                 sr.error_category = ErrorCategory.API_ERROR
                 sr.error_message = INFO_PAIRING_ERROR
                 continue
-            self._apply_cisinfo(sr, rec, policy)
-            self._classify_owner(sr)
+            (await run_local(self._apply_cisinfo, sr, rec, policy))
+            (await run_local(self._classify_owner, sr))
 
         return results
 
@@ -770,7 +774,7 @@ class Service:
                 "name": org.name,
                 "statuses": {},
             }
-            token = self.tokens.get(org.inn)
+            token = await run_local(self.tokens.get, org.inn)
             if not token:
                 # нет токена — организация полностью недоступна; статусы не заполняем,
                 # помечаем на уровне организации. Такая организация НЕ тянет вниз total.
@@ -854,7 +858,7 @@ class Service:
             any(s.get("complete") and not s.get("error") for s in r["statuses"].values())
             for r in results
         )
-        any_token = any(self.tokens.has(o.inn) for o in orgs)
+        any_token = await run_local(lambda: any(self.tokens.has(o.inn) for o in orgs))
         if any_complete:
             self._mark_trueapi_success()
         elif any_token:
@@ -918,7 +922,7 @@ class Service:
                 e.category,
                 e.message or CATEGORY_MESSAGES.get(e.category, "Ошибка авторизации"),
             )
-        self.tokens.set(inn, token)
+        (await run_local(self.tokens.set, inn, token))
         return token
 
 

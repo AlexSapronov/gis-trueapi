@@ -1,4 +1,6 @@
 """In-process division backend; all durable state lives in the warehouse database."""
+from local_work import run_local
+from operation_diagnostics import safe_failure
 import asyncio
 import base64
 import hashlib
@@ -33,6 +35,26 @@ class SharedGateway(Gateway):
 
 
 class DivisionBackend:
+    def _save_configuration(self, organizations):
+        with self.store.transaction() as db:
+            db.execute('INSERT OR REPLACE INTO division_configuration VALUES(1,?)',(json.dumps(organizations,ensure_ascii=False),))
+
+    def _claim_signer_lease(self, body, job_id):
+        with self.store.transaction() as db:
+            lease=db.execute('SELECT * FROM division_signer_leases WHERE job_id=?',(job_id,)).fetchone()
+            if not lease or lease['expires']<time.time() or not hmac.compare_digest(lease['token'],body.lease):
+                raise ValueError('Истёк срок задания подписи')
+            if not hmac.compare_digest(lease['sha256'],body.sha256):
+                raise ValueError('Подписаны другие байты')
+            db.execute('DELETE FROM division_signer_leases WHERE job_id=?',(job_id,))
+
+    def _reserve_batch(self, batch_id, code, fingerprint, parts, report_before_print, request_id):
+        with self.store.transaction() as db:
+            db.execute('''INSERT INTO division_auto_split_batches
+                (id,request_id,fingerprint,source_cis,source_code,parts,state,created,updated,report_before_print)
+                VALUES (?,?,?,?,?,?,'creating',?,?,?)''',
+                (batch_id,request_id,fingerprint,code.cis,code.full,json.dumps(parts),now(),now(),int(report_before_print)))
+
     def __init__(self, warehouse, tokens, mode='live', transport=None):
         self.warehouse=warehouse
         self.store=Store(warehouse.path)
@@ -46,6 +68,13 @@ class DivisionBackend:
         self.service=Service(self.settings,self.store,SharedGateway(self.settings,self.store,tokens,transport))
         self.lock=asyncio.Lock()
         self.task=None
+        self.initialized=False
+
+    async def initialize(self):
+        async with self.lock:
+            if not self.initialized:
+                await run_local(self.service.recover_interrupted)
+                self.initialized=True
 
     @property
     def enabled(self):
@@ -57,6 +86,7 @@ class DivisionBackend:
             try: await self.task
             except asyncio.CancelledError: pass
             self.task=None
+        self.initialized=False
 
     def start(self):
         if not self.task or self.task.done():
@@ -90,7 +120,7 @@ class DivisionBackend:
         }
 
     async def _refresh(self, batch_id):
-        row = self.store.one('SELECT * FROM division_auto_split_batches WHERE id=?', (batch_id,))
+        row = (await run_local(self.store.one, 'SELECT * FROM division_auto_split_batches WHERE id=?', (batch_id,)))
         if not row:
             raise ValueError('Задание разделения не найдено')
         if row['state'] in ('failed', 'done', 'creating', 'cancelled'):
@@ -103,25 +133,25 @@ class DivisionBackend:
             operations = []
             try:
                 for op_id in operation_ids:
-                    op = self.service.operation(op_id)
+                    op = (await run_local(self.service.operation, op_id))
                     if op['state'] == 'order_pending':
                         op = await self.service.poll_order(op_id)
                     operations.append(op)
             except Exception as exc:
-                self.update_batch(batch_id, error=str(exc)[:1000])
-                return self.batch_payload(self.store.one('SELECT * FROM division_auto_split_batches WHERE id=?', (batch_id,)))
+                (await run_local(self.update_batch, batch_id, error=str(exc)[:1000]))
+                return self.batch_payload((await run_local(self.store.one, 'SELECT * FROM division_auto_split_batches WHERE id=?', (batch_id,))))
             if any(op['state'] in ('order_rejected','order_unknown','codes_unknown') for op in operations):
-                self.update_batch(batch_id, state='failed', error='Заказ КМ требует разбора ответственным')
+                (await run_local(self.update_batch, batch_id, state='failed', error='Заказ КМ требует разбора ответственным'))
             if operations and all(op['state'] == 'ready' for op in operations):
                 source = parse(row['source_code'])
-                source_row = self.store.one('SELECT baseline FROM division_sources WHERE cis=?', (row['source_cis'],))
+                source_row = (await run_local(self.store.one, 'SELECT baseline FROM division_sources WHERE cis=?', (row['source_cis'],)))
                 if not source_row:
-                    self.update_batch(batch_id, state='failed', error='Не найден исходный КМ в журнале разделений')
+                    (await run_local(self.update_batch, batch_id, state='failed', error='Не найден исходный КМ в журнале разделений'))
                 else:
-                    completed = self.store.one("SELECT COALESCE(SUM(quantity),0) quantity FROM division_operations WHERE source=? AND state='done'", (row['source_cis'],))
+                    completed = (await run_local(self.store.one, "SELECT COALESCE(SUM(quantity),0) quantity FROM division_operations WHERE source=? AND state='done'", (row['source_cis'],)))
                     remainder = source_row['baseline'] - completed['quantity'] - sum(json.loads(row['parts']))
                     if remainder < 1:
-                        self.update_batch(batch_id, state='failed', error='После разделения должен остаться положительный остаток')
+                        (await run_local(self.update_batch, batch_id, state='failed', error='После разделения должен остаться положительный остаток'))
                     else:
                         base_code = source.full.rsplit(GS + '30', 1)[0] if source.quantity is not None else source.full
                         updated_source = with_quantity(base_code, remainder)
@@ -131,23 +161,23 @@ class DivisionBackend:
                                             'quantity': op['quantity'], 'role': 'new', 'pn': op['pn']})
                         entries.append({'code': updated_source, 'cis': parse(updated_source).cis,
                                         'quantity': remainder, 'role': 'source', 'pn': operations[0]['pn']})
-                        self.update_batch(batch_id, expected_codes=entries, state='ready_to_rescan', error=None)
+                        (await run_local(self.update_batch, batch_id, expected_codes=entries, state='ready_to_rescan', error=None))
         if row['state'] == 'reporting':
             jobs = []
             for job_id in report_job_ids:
-                job = self.service.job(job_id)
+                job = (await run_local(self.service.job, job_id))
                 if job['state'] == 'accepted':
                     try:
                         job = await self.service.poll_report(job_id)
                     except Exception:
-                        logging.exception('Division report check failed: %s', job_id)
+                        safe_failure(logging.getLogger(__name__), 'Division report check failed: %s', job_id)
                 jobs.append(job)
             if jobs and all(job['state'] == 'done' for job in jobs):
-                self.update_batch(batch_id, state='done', error=None)
+                (await run_local(self.update_batch, batch_id, state='done', error=None))
             elif any(job['state'] in ('rejected', 'unknown') for job in jobs):
                 detail = next((job.get('error') for job in jobs if job.get('error')), '')
-                self.update_batch(batch_id, state='failed', error=detail or 'DIVISIONMARK не подтверждён')
-        return self.batch_payload(self.store.one('SELECT * FROM division_auto_split_batches WHERE id=?', (batch_id,)))
+                (await run_local(self.update_batch, batch_id, state='failed', error=detail or 'DIVISIONMARK не подтверждён'))
+        return self.batch_payload((await run_local(self.store.one, 'SELECT * FROM division_auto_split_batches WHERE id=?', (batch_id,))))
 
     async def _ensure_access(self):
         if self.settings.mode=='demo':
@@ -159,8 +189,8 @@ class DivisionBackend:
                     continue
                 except ValueError:
                     pass
-                pending=self.store.one("SELECT id FROM division_jobs WHERE inn=? AND kind=? AND state IN ('prepared','sending','unknown')",
-                                       (org['inn'],'auth_'+kind))
+                pending=(await run_local(self.store.one, "SELECT id FROM division_jobs WHERE inn=? AND kind=? AND state IN ('prepared','sending','unknown')",
+                                       (org['inn'],'auth_'+kind)))
                 if not pending:
                     await self.service.prepare_auth(org['inn'],kind)
 
@@ -170,7 +200,7 @@ class DivisionBackend:
             raise ValueError('Укажите положительные количества частей')
         fingerprint=hashlib.sha256(json.dumps([code.full,parts]+([True] if report_before_print else []),
                                              ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
-        existing=self.store.one('SELECT * FROM division_auto_split_batches WHERE request_id=?',(request_id,))
+        existing=(await run_local(self.store.one, 'SELECT * FROM division_auto_split_batches WHERE request_id=?',(request_id,)))
         if existing:
             if existing['fingerprint']!=fingerprint:
                 raise ValueError('Идентификатор запроса уже использован с другими данными')
@@ -179,9 +209,9 @@ class DivisionBackend:
             batch_id=existing['id'];operation_ids=json.loads(existing['operation_ids'])
         else:
             # Never restart a legacy reservation locally without a stopped-service import.
-            if self.store.one("SELECT id FROM warehouse_splits WHERE backend='external' AND state!='done' LIMIT 1"):
+            if (await run_local(self.store.one, "SELECT id FROM warehouse_splits WHERE backend='external' AND state!='done' LIMIT 1")):
                 raise ValueError('Сначала перенесите незавершённые операции из KM Split в GIS')
-            pending=self.store.one("SELECT id FROM division_auto_split_batches WHERE source_cis=? AND state IN ('creating','ordering','ready_to_rescan','reporting','introducing','failed')",(code.cis,))
+            pending=(await run_local(self.store.one, "SELECT id FROM division_auto_split_batches WHERE source_cis=? AND state IN ('creating','ordering','ready_to_rescan','reporting','introducing','failed')",(code.cis,)))
             if pending:
                 raise ValueError('Для исходного КМ уже выполняется разделение или требуется разбор')
             await self._ensure_access()
@@ -191,21 +221,17 @@ class DivisionBackend:
             # Obtain OMS access before reserving a partially created batch.
             if self.settings.mode=='live':self.service.gateway.token(info['inn'],'oms')
             batch_id=str(uuid4());operation_ids=[]
-            with self.store.transaction() as db:
-                db.execute('''INSERT INTO division_auto_split_batches
-                    (id,request_id,fingerprint,source_cis,source_code,parts,state,created,updated,report_before_print)
-                    VALUES (?,?,?,?,?,?,'creating',?,?,?)''',
-                    (batch_id,request_id,fingerprint,code.cis,code.full,json.dumps(parts),now(),now(),int(report_before_print)))
+            await run_local(self._reserve_batch, batch_id, code, fingerprint, parts, report_before_print, request_id)
         try:
             for index in range(len(operation_ids),len(parts)):
                 op=await self.service.create(code.full,parts[index],str(uuid5(UUID(request_id),str(index))))
                 operation_ids.append(op['id'])
                 # Keep 'creating' until every part is reserved. A crash can safely resume.
-                self.update_batch(batch_id,operation_ids=operation_ids,state='creating')
-            self.update_batch(batch_id,state='ordering')
+                (await run_local(self.update_batch, batch_id,operation_ids=operation_ids,state='creating'))
+            (await run_local(self.update_batch, batch_id,state='ordering'))
         except Exception as exc:
-            self.update_batch(batch_id,operation_ids=operation_ids,state='failed',
-                              error=('Разделение требует разбора; повторный заказ запрещён: '+str(exc))[:1000])
+            (await run_local(self.update_batch, batch_id,operation_ids=operation_ids,state='failed',
+                              error=('Разделение требует разбора; повторный заказ запрещён: '+str(exc))[:1000]))
         return await self._refresh(batch_id)
 
     async def create(self, raw, parts, request_id, report_before_print=False):
@@ -227,15 +253,15 @@ class DivisionBackend:
                     return current
                 if current['state']!='ready_to_rescan':
                     raise ValueError('Разделение ещё не готово к подтверждению этикеток')
-                row=self.store.one('SELECT * FROM division_auto_split_batches WHERE id=?',(batch_id,))
+                row=(await run_local(self.store.one, 'SELECT * FROM division_auto_split_batches WHERE id=?',(batch_id,)))
                 expected={item['cis'] for item in json.loads(row['expected_codes'])}
                 if len(scanned_cis)!=len(set(scanned_cis)) or set(scanned_cis)!=expected:
                     raise ValueError('Повторно отсканируйте все подготовленные этикетки')
                 if row['report_before_print']:
-                    self.update_batch(batch_id,state='done',error=None)
+                    (await run_local(self.update_batch, batch_id,state='done',error=None))
                 else:
                     jobs=await self.service.prepare_reports(json.loads(row['operation_ids']),True)
-                    self.update_batch(batch_id,state='reporting',report_job_ids=[j['id'] for j in jobs],error=None)
+                    (await run_local(self.update_batch, batch_id,state='reporting',report_job_ids=[j['id'] for j in jobs],error=None))
                 return await self._refresh(batch_id)
             except Exception as exc:raise DivisionError(str(exc)) from exc
 
@@ -246,8 +272,8 @@ class DivisionBackend:
                 allowed=('ready_to_rescan','done') if current['report_before_print'] else ('ready_to_rescan','reporting','done')
                 if current['state'] not in allowed:
                     raise ValueError('Ожидайте готовности КМ')
-                row=self.store.one('SELECT expected_codes FROM division_auto_split_batches WHERE id=?',(batch_id,))
-                return render_labels(json.loads(row['expected_codes']),self.settings.mode=='demo')
+                row=(await run_local(self.store.one, 'SELECT expected_codes FROM division_auto_split_batches WHERE id=?',(batch_id,)))
+                return (await run_local(render_labels, json.loads(row['expected_codes']),self.settings.mode=='demo'))
             except Exception as exc:raise DivisionError(str(exc)) from exc
 
     def jobs(self):
@@ -269,13 +295,13 @@ class DivisionBackend:
 
     async def cancel_order(self, job_id):
         async with self.lock:
-            job = self.service.job(job_id)
+            job = (await run_local(self.service.job, job_id))
             if job['kind'] != 'order' or job['state'] != 'rejected':
                 raise ValueError('Можно отменить только отклонённый заказ')
             # Keep batch reservations while any sibling has an issued code or
             # an unknown submission result. No remote cancellation is guessed.
-            result = self.service.cancel(job_id)
-            self._release_cancelled_batches()
+            result = (await run_local(self.service.cancel, job_id))
+            (await run_local(self._release_cancelled_batches))
             return {'id': result['id'], 'state': result['state']}
 
     def _release_cancelled_batches(self):
@@ -293,35 +319,36 @@ class DivisionBackend:
 
     async def advance_once(self):
         async with self.lock:
-            self._release_cancelled_batches()
-            for pending in self.store.all("""SELECT j.id FROM division_jobs j
+            (await run_local(self._release_cancelled_batches))
+            for pending in (await run_local(self.store.all, """SELECT j.id FROM division_jobs j
                 WHERE j.kind='report' AND j.state='accepted' AND NOT EXISTS (
                     SELECT 1 FROM division_auto_split_batches b,json_each(b.report_job_ids) r
-                    WHERE r.value=j.id AND b.state NOT IN ('done','failed'))"""):
+                    WHERE r.value=j.id AND b.state NOT IN ('done','failed'))""")):
                 try:
                     await self.service.poll_report(pending['id'])
                 except Exception:
-                    logging.exception('Division independent report check failed: %s',pending['id'])
-            reservations=self.store.all("SELECT * FROM warehouse_splits WHERE backend='local' AND external_batch_id IS NULL AND state='ordering'")
+                    safe_failure(logging.getLogger(__name__), 'Division independent report check failed: %s',pending['id'])
+            reservations=(await run_local(self.store.all, "SELECT * FROM warehouse_splits WHERE backend='local' AND external_batch_id IS NULL AND state='ordering'"))
             for row in reservations:
                 try:
                     batch=await self._create(row['source_raw_code'],json.loads(row['parts']),row['request_id'],row['workflow']=='selected')
-                    self.warehouse.update_split(row['document_id'],row['id'],batch)
+                    (await run_local(self.warehouse.update_split, row['document_id'],row['id'],batch))
                 except Exception:
-                    logging.exception('Division reservation recovery failed: %s',row['id'])
-            for batch in self.store.all("SELECT * FROM division_auto_split_batches WHERE state NOT IN ('done','failed','cancelled')"):
+                    safe_failure(logging.getLogger(__name__), 'Division reservation recovery failed: %s',row['id'])
+            for batch in (await run_local(self.store.all, "SELECT * FROM division_auto_split_batches WHERE state NOT IN ('done','failed','cancelled')")):
                 try:
                     if batch['state']=='creating':
                         await self._create(batch['source_code'],json.loads(batch['parts']),batch['request_id'],bool(batch['report_before_print']))
                     else:
                         await self._refresh(batch['id'])
                 except Exception:
-                    logging.exception('Division status update failed: %s',batch['id'])
+                    safe_failure(logging.getLogger(__name__), 'Division status update failed: %s',batch['id'])
 
     async def _worker(self):
+        await self.initialize()
         while True:
             try:await self.advance_once()
-            except Exception:logging.exception('Division worker failed')
+            except Exception:safe_failure(logging.getLogger(__name__), 'Division worker failed')
             await asyncio.sleep(3)
 
     def signer_next(self, thumbprint):
@@ -347,19 +374,17 @@ class DivisionBackend:
     async def signer_result(self, body):
         async with self.lock:
             job_id=body.id.removeprefix('division:')
-            with self.store.transaction() as db:
-                lease=db.execute('SELECT * FROM division_signer_leases WHERE job_id=?',(job_id,)).fetchone()
-                if not lease or lease['expires']<time.time() or not hmac.compare_digest(lease['token'],body.lease):
-                    raise ValueError('Истёк срок задания подписи')
-                if not hmac.compare_digest(lease['sha256'],body.sha256):
-                    raise ValueError('Подписаны другие байты')
-                db.execute('DELETE FROM division_signer_leases WHERE job_id=?',(job_id,))
+            await run_local(self._claim_signer_lease, body, job_id)
             result=await self.service.submit(job_id,body.signature)
             # Authentication issued by the division engine also refreshes GIS access.
             if result['kind']=='auth_true' and result['state']=='done' and self.service.gateway.shared_tokens:
-                self.service.gateway.shared_tokens.set(result['inn'],self.store.one(
-                    "SELECT token FROM division_tokens WHERE inn=? AND kind='true'",(result['inn'],))['token'])
+                (await run_local(self.service.gateway.shared_tokens.set, result['inn'],(await run_local(self.store.one,
+                    "SELECT token FROM division_tokens WHERE inn=? AND kind='true'",(result['inn'],)))['token']))
             return {'id':body.id,'state':result['state'],'error':result.get('error')}
+
+    def receipt_payload(self, job_id):
+        row = self.store.one('SELECT payload FROM division_receipts WHERE job_id=?', (str(job_id),))
+        return row['payload'] if row else None
 
     def configuration(self):
         return {'organizations':self.settings.organizations,'configured':self.enabled,
@@ -368,17 +393,16 @@ class DivisionBackend:
     async def configure(self, organizations):
         async with self.lock:
             Settings.validate_organizations(organizations)
-            if self.store.one("SELECT id FROM division_auto_split_batches WHERE state NOT IN ('done','failed') LIMIT 1"):
+            if (await run_local(self.store.one, "SELECT id FROM division_auto_split_batches WHERE state NOT IN ('done','failed') LIMIT 1")):
                 raise ValueError('Сначала завершите текущие разделения')
-            with self.store.transaction() as db:
-                db.execute('INSERT OR REPLACE INTO division_configuration VALUES(1,?)',(json.dumps(organizations,ensure_ascii=False),))
+            await run_local(self._save_configuration, organizations)
             self.settings.organizations=organizations
-            return self.configuration()
+            return (await run_local(self.configuration))
 
     async def auth_oms(self, inn):
         async with self.lock:
-            existing=self.store.one("SELECT id FROM division_jobs WHERE inn=? AND kind='auth_oms' AND state='prepared' ORDER BY created DESC LIMIT 1",(inn,))
-            job=self.service.job_view(existing['id']) if existing else await self.service.prepare_auth(inn,'oms')
+            existing=(await run_local(self.store.one, "SELECT id FROM division_jobs WHERE inn=? AND kind='auth_oms' AND state='prepared' ORDER BY created DESC LIMIT 1",(inn,)))
+            job=(await run_local(self.service.job_view, existing['id'])) if existing else await self.service.prepare_auth(inn,'oms')
             return {'id':'division:'+job['id'],'state':job['state'],'inn':inn}
 
     def auth_job(self, job_id):

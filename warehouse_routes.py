@@ -1,6 +1,8 @@
 """Warehouse HTTP boundary; administrator sessions are shared with token management."""
 from __future__ import annotations
 
+from local_work import run_local
+
 import asyncio
 import re
 from uuid import UUID
@@ -124,6 +126,10 @@ class EditBody(DocumentVersion):
 
 
 class WarehouseFilters(BaseModel):
+    summary: bool = False
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1, le=200)
+    sort: Literal['priority','number','date','unscanned'] = 'priority'
     kind: Literal['shipment','receipt'] | None = None
     org_inn: str | None = Field(default=None,max_length=12)
     scan_state: Literal['all','unscanned','scanned'] = 'all'
@@ -213,11 +219,11 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def documents(filters: Annotated[WarehouseFilters, Query()]):
         if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
             raise WarehouseError('Начало периода позже окончания')
-        return {'documents': store_getter().list(**filters.model_dump())}
+        return store_getter().list_page(**filters.model_dump())
 
     @router.get('/api/warehouse/documents/{document_id}')
     async def document(document_id: str):
-        doc = visible(document_id)
+        doc = (await run_local(visible, document_id))
         if (doc['status'] == 'active' and not doc['checking']
                 and split_needs_refresh(doc)):
             try:
@@ -225,7 +231,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
             except WarehouseError as exc:
                 if exc.status != 409:
                     raise
-            doc = visible(document_id)
+            doc = (await run_local(visible, document_id))
         return doc
 
     @router.post('/api/warehouse/resolve-document')
@@ -248,7 +254,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @router.post('/api/warehouse/documents/{document_id}/scans')
     async def add_scan(document_id: str, body: ScanBody):
-        visible(document_id)
+        (await run_local(visible, document_id))
         return await add_warehouse_scan(store_getter(),service_getter(),document_id,body.code,body.document_gtin,body.pn_confirmed,body.pn_line_id)
 
     @router.post('/api/warehouse/documents/{document_id}/receipt-scanning')
@@ -267,7 +273,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @router.post('/api/warehouse/documents/{document_id}/split-selection')
     async def select_source(document_id: str, body: SplitSelectionBody):
-        visible(document_id)
+        (await run_local(visible, document_id))
         return await select_split_source(store_getter(),service_getter(),document_id,body.code,body.selection_id,body.version)
 
     @router.delete('/api/warehouse/documents/{document_id}/scans/{scan_id}')
@@ -277,8 +283,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @router.get('/api/warehouse/documents/{document_id}/splits/{split_id}/labels.pdf')
     async def split_labels(document_id: str, split_id: str):
-        visible(document_id)
-        split = store_getter().split_record(document_id, split_id)
+        (await run_local(visible, document_id))
+        split = (await run_local(store_getter().split_record, document_id, split_id))
         if (split['state'] not in ('ready_to_rescan', 'reporting', 'done') or not split['external_batch_id']
                 or (split.get('workflow')=='selected' and split['state'] not in ('ready_to_rescan','done'))):
             raise WarehouseError('Этикетки ещё не готовы', 409)
@@ -295,7 +301,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @router.post('/api/warehouse/documents/{document_id}/check')
     async def check(document_id: str):
-        visible(document_id)
+        (await run_local(visible, document_id))
         try:
             return await check_document(store_getter(), service_getter(), document_id)
         except TimeoutError:
@@ -350,7 +356,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
         if not (file.filename or '').lower().endswith('.xlsx'):
             raise WarehouseError('Справочник должен иметь формат .xlsx')
         content = await file.read(MAX_FILE_SIZE + 1)
-        return await asyncio.to_thread(store_getter().import_marking_policies, content, file.filename)
+        return (await run_local(store_getter().import_marking_policies, content, file.filename))
 
     @admin.get('/settings')
     def admin_settings():
@@ -387,7 +393,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
             challenge = await service_getter().auth_challenge(body.inn)
         except AppError as exc:
             raise WarehouseError(exc.message, 502) from exc
-        return store_getter().signer_job_create(body.inn, challenge['uuid'], challenge['data'])
+        return (await run_local(store_getter().signer_job_create, body.inn, challenge['uuid'], challenge['data']))
 
     @admin.get('/signer/jobs/{job_id}')
     def signer_job(job_id: str):
@@ -433,10 +439,10 @@ def install_warehouse(app, service_getter, store_getter, templates):
 
     @admin.get('/division/reports/{job_id}/receipt.json')
     def division_receipt(job_id: UUID):
-        row = service_getter().division.store.one('SELECT payload FROM division_receipts WHERE job_id=?',(str(job_id),))
-        if not row:
+        payload = service_getter().division.receipt_payload(job_id)
+        if payload is None:
             raise WarehouseError('Квитанция ещё не получена',404)
-        return Response(row['payload'],media_type='application/json',headers={
+        return Response(payload,media_type='application/json',headers={
             'Content-Disposition': 'attachment; filename="receipt-' + str(job_id) + '.json"'})
 
     @admin.get('/division/jobs/{job_id}')
@@ -450,7 +456,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def admin_documents(filters: Annotated[AdminFilters, Query()]):
         if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
             raise WarehouseError('Начало периода позже окончания')
-        return {'documents': store_getter().list(admin=True, **filters.model_dump())}
+        return store_getter().list_page(admin=True, **filters.model_dump())
 
     @admin.post('/documents/shipped')
     def mark_selected_shipped(body: BulkShipmentBody):
@@ -481,9 +487,9 @@ def install_warehouse(app, service_getter, store_getter, templates):
                                 document_date: str = Form(''), file: UploadFile = File(...)):
         from warehouse_pn_receipt import import_pn_receipt
         store=store_getter()
-        org=org_inn or store.application_settings()['values']['receipt_default_org']
-        data=await asyncio.to_thread(import_pn_receipt,await file.read(MAX_FILE_SIZE+1),org,document_number,document_date)
-        return await asyncio.to_thread(store.create,*data)
+        org=org_inn or (await run_local(store.application_settings))['values']['receipt_default_org']
+        data=(await run_local(import_pn_receipt,await file.read(MAX_FILE_SIZE+1),org,document_number,document_date))
+        return (await run_local(store.create,*data))
 
     @admin.get('/templates/{kind}')
     def download_template(kind: str):
@@ -500,8 +506,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @admin.get('/shipment-invoices/reports/{report_id}')
     async def download_shipment_report(report_id: str):
         from shipment_report import export_report, current_report
-        report = await asyncio.to_thread(current_report, store_getter(), report_id)
-        content = await asyncio.to_thread(export_report, report)
+        report = (await run_local(current_report, store_getter(), report_id))
+        content = (await run_local(export_report, report))
         return xlsx_response(content, 'shipment-import-report.xlsx')
 
     @admin.post('/shipment-invoices')
@@ -513,7 +519,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
             if not (gtd_file.filename or '').lower().endswith('.xlsx'):
                 raise WarehouseError('Файл разбивки ГТД должен иметь формат .xlsx')
             gtd_content = await gtd_file.read(MAX_FILE_SIZE + 1)
-        return await asyncio.to_thread(import_bulk, store_getter(), content, gtd_content)
+        return (await run_local(import_bulk, store_getter(), content, gtd_content))
 
     @admin.get('/documents/{document_id}')
     def admin_document(document_id: str):
@@ -522,12 +528,12 @@ def install_warehouse(app, service_getter, store_getter, templates):
     @admin.post('/documents/{document_id}/append-codes')
     async def append_codes(document_id: str, file: UploadFile = File(...)):
         store = store_getter()
-        doc = await asyncio.to_thread(store.get, document_id)
+        doc = (await run_local(store.get, document_id))
         content = await file.read(MAX_FILE_SIZE + 1)
-        header, lines, expected = await asyncio.to_thread(
+        header, lines, expected = (await run_local(
             import_xlsx, content, 'receipt', None, doc['number'], doc['date'],
-            append=True, fallback_org=doc['org_inn'])
-        return await asyncio.to_thread(store.append_codes, document_id, header, lines, expected)
+            append=True, fallback_org=doc['org_inn']))
+        return (await run_local(store.append_codes, document_id, header, lines, expected))
 
     @admin.patch('/documents/{document_id}')
     def edit(document_id: str, body: EditBody):
@@ -588,21 +594,22 @@ def install_warehouse(app, service_getter, store_getter, templates):
     async def upload_upd(document_id: str, file: UploadFile = File(...), force_without_invoice: bool = Form(False)):
         content = await file.read(MAX_XML_SIZE + 1)
         store = store_getter()
-        doc = document_for_xml(store.get(document_id), force_without_invoice)
-        info = await asyncio.to_thread(inspect_xml, content, doc, store.upd_aliases(doc['org_inn']))
-        upload_id = store.upd_create(doc, content, force_without_invoice)
+        doc = document_for_xml((await run_local(store.get, document_id)), force_without_invoice)
+        aliases = await run_local(store.upd_aliases, doc['org_inn'])
+        info = await run_local(inspect_xml, content, doc, aliases)
+        upload_id = (await run_local(store.upd_create, doc, content, force_without_invoice))
         return {**info, 'upload_id': upload_id, 'marking_policy': doc['marking_policy'], 'force_without_invoice': force_without_invoice}
 
     @admin.post('/documents/{document_id}/upd/{upload_id}/prepare')
     async def prepare_upd(document_id: str, upload_id: str, body: UpdMapping):
         store = store_getter()
-        upload, doc = store.upd_get(document_id, upload_id)
+        upload, doc = (await run_local(store.upd_get, document_id, upload_id))
         doc = document_for_xml(doc, bool(upload['force_without_invoice']))
         from upd_prepare import prepare_output
         result, output, filename, aliases, _ = await prepare_output(service_getter(), upload['source'], doc,
             body.mapping, body.fill_gtd, body.save_links, body.withdrawal_reason)
-        store.upd_finish(document_id, upload_id, output, filename,
-                         result['rows'] if result.get('ready') else result, aliases)
+        (await run_local(store.upd_finish, document_id, upload_id, output, filename,
+                         result['rows'] if result.get('ready') else result, aliases))
         return result
 
     @admin.get('/documents/{document_id}/upd/{upload_id}/download')
