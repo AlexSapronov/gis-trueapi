@@ -344,3 +344,22 @@ def test_auto_reason_is_resolved_for_resumed_batch_with_old_choose_default(setup
     store.upd_batch_info(job['id'],item['id'],meta)
     job=prepare(client,job)
     assert job['files'][0]['status']=='ready',job
+
+
+def test_replaced_accounting_number_never_auto_matches_obsolete_xml(setup):
+    store,client=setup
+    doc=completed(store)
+    link(store,doc,[('BUH-OLD',3,DT1)])
+    with store.connection() as c:
+        previous=json.loads(c.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC LIMIT 1').fetchone()[0])['results'][0]
+    replacement={**previous,'accounting_file_uploaded':True,
+        'accounting_links':[{**previous['accounting_links'][0],'number':'BUH-NEW'}]}
+    store.save_bulk_report({'results':[replacement]})
+    stale=upload(client,content('BUH-OLD'))
+    assert not stale['files'][0]['meta']['selection']
+    current=upload(client,content('BUH-NEW'))
+    assert current['files'][0]['meta']['method']=='Номер бух. накладной и ИНН'
+    assert current['files'][0]['meta']['selection'][0]['document_id']==doc['id']
+    store.save_bulk_report({'results':[{**replacement,'accounting_links':[]}]})
+    removed=upload(client,content('BUH-NEW'))
+    assert not removed['files'][0]['meta']['selection']
