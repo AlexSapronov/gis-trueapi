@@ -418,3 +418,22 @@ async def test_bcib_split_source_is_excluded_until_actually_rescanned(tmp_path,s
     assert {x['Code']:x['QuantityInPack'] for x in actual}=={
         ki('split-source'):60,ki('split-child'):40}
     assert all(x['InvoiceId']=='444' for x in actual) and not warnings
+
+
+async def test_concurrent_async_triggers_launch_only_one_export(tmp_path, store, svc, monkeypatch):
+    exporter = exchange(tmp_path, store, svc).streams['inventory']
+    release, started = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def delayed_run(**kwargs):
+        calls.append(kwargs)
+        started.set()
+        await release.wait()
+        return True
+    monkeypatch.setattr(exporter, 'run', delayed_run)
+    try:
+        results = await asyncio.gather(*(exporter.atrigger() for _ in range(8)))
+        await asyncio.wait_for(started.wait(), 2)
+        assert results.count(True) == 1 and len(calls) == 1
+    finally:
+        release.set()
+        await exporter.close()

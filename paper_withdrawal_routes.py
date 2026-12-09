@@ -1,4 +1,5 @@
 """Admin-only paper-UPD withdrawal controls; no public signing endpoint."""
+from local_work import run_local
 import asyncio
 from datetime import date
 from typing import Literal
@@ -52,7 +53,7 @@ def install_paper_withdrawal(admin, backend_getter):
                               version: int = Form(...), revision: int = Form(...),
                               accounting_sha: str = Form(...)):
         content = await file.read(MAX_FILE_SIZE+1)
-        return await asyncio.to_thread(backend_getter().import_accounting,document_id,content,version,revision,accounting_sha)
+        return await run_local(backend_getter().import_accounting,document_id,content,version,revision,accounting_sha)
 
     @admin.put('/documents/{document_id}/paper-withdrawal/accounting')
     def accounting(document_id: str, body: PaperAccountingEdit):

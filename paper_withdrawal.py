@@ -521,7 +521,7 @@ class PaperWithdrawals:
     async def fresh(self, manifest, inn):
         from service import _pair_info_records
         service = self.service_getter()
-        token = service._org_token(inn)
+        token = await run_local(service._org_token, inn)
         codes = [item['cis'] for item in manifest]
         try:
             rows = _pair_info_records(await service.client.info(codes,token), codes)
@@ -619,7 +619,7 @@ class PaperWithdrawals:
             try:
                 await run_local(self._validate_signed_plan, manifest, original, row, store)
                 await self.fresh(manifest,original['inn'])
-                token = self.service_getter()._org_token(original['inn'])
+                token = await run_local(self.service_getter()._org_token, original['inn'])
                 await run_local(self._claim_dispatch, job_id, manifest, original, result, row, store)
             except asyncio.CancelledError:
                 await run_local(self._interrupt_dispatch, job_id)
@@ -675,7 +675,7 @@ class PaperWithdrawals:
         if row is None:
             return
         client = self.service_getter().client
-        token = self.service_getter()._org_token(json.loads(row['body'])['inn'])
+        token = await run_local(self.service_getter()._org_token, json.loads(row['body'])['inn'])
         response = await client.http.get(client._url('/api/v4/true-api/doc/'+row['remote_id']+'/info'),
             params={'pg':'radio'},headers={'Authorization':'Bearer '+token},timeout=30)
         if response.status_code != 200: raise WarehouseError('Не удалось получить статус вывода из ЧЗ',502)
@@ -697,7 +697,7 @@ class PaperWithdrawals:
             row = await run_local(self._read_unknown_dispatch, document_id, store)
             original = json.loads(row['body'])
             client = self.service_getter().client
-            token = self.service_getter()._org_token(original['inn'])
+            token = await run_local(self.service_getter()._org_token, original['inn'])
             response = await client.http.get(client._url('/api/v4/true-api/doc/'+remote_id+'/info'),
                 params={'pg':'radio','body':'true'},headers={'Authorization':'Bearer '+token},timeout=30)
             if response.status_code != 200: raise WarehouseError('Не удалось получить документ из ЧЗ',502)

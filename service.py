@@ -774,7 +774,7 @@ class Service:
                 "name": org.name,
                 "statuses": {},
             }
-            token = self.tokens.get(org.inn)
+            token = await run_local(self.tokens.get, org.inn)
             if not token:
                 # нет токена — организация полностью недоступна; статусы не заполняем,
                 # помечаем на уровне организации. Такая организация НЕ тянет вниз total.
@@ -858,7 +858,7 @@ class Service:
             any(s.get("complete") and not s.get("error") for s in r["statuses"].values())
             for r in results
         )
-        any_token = any(self.tokens.has(o.inn) for o in orgs)
+        any_token = await run_local(lambda: any(self.tokens.has(o.inn) for o in orgs))
         if any_complete:
             self._mark_trueapi_success()
         elif any_token:

@@ -1,4 +1,5 @@
 """Only the server talks to True API/OMS. No mutating request is retried."""
+from local_work import run_local
 import json
 import re
 from uuid import uuid4
@@ -192,20 +193,20 @@ class Gateway:
     async def info(self, raw, inn=None):
         code = parse(raw)
         if self.settings.mode == 'demo':
-            issued = self.store.one('SELECT quantity,inn,pn,state FROM division_operations WHERE substr(new_code,1,38)=?',(code.cis,))
+            issued = (await run_local(self.store.one, 'SELECT quantity,inn,pn,state FROM division_operations WHERE substr(new_code,1,38)=?',(code.cis,)))
             if issued:
                 return dict(cis=code.cis,full=code.full,gtin=code.gtin,inn=issued['inn'],pn=issued['pn'],
                             quantity=issued['quantity'],status='INTRODUCED' if issued['state']=='done' else 'EMITTED')
             # Simulate the registry from persisted successful reports, not transient memory.
-            done = self.store.one("SELECT COALESCE(SUM(quantity),0) n FROM division_operations WHERE source=? AND state='done'", (code.cis,))['n']
+            done = (await run_local(self.store.one, "SELECT COALESCE(SUM(quantity),0) n FROM division_operations WHERE source=? AND state='done'", (code.cis,)))['n']
             return dict(cis=code.cis, full=code.full, gtin=code.gtin, inn='7700000000',
                         pn='DEMO-PN-100', quantity=100-done, status='INTRODUCED')
-        orgs = [self.org(inn)] if inn else self.settings.organizations
+        orgs = [(await run_local(self.org, inn))] if inn else self.settings.organizations
         errors = []
         for org in orgs:
             try:
                 result = await self.request('POST', org['true_api_url'] + '/api/v3/true-api/cises/info',
-                    headers={'Authorization': 'Bearer ' + self.token(org['inn'], 'true'), 'Content-Type': 'application/json'},
+                    headers={'Authorization': 'Bearer ' + (await run_local(self.token, org['inn'], 'true')), 'Content-Type': 'application/json'},
                     body=json.dumps([code.cis]).encode())
             except (RemoteError, ValueError) as e:
                 errors.append(str(e)); continue
@@ -213,7 +214,7 @@ class Gateway:
                 continue
             ci = result[0].get('cisInfo', {})
             owner = ci.get('ownerInn')
-            self.org(owner)  # Unknown owners fail closed.
+            (await run_local(self.org, owner))  # Unknown owners fail closed.
             if owner != org['inn']:
                 if inn is not None:
                     raise ValueError('Владелец КМ не соответствует выбранной организации')
@@ -231,7 +232,7 @@ class Gateway:
             pn = ci.get('model')
             if not pn:
                 products = await self.request('POST', org['true_api_url'] + '/api/v4/true-api/product/info',
-                    headers={'Authorization': 'Bearer ' + self.token(owner, 'true'), 'Content-Type': 'application/json'},
+                    headers={'Authorization': 'Bearer ' + (await run_local(self.token, owner, 'true')), 'Content-Type': 'application/json'},
                     body=json.dumps({'gtins': [code.gtin]}).encode())
                 if isinstance(products, dict) and isinstance(products.get('results'), list):
                     for product in products['results']:
@@ -249,9 +250,9 @@ class Gateway:
         code = parse(raw)
         if self.settings.mode == 'demo':
             return {'cis': code.cis, 'status': 'EMITTED'}
-        org = self.org(inn)
+        org = (await run_local(self.org, inn))
         result = await self.request('POST', org['true_api_url'] + '/api/v3/true-api/cises/info',
-            headers={'Authorization': 'Bearer ' + self.token(inn, 'true'), 'Content-Type': 'application/json'},
+            headers={'Authorization': 'Bearer ' + (await run_local(self.token, inn, 'true')), 'Content-Type': 'application/json'},
             body=json.dumps([code.cis]).encode())
         if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
             raise ValueError('ГИС МТ не подтвердила регистрацию нового КМ')
@@ -267,7 +268,7 @@ class Gateway:
 
 
     async def challenge(self, inn):
-        org = self.org(inn)
+        org = (await run_local(self.org, inn))
         if self.settings.mode == 'demo':
             return {'uuid': str(uuid4()), 'data': 'DEMO-CHALLENGE'}
         value = await self.request('GET', org['true_api_url'] + '/api/v3/true-api/auth/key')
@@ -278,7 +279,7 @@ class Gateway:
     async def sign_in(self, job, signature):
         if self.settings.mode == 'demo':
             return 'demo-token'
-        org = self.org(job['inn'])
+        org = (await run_local(self.org, job['inn']))
         challenge = json.loads(job['body'])
         path = '/api/v3/true-api/auth/simpleSignIn'
         if job['kind'] == 'auth_oms':
@@ -299,7 +300,7 @@ class Gateway:
         return token
 
     async def oms(self, inn, path, params=None, body=None, signature=None):
-        org = self.org(inn)
+        org = (await run_local(self.org, inn))
         if self.settings.mode == 'demo':
             if path == '/api/v3/order':
                 return {'orderId': str(uuid4())}
@@ -315,7 +316,7 @@ class Gateway:
             if path == '/api/v3/receipts/receipt':
                 return {'results': [{'resultDocId': params['resultDocId'], 'sourceDocId': str(uuid4()), 'state': 'SUCCESS', 'code': 0}]}
             raise ValueError('Unknown demo endpoint')
-        headers = {'clientToken': self.token(inn, 'oms'), 'Accept': 'application/json'}
+        headers = {'clientToken': (await run_local(self.token, inn, 'oms')), 'Accept': 'application/json'}
         if body is not None:
             headers['Content-Type'] = 'application/json;charset=UTF-8'
             headers['X-Signature'] = signature

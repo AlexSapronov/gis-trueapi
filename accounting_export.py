@@ -6,7 +6,7 @@ publications and their inventory checkpoints remain readable after migration.
 from __future__ import annotations
 
 from local_work import run_local
-from operation_diagnostics import timed_async, safe_failure
+from operation_diagnostics import timed_async, safe_failure, operation_id, LOG as OPERATION_LOG
 
 import asyncio
 from contextlib import contextmanager, closing
@@ -207,7 +207,7 @@ async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
     while True:
         job = (await run_local(store.signer_job_get, job_id))
         if job['state'] == 'done':
-            return service._org_token(inn)
+            return await run_local(service._org_token, inn)
         if job['state'] == 'failed':
             raise ExportError(f'Подписант не обновил токен ЧЗ для ИНН {inn}: ' + job['error'])
         if time.monotonic() >= deadline:
@@ -227,9 +227,9 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
         raise ExportError('Не настроены организации для выгрузки')
     tokens = {}
     for inn in inns:
-        if not service.tokens.get(inn) and auth_refresh:
+        if not (await run_local(service.tokens.get, inn)) and auth_refresh:
             await auth_refresh(inn)
-        tokens[inn] = service._org_token(inn)
+        tokens[inn] = await run_local(service._org_token, inn)
 
     async def api(inn, request):
         try:
@@ -310,6 +310,12 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
         for product in await api(inns[0], lambda token: service.client.product_info(gtins[offset:offset + 1000], token)):
             if isinstance(product.get('model'), str) and product['model'].strip():
                 models.setdefault(product.get('gtin'), set()).add(product['model'].strip())
+    return await run_local(build_export_rows, candidates, infos, metadata, tokens, buyers,
+                           scanned_codes, parents, models, warnings, scans, now)
+
+
+def build_export_rows(candidates, infos, metadata, tokens, buyers, scanned_codes,
+                      parents, models, warnings, scans, now):
     inventory = []
     for code in sorted(candidates):
         info, saved = infos[code], metadata.get(code, {})
@@ -369,7 +375,7 @@ def recent_scan_rows(scans, now, infos=None):
 async def collect_scans(store, now):
     scans, _ = await run_local(local_snapshot, store, include_parents=False,
                                        since=now - timedelta(days=3), shipments_only=True, active_only=True)
-    return recent_scan_rows(scans, now)
+    return await run_local(recent_scan_rows, scans, now)
 
 
 def xml_bytes(kind, rows, run_id, at, full=False):
@@ -522,6 +528,7 @@ class AccountingExporter:
                         auth_refresh=renew if self.signer_enabled else None)
                 rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != r['QuantityInPack']]
                 run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
+                OPERATION_LOG.info('accounting run_id=%s operation_id=%s kind=%s', run_id, operation_id.get(), self.kind)
                 staging = self.folder / ('.building-' + run_id)
                 await run_local(self._publish_run, staging, run_id, at, full, rows, scans, inventory, warnings)
                 staging = None
@@ -561,6 +568,19 @@ class AccountingExporter:
         if force_full and self.kind == 'scans':
             raise ValueError('Полная актуализация доступна только для остатков')
         if self.running() or (self.manual_task and not self.manual_task.done()):
+            return False
+        self.manual_task = asyncio.create_task(self.run(force_full=force_full))
+        return True
+
+    async def atrigger(self, *, force_full=False):
+        if force_full and self.kind == 'scans':
+            raise ValueError('Полная актуализация доступна только для остатков')
+        if self.manual_task and not self.manual_task.done():
+            return False
+        if await run_local(self.running):
+            return False
+        # Another request may have started a job while flock was checked.
+        if self.manual_task and not self.manual_task.done():
             return False
         self.manual_task = asyncio.create_task(self.run(force_full=force_full))
         return True
@@ -633,6 +653,9 @@ class AccountingExchange:
 
     def trigger(self, kind, *, force_full=False):
         return self.streams[kind].trigger(force_full=force_full)
+
+    async def atrigger(self, kind, *, force_full=False):
+        return await self.streams[kind].atrigger(force_full=force_full)
 
     def status(self):
         statuses = {kind: stream.status() for kind, stream in self.streams.items()}

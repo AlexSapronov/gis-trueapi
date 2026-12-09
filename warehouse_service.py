@@ -52,7 +52,7 @@ async def resolve_pns(service, gtins, org_inn):
     for inn in inns:
         if not missing:
             break
-        token = service.tokens.get(inn)
+        token = await run_local(service.tokens.get, inn)
         if not token:
             continue
         try:
@@ -330,7 +330,7 @@ async def shipment_results(service, doc):
     results = await service.scan_batch([s['raw_code'] for s in scans], doc['org_inn'])
     # Owner fields may be visible only to another organization. Retry only unresolved codes.
     for inn in registry.inns():
-        if inn == doc['org_inn'] or not service.tokens.has(inn):
+        if inn == doc['org_inn'] or not (await run_local(service.tokens.has, inn)):
             continue
         unresolved = [i for i, r in enumerate(results) if r.error_category or not r.owner_inn]
         if not unresolved:
