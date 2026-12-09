@@ -186,6 +186,11 @@ def analyse(store,content,manual_ids=None):
         else:
             matches=[]
             for doc in ready:
+                # A known accounting association (including an explicit
+                # removal) must not be bypassed by composition auto-matching.
+                item=latest.get(doc['id'],{})
+                if item.get('accounting_links') or item.get('accounting_file_uploaded'):
+                    continue
                 try:
                     chosen=[selection(doc)];virtual=virtual_document([doc],chosen)
                     info=inspection(content,virtual,aliases,[doc])
