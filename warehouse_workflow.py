@@ -66,7 +66,9 @@ class WarehouseWorkflow:
         return self.get(document_id)
 
     def reject_scan(self, document_id, raw_code, message, cis=None):
+        from warehouse_mobile import begin, finish
         with self.connection(True) as c:
+            begin(c, document_id)
             self._active(self._doc(c,document_id))
             prior=c.execute('SELECT * FROM warehouse_scan_rejections WHERE document_id=? AND acknowledged_at IS NULL',
                             (document_id,)).fetchone()
@@ -76,7 +78,8 @@ class WarehouseWorkflow:
                           (rejection_id,document_id,raw_code,cis or '',message,now()))
                 c.execute('UPDATE warehouse_documents SET revision=revision+1 WHERE id=?',(document_id,))
                 self._event(c,document_id,'scan_rejected_requires_isolation',{'id':rejection_id,'cis':cis,'message':message})
-        return {'rejected':True,'rejection':self.get(document_id)['scan_rejection']}
+            rejection=dict(c.execute('SELECT * FROM warehouse_scan_rejections WHERE document_id=? AND acknowledged_at IS NULL',(document_id,)).fetchone())
+            return finish(c, document_id, {'rejected':True,'rejection':rejection})
 
     def acknowledge_isolation(self, document_id, rejection_id, confirmed):
         from warehouse_store import WarehouseError

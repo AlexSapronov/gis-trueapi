@@ -38,6 +38,16 @@ class ScanBody(BaseModel):
     pn_line_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
 
 
+class MobileScanBody(ScanBody):
+    protocol: Literal[1]
+    instance_id: str = Field(min_length=36, max_length=36)
+    request_id: str = Field(pattern=r'^[0-9a-fA-F-]{36}$')
+    document_id: str = Field(pattern=r'^[0-9a-f]{32}$')
+    operation: Literal['receipt', 'shipment']
+    version: int = Field(ge=0)
+    revision: int = Field(ge=0)
+
+
 class FlarpExportBody(BaseModel):
     document_ids: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=1, max_length=200)
     file_format: Literal['xlsx', 'zip'] = 'xlsx'
@@ -191,6 +201,42 @@ def install_warehouse(app, service_getter, store_getter, templates):
         if exc.code:
             body['code'] = exc.code
         return JSONResponse(body, status_code=exc.status)
+
+    @router.get('/api/warehouse/mobile/capabilities')
+    def mobile_capabilities():
+        from warehouse_mobile import instance_id
+        return {'protocol': 1, 'min_apk': 1, 'instance_id': instance_id(store_getter()),
+                'environment': settings.environment, 'mode': settings.mode,
+                'queue_owner': 'native', 'scan_endpoint': '/api/warehouse/mobile/scans'}
+
+    @router.post('/api/warehouse/mobile/scans')
+    async def mobile_scan(body: MobileScanBody, request: Request):
+        from warehouse_mobile import prepare, current_scan, begin, finish, ReplayScan
+        store = store_getter()
+        try:
+            context = await run_local(prepare, store, body, request.headers.get('X-Warehouse-Device', ''))
+        except ValueError:
+            raise WarehouseError('Некорректный UUID запроса', 422)
+        token = current_scan.set(context)
+        def preflight():
+            with store.connection(True) as c:
+                begin(c, body.document_id)
+        def remember(result):
+            with store.connection(True) as c:
+                begin(c, body.document_id)
+                return finish(c, body.document_id, result)
+        try:
+            await run_local(preflight)
+            await run_local(visible, body.document_id)
+            result = await add_warehouse_scan(store, service_getter(), body.document_id, body.code,
+                                              body.document_gtin, body.pn_confirmed, body.pn_line_id)
+            if 'mobile' not in result:
+                result = await run_local(remember, result)
+            return result
+        except ReplayScan as replay:
+            return replay.result
+        finally:
+            current_scan.reset(token)
 
     @router.get('/warehouse', response_class=HTMLResponse)
     async def warehouse_page(request: Request):

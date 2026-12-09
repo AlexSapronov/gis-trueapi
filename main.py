@@ -237,6 +237,8 @@ from warehouse_store import WarehouseStore
 from warehouse_routes import install_warehouse
 
 warehouse = WarehouseStore(settings.warehouse_db)
+from warehouse_mobile import initialize as initialize_mobile
+initialize_mobile(warehouse)
 svc.policy_getter = lambda: warehouse.application_settings()['values']
 install_admin_sessions(app, lambda: settings.admin_key)
 install_warehouse(app, lambda: svc, lambda: warehouse, templates)

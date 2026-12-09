@@ -96,10 +96,12 @@ async def check_pn_receipt(service, doc):
 
 
 def save_scan(store, doc, scan, line_id, detail):
+    from warehouse_mobile import begin, finish
     with store.connection(True) as c:
+        begin(c, doc['id'])
         current=store._doc(c,doc['id']);store._active(current);store._require_isolation_ack(c,doc['id'])
         prior=c.execute('SELECT * FROM warehouse_scans WHERE document_id=? AND cis=?',(doc['id'],scan['cis'])).fetchone()
-        if prior:return {'duplicate':True,'scan':dict(prior)}
+        if prior:return finish(c, doc['id'], {'duplicate':True,'scan':dict(prior)})
         if current['version']!=doc['version']:
             raise WarehouseError('Задание изменилось во время проверки. Повторите скан.',409)
         line=c.execute('SELECT * FROM warehouse_receipt_pn_lines WHERE document_id=? AND id=?',(doc['id'],line_id)).fetchone()
@@ -122,7 +124,7 @@ def save_scan(store, doc, scan, line_id, detail):
         row={**scan,'id':scan_id,'scanned_at':ts,'confirmed_pn':line['pn'],'document_gtin':line_id}
         store._event(c,doc['id'],'scan_added',row)
         store._event(c,doc['id'],'scan_pn_confirmed',row,actor='warehouse')
-        return {'duplicate':False,'scan':row,'validated':True}
+        return finish(c, doc['id'], {'duplicate':False,'scan':row,'validated':True})
 
 
 async def add_pn_receipt_scan(store, service, doc, raw, selected=None):
@@ -144,5 +146,8 @@ async def add_pn_receipt_scan(store, service, doc, raw, selected=None):
     except WarehouseError as exc:
         if exc.status in (409,503):raise
         return (await run_local(store.reject_scan, doc['id'],raw,exc.message,scan['cis']))
-    except Exception:
+    except Exception as exc:
+        from warehouse_mobile import ReplayScan
+        if isinstance(exc, ReplayScan):
+            raise
         raise unavailable()
