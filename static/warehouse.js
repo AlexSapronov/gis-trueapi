@@ -2,6 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const admin = document.body.dataset.admin === 'true';
+  const mobile = !admin && window.WarehouseMobile?.available ? window.WarehouseMobile : null;
   GisTheme.bind($('theme-btn'));
   let authenticated = false;
   let flow = null;
@@ -71,7 +72,7 @@
     const headers = {...options.headers};
     if (admin) headers['X-Admin-Request'] = '1';
     else {
-      headers['X-Warehouse-Device']=WarehouseGuide.identity();
+      headers['X-Warehouse-Device']=mobile?.device || WarehouseGuide.identity();
     }
     if (options.body && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(options.body);
@@ -122,6 +123,7 @@
   const scanLabels = admin ? new ScanLabels({json, download, action, message, getDocument:() => current}) : null;
   function pendingKey() { return current ? 'warehouse-unsent-' + current.id : ''; }
   function savePending() {
+    if (mobile) return;
     if (!current || admin) return;
     // Only unacknowledged input is cached. The server is authoritative for saved scans.
     try { sessionStorage.setItem(pendingKey(), JSON.stringify({queue, partial:input.value})); }
@@ -132,6 +134,7 @@
     queue.shift(); savePending(); pendingState();
   }
   function pendingState() {
+    if (mobile) { mobile.render(); return; }
     if (admin) return;
     if (queue.length && queueError && !flushing) {
       $('pending').innerHTML = `Ожидают сохранения: ${queue.length} <button class="btn" id="retry-pending">Повторить отправку</button> <button class="btn" id="discard-pending">Удалить первый неподтверждённый код</button>`;
@@ -477,7 +480,7 @@
       savePending(); queue = []; input.value = '';
       text += ' Неподтверждённые сканы сохранены в браузере для этого документа.';
     }
-    current = null; dirty = false; section = 'documents';
+    current = null; mobile?.context(null,false); dirty = false; section = 'documents';
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     $('document').hidden = true; $('document-list').hidden = false;
     history.replaceState(null, '', location.pathname + '?kind=' + kind);
@@ -500,7 +503,7 @@
     $('document').hidden = false; $('document-list').hidden = true;
     if ($('import-box')) $('import-box').hidden = true;
     history.replaceState(null, '', location.pathname + '?kind=' + kind + '&doc=' + encodeURIComponent(id));
-    if (!admin) {
+    if (!admin && !mobile) {
       try {
         const cached = JSON.parse(sessionStorage.getItem(pendingKey()) || '{}');
         for (const value of cached.queue || []) {
@@ -553,6 +556,7 @@
     }).join('') || '<tr><td colspan="5">Нет строк по выбранным фильтрам. Измените отбор над таблицей.</td></tr>';
   }
   function render() {
+    if (mobile) setTimeout(syncMobileContext, 0);
     paperWithdrawal?.update(current);
     if (!current) return;
     const d = current, result = d.result;
@@ -764,6 +768,7 @@
   }
   function enqueue(code) {
     if (!code) return;
+    if (mobile) { mobile.capture(code); return; }
     if(scanSettingsSaving) {message('Дождитесь сохранения режима проверки сканов.',true); return;}
     if (current?.scan_rejection || selectingSplit) { message('Подтвердите изъятие ошибочной позиции или дождитесь операции.',true); return; }
     if (current?.split_selection) {
@@ -791,6 +796,22 @@
       message('Не удалось сохранить скан в браузере. Освободите место или сообщите ответственному. Код оставлен в поле ввода.',true);
     }
   }
+  function syncMobileContext() {
+    if (!mobile) return;
+    mobile.context(current, !!current && current.status==='active' && !input.disabled
+      && !busy && !selectingSplit && !document.querySelector('dialog[open]') && !current.scan_rejection);
+  }
+  if (mobile) mobile.bind({
+    refresh: async()=>{await refresh();syncMobileContext();},
+    sync:syncMobileContext,
+    notice:message,
+    lookup:code=>{const lookup=$('document-scan'); if(lookup && !current){lookup.value=code;$('document-scan-form').requestSubmit();}},
+    selectPn:async text=>{
+      const lines=current.receipt_mode==='pn' ? current.lines : current.kind==='shipment' ? current.lines.filter(l=>l.gtin && l.pn) : [];
+      const target=lines.length ? await confirmScanPn(text,lines) : null;
+      return target ? current.receipt_mode==='pn' ? {pn_line_id:target} : {document_gtin:target,pn_confirmed:true} : null;
+    }
+  });
   function confirmScanPn(text, lines) {
     const dialog = $('pn-confirm-dialog');
     const pnReceipt=current.receipt_mode==='pn';
@@ -810,6 +831,7 @@
     });
   }
   async function flush() {
+    if (mobile) return;
     if (flushing || queueError || !queue.length || !current || current.scan_rejection || $('duplicate').open) return;
     const documentId = current.id, pendingQueue = queue;
     flushing = true; queueError = false; pendingState();
