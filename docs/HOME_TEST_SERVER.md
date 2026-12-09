@@ -27,7 +27,8 @@ sudo usermod -aG docker "$USER"
 docker compose version
 git clone https://github.com/AlexSapronov/gis-trueapi.git
 cd gis-trueapi
-# Для проверки PR выберите его ветку; после слияния используйте main.
+# До слияния PR используйте его ветку. После слияния эту строку пропустите.
+git switch --track origin/codex/s55-home-test
 bash deploy/home-test/manage.sh init
 ```
 
