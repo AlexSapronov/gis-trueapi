@@ -77,7 +77,7 @@ def parse_policies(content):
                 if len(values) > 1 and not value.strip():
                     continue
                 inn = normalize_inn(value)
-                if not re.fullmatch(r'(?:[0-9]{10}|[0-9]{12})', inn):
+                if not re.fullmatch(r'(?:[0-9]{8}|[0-9]{10}|[0-9]{12}|[0-9]{14})', inn):
                     fail(f'Лист {sheet.title}, строка {n}: некорректный ИНН')
                 entry = dict(inn=inn, action=action, source_action=str(raw_action or '').strip(), source_row=n)
                 if inn in entries:

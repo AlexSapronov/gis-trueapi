@@ -18,7 +18,7 @@ class PaperSettings(BaseModel):
 class PaperPrepare(BaseModel):
     version: int = Field(ge=0)
     revision: int = Field(ge=0)
-    reason: Literal['PRODUCTION_USE','OWN_USE'] = 'PRODUCTION_USE'
+    reason: Literal['PRODUCTION_USE','OWN_USE','EAS_TRADE_112','EAS_TRADE_051','EAS_TRADE_398','EAS_TRADE_417'] = 'PRODUCTION_USE'
     preview_sha: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 

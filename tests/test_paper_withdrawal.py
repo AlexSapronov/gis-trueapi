@@ -27,9 +27,9 @@ def accounting(values, *, number='PAPER-1', document_date=datetime(2026,12,1),pr
         [None,number,values[-2],values[-1],document_date,values[1],values[3],price,'DT-1',643,0]]})
 
 
-async def setup_ready(store,svc, *, invoice=1):
-    values = row(invoice=invoice,quantity=100,number='WH-'+str(invoice))
-    report=import_bulk(store,excel(values),accounting(values))
+async def setup_ready(store,svc, *, invoice=1, recipient='1234567890', price=51.24):
+    values = row(invoice=invoice,quantity=100,number='WH-'+str(invoice),recipient=recipient)
+    report=import_bulk(store,excel(values),accounting(values,price=price))
     doc_id=report['results'][0]['document_id']
     store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[values[-1],'Вывод']]}),'policy.xlsx')
     await finish(store,svc,doc_id)
@@ -502,3 +502,44 @@ async def test_cancel_after_accepted_checkpoint_preserves_remote_id_and_blocks_r
         with pytest.raises(WarehouseError):
             await backend.signer_result(signed)
     assert requests == ['POST']
+
+
+@pytest.mark.asyncio
+async def test_belarus_export_preview_and_signer_without_paper_prices(store,svc):
+    from paper_withdrawal import reconciliation_differences
+    backend,doc_id,values=await setup_ready(store,svc,recipient='123456789',price=None)
+    model=backend.view(doc_id)
+    assert model['preview'] is None
+    assert model['export_previews']['EAS_TRADE_398']['preview'] is None
+    p=model['export_previews']['EAS_TRADE_112']['preview']
+    assert p['buyer_inn']=='123456789' and p['country']=='Беларусь'
+    assert p['rows'][0]['quantity']==100 and p['rows'][0]['price'] is None
+    with pytest.raises(WarehouseError):
+        await backend.prepare(doc_id,model['version'],model['revision'],'EAS_TRADE_398',p['sha256'])
+    with pytest.raises(WarehouseError,match='устарел'):
+        await backend.prepare(doc_id,model['version'],model['revision'],'EAS_TRADE_112','0'*64)
+    queued=await backend.prepare(doc_id,model['version'],model['revision'],'EAS_TRADE_112',p['sha256'])
+    job=backend.signer_next('A'*40)
+    body=json.loads(base64.b64decode(job['payload_base64']))
+    assert set(body)=={'inn','action','action_date','destination_country_code','importer_id','products'}
+    assert body['inn']==values[-2] and body['action']=='EAS_TRADE'
+    assert body['destination_country_code']=='112' and body['importer_id']=='123456789'
+    assert len(body['products'])==1 and set(body['products'][0])=={'cis'}
+    remote=str(uuid4())
+    info=dict(number=remote,senderInn=values[-2],type='LK_RECEIPT',body=body)
+    assert reconciliation_differences(info,body,remote)==[]
+    assert reconciliation_differences({**info,'body':{**body,'destination_country_code':'398'}},body,remote)
+    def api(request):
+        if request.method=='POST':
+            envelope=json.loads(request.content)
+            assert envelope['type']=='LK_RECEIPT'
+            assert json.loads(base64.b64decode(envelope['product_document']))==body
+            return httpx.Response(200,json=remote)
+        return httpx.Response(200,json=[{'number':remote,'status':'CHECKED_OK'}])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http;svc.client._url=lambda path:'https://true.test'+path
+        response=await backend.signer_result(result(job))
+        assert response['state']=='accepted'
+        await backend.poll(queued['job']['id'])
+    assert backend.view(doc_id)['job']['state']=='done'
+    assert store.get(doc_id)['shipped_at']

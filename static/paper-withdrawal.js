@@ -33,11 +33,12 @@ class PaperWithdrawal {
         throw new Error('Введите ID документа из ЛК ЧЗ с дефисами, например 20731774-2f45-4981-b934-3a87714cbef2. Нужен ID документа ЧЗ, а не задания после withdrawal:.');
       this.model=await this.json(this.url()+'/reconcile',{method:'POST',body:{remote_id:remoteId}});this.draw();await this.refresh();
     });
+    this.$('paper-reason').onchange=()=>this.draw();
     this.$('paper-submit').onclick=()=>this.run(async()=>{
-      const p=this.model?.preview;
-      if(!p)throw new Error('Сначала загрузите реквизиты бумажного УПД.');
+      const p=this.selection()?.preview;
+      if(!p)throw new Error('Сначала получите корректный предпросмотр.');
       const reason=this.$('paper-reason').value,label=this.$('paper-reason').selectedOptions[0].textContent;
-      if(!confirm(`Оформить вывод из оборота ${p.codes} КМ?\nПродавец: ${p.inn}\nПокупатель: ${p.buyer_inn}\nУПД № ${p.number} от ${p.date}\nПричина: ${label}\nДата вывода: ${p.action_date}\nДокумент будет подписан Windows-подписантом и отправлен в ЧЗ.`))return;
+      if(!confirm(`Оформить вывод из оборота ${p.codes} КМ?\nПродавец: ${p.inn}\nПокупатель: ${p.buyer_inn}\n${p.country?'Страна назначения: '+p.country+' (без взаимного признания КИ)':'УПД № '+p.number+' от '+p.date}\nПричина: ${label}\nДата вывода: ${p.action_date}\nДокумент будет подписан Windows-подписантом и отправлен в ЧЗ.`))return;
       this.model=await this.json(this.url(),{method:'POST',body:{version:this.model.version,revision:this.model.revision,reason,preview_sha:p.sha256}});
       this.draw();await this.refresh();
     });
@@ -61,18 +62,22 @@ class PaperWithdrawal {
     }catch(e){if(this.doc?.id===id)this.$('paper-status').textContent=e.message;}
     finally{this.loading=false;}
   }
+  selection(){
+    const reason=this.$('paper-reason').value;
+    return reason.startsWith('EAS_TRADE_')?this.model?.export_previews?.[reason]:this.model;
+  }
   draw(){
     const m=this.model;if(!m)return;
-    const job=m.job,p=m.preview;
+    const selected=this.selection(),job=m.job,p=selected?.preview,isExport=this.$('paper-reason').value.startsWith('EAS_TRADE_');
     const states={queued:'Ожидает подписи',leased:'Подписывается',sending:'Отправляется в ЧЗ',accepted:'Принят ЧЗ, ожидается обработка',done:'Вывод из оборота подтверждён ЧЗ',rejected:'ЧЗ отклонил отправку',failed:'Проверка не пройдена; не отправлен',unknown:'Результат отправки неизвестен — требуется проверка в ЛК ЧЗ',review:'ЧЗ обработал документ с ошибками — требуется разбор',cancelled:'Отменён до отправки'};
     const active=job&&['queued','leased','sending','accepted','unknown','review','done'].includes(job.state);
     this.$('paper-no-edo').checked=m.without_edo;this.$('paper-no-edo').disabled=!!active;
-    this.$('paper-status').textContent=[job?states[job.state]||job.state:'',job?.remote_id?'Документ ЧЗ: '+job.remote_id:'',job?.error||'',m.message||'',!m.enabled?'Прямой вывод требует настроенного Windows-подписанта в live-режиме.':''].filter(Boolean).join('\n');
-    this.$('paper-preview').textContent=p?`Продавец (FromINN): ${p.inn} → Покупатель: ${p.buyer_inn}\nБумажный УПД № ${p.number} от ${p.date}\nДата вывода: ${p.action_date}\nКМ: ${p.codes}`:'';
+    this.$('paper-status').textContent=[job?states[job.state]||job.state:'',job?.remote_id?'Документ ЧЗ: '+job.remote_id:'',job?.error||'',selected?.message||'',!m.enabled?'Прямой вывод требует настроенного Windows-подписанта в live-режиме.':''].filter(Boolean).join('\n');
+    this.$('paper-preview').textContent=p?`Продавец (FromINN): ${p.inn} → Покупатель: ${p.buyer_inn}\n${p.country?'Страна назначения: '+p.country:'Бумажный УПД № '+p.number+' от '+p.date}\nДата вывода: ${p.action_date}\nКМ: ${p.codes}`:'';
     const rows=this.$('paper-prices');rows.replaceChildren();
-    for(const row of p?.rows||[]){const item=document.createElement('li');item.textContent=`${row.pn}: ${row.quantity} шт., ${row.codes} КМ; цена за единицу с НДС ${(row.price/100).toFixed(2)} ₽`;rows.append(item);}
+    for(const row of p?.rows||[]){const item=document.createElement('li');item.textContent=`${row.pn}: ${row.quantity} шт., ${row.codes} КМ${row.price==null?'':'; цена за единицу с НДС '+(row.price/100).toFixed(2)+' ₽'}`;rows.append(item);}
     const a=m.accounting;
-    this.$('paper-accounting-editor').hidden=!a||!m.accounting_editable||!m.without_edo||!!active;
+    this.$('paper-accounting-editor').hidden=isExport||!a||!m.accounting_editable||!m.without_edo||!!active;
     this.$('paper-accounting-manual').hidden=!a?.verified;
     const key=JSON.stringify([this.doc?.id,a?.sha]);
     if(a&&key!==this.accountingKey){

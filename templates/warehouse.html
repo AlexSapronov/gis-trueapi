@@ -243,10 +243,10 @@
 <details id="scan-details" class="wh-disclosure"><summary>Список КМ <span id="scan-total"></span></summary><div class="wh-toolbar"><label>Поиск КМ / GTIN <input id="scan-query" type="search" autocomplete="off"></label><label><input id="scan-errors-only" type="checkbox"> Только ошибки</label>{% if admin %}<label><input id="scan-history-mode" type="checkbox"> Включая удалённые сканы</label>{% endif %}<span id="scan-found"></span></div><div id="scans"></div>{% if admin %}<button id="scan-history-more" type="button" class="btn" hidden>Показать ещё 100 сканов</button>{% endif %}</details>
 {% if not admin %}<details id="worker-device-settings" class="wh-disclosure"><summary>Настройки ТСД</summary><p id="warehouse-device" class="wh-muted"></p><label class="wh-sound"><input id="warehouse-sound" type="checkbox"> Звук подтверждения приложения</label><input id="check-on-scan" type="checkbox" hidden disabled><p id="scan-mode" class="wh-muted"></p></details><details id="document-meta" class="wh-disclosure"><summary>О документе</summary><button id="worker-task-qr" type="button" class="btn">Скачать QR задания</button><p id="doc-marking-policy" role="status" hidden></p><p><span id="doc-badge" class="wh-badge"></span></p><p id="doc-parties" class="wh-muted"></p><p id="doc-status" class="wh-muted"></p></details>{% endif %}
 {% if admin %}
-<details id="paper-withdrawal" class="wh-settings" hidden><summary>Вывод из оборота · бумажный УПД</summary>
+<details id="paper-withdrawal" class="wh-settings" hidden><summary>Вывод из оборота · без ЭДО / экспорт</summary>
 <fieldset id="paper-fields">
-<label><input id="paper-no-edo" type="checkbox"> Без ЭДО — отгрузка по бумажному УПД</label>
-<p>Доступно для сценария «Вывод из оборота». Номер, дата и цены с НДС берутся из загруженной бухгалтерской накладной. Вывод оформляет продавец FromINN.</p>
+<label><input id="paper-no-edo" type="checkbox"> Без ЭДО — бумажный УПД / экспорт</label>
+<p>Доступно для сценария «Вывод из оборота». Для российских покупателей используются реквизиты бумажного УПД. Для экспорта без взаимного признания КИ выберите страну назначения; налоговый номер берётся из ToINN, цены и УПД в ЧЗ не передаются. Вывод оформляет продавец FromINN.</p>
 <p id="paper-preview" style="white-space:pre-line"></p><ul id="paper-prices"></ul>
 <details id="paper-accounting-editor" class="wh-settings" hidden><summary>Обновить бухгалтерские реквизиты и цены</summary>
 <p class="wh-muted">Загрузите только бухгалтерский XLSX. Сверяются сохранённые номер УПД, ИНН, GoodId, количества и ГТД; сканы не меняются. Для валютной накладной введите фактическую рублёвую цену с НДС, не курс валюты.</p>
@@ -258,7 +258,7 @@
 <div id="paper-accounting-rows"></div>
 <button id="paper-accounting-save" type="button" class="btn">Сохранить реквизиты и рублёвые цены</button>
 </div></details>
-<label>Причина <select id="paper-reason"><option value="PRODUCTION_USE">Для производства</option><option value="OWN_USE">Для собственных нужд</option></select></label>
+<label>Причина <select id="paper-reason"><option value="PRODUCTION_USE">Для производства</option><option value="OWN_USE">Для собственных нужд</option><optgroup label="Трансграничная продажа в ЕАЭС (без взаимного признания КИ)"><option value="EAS_TRADE_112">Экспорт в ЕАЭС · Беларусь</option><option value="EAS_TRADE_051">Экспорт в ЕАЭС · Армения</option><option value="EAS_TRADE_398">Экспорт в ЕАЭС · Казахстан</option><option value="EAS_TRADE_417">Экспорт в ЕАЭС · Кыргызстан</option></optgroup></select></label>
 <p id="paper-status" role="status" style="white-space:pre-line"></p>
 <div id="paper-reconcile" hidden><label>ID отправленного документа из ЛК ЧЗ <input id="paper-remote-id" type="text" maxlength="36"></label><button id="paper-link" type="button" class="btn">Проверить и связать документ</button></div>
 <div class="wh-toolbar"><button id="paper-reload" type="button" class="btn">Обновить реквизиты / статус</button><button id="paper-submit" type="button" class="btn primary" disabled>Подписать и вывести из оборота</button><button id="paper-cancel" type="button" class="btn" hidden>Отменить до отправки</button></div>

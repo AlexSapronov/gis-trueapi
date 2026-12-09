@@ -24,6 +24,15 @@ from warehouse_gtd import parse_gtd_file
 
 LOG = logging.getLogger(__name__)
 LOCKED = ('queued', 'leased', 'sending', 'accepted', 'unknown', 'review')
+EXPORT_COUNTRIES = {'112': ('Беларусь', 9), '051': ('Армения', 8),
+                    '398': ('Казахстан', 12), '417': ('Кыргызстан', 14)}
+EXPORT_REASONS = {'EAS_TRADE_' + country: country for country in EXPORT_COUNTRIES}
+
+
+def plan_reason(body):
+    if body['action'] == 'EAS_TRADE':
+        return 'EAS_TRADE_' + body['destination_country_code']
+    return body['action']
 
 
 def initialize(db):
@@ -189,6 +198,41 @@ def backfill_legacy_accounting(store, allocator, excluded_ids):
         return refreshed
 
 
+def build_export_plan(db, doc, country, action_date):
+    """EAEU export without mutual recognition: LK_RECEIPT / EAS_TRADE."""
+    name, length = EXPORT_COUNTRIES[country]
+    recipient = doc['recipient_inn']
+    if not re.fullmatch(r'[0-9]{%d}' % length, recipient or ''):
+        raise WarehouseError(f'{name}: налоговый номер покупателя должен содержать {length} цифр (ToINN: {recipient or "не указан"})')
+    links = accounting_links(db, doc)
+    if links:
+        check_link_structure(doc, links)
+        for link in links:
+            if (link.get('from_inn'), link.get('to_inn')) != (doc['org_inn'], recipient):
+                raise WarehouseError('FromINN/ToINN бухгалтерского файла не совпадают с заданием', 409)
+            if link.get('is_return', '0') not in ('0', '0.0', 'False'):
+                raise WarehouseError('Экспорт не поддерживает возвраты', 409)
+    pns = {line['gtin']: line['pn'] for line in doc['lines'] if line['gtin']}
+    details = {x['scan_id']: x for x in doc['result']['codes']}
+    manifest, products = [], []
+    for scan in doc['scans']:
+        parsed = parse(scan['full_code'])
+        key = scan.get('document_gtin') or scan['gtin']
+        detail = details.get(scan['id']) or {}
+        quantity = detail.get('quantity')
+        if (not parsed.structure_valid or parsed.normalized_cis != scan['cis'] or key not in pns
+                or detail.get('cis') != scan['cis'] or detail.get('errors')
+                or type(quantity) is not int or quantity <= 0):
+            raise WarehouseError('Нет достоверного сопоставления PN и количества для каждого скана', 409)
+        manifest.append(dict(scan_id=scan['id'], cis=parsed.api_cis, quantity=quantity, pn=pns[key], price=None))
+        products.append(dict(cis=parsed.api_cis))
+    if not products or len(products) > 30000 or len({x['cis'] for x in products}) != len(products):
+        raise WarehouseError('Для вывода требуется от 1 до 30000 уникальных КМ')
+    today = datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+    return doc, dict(inn=doc['org_inn'], action='EAS_TRADE', action_date=action_date or today,
+                     destination_country_code=country, importer_id=recipient, products=products), manifest
+
+
 def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None):
     doc = store._snapshot(db, document_id, include_deleted=True)
     if doc.get('shipment_mode') == 'samples':
@@ -201,6 +245,8 @@ def build_plan(db, store, document_id, reason='PRODUCTION_USE', action_date=None
         raise WarehouseError('В справочнике покупателя должен быть выбран «Вывод из оборота»',409)
     if doc['kind'] != 'shipment' or doc.get('deleted_at') or doc.get('archived_at') or stage(doc) != 'packing_ready':
         raise WarehouseError('Вывод доступен после полной проверки КМ и распределения по ГТД',409)
+    if reason in EXPORT_REASONS:
+        return build_export_plan(db, doc, EXPORT_REASONS[reason], action_date)
     if reason not in ('PRODUCTION_USE','OWN_USE'):
         raise WarehouseError('Выберите допустимую причину вывода')
     links = accounting_links(db,doc)
@@ -325,9 +371,11 @@ def reconciliation_differences(info, original, remote_id):
     labels = {'inn':'продавец в теле документа','buyer_inn':'ИНН покупателя','action':'причина вывода',
               'action_date':'дата вывода','document_number':'номер УПД','document_date':'дата УПД',
               'document_type':'тип первичного документа','primary_document_custom_name':'наименование первичного документа'}
+    if original['action'] == 'EAS_TRADE':
+        labels.update(destination_country_code='страна назначения', importer_id='налоговый номер импортёра')
     for key,label in labels.items():
         actual, expected = body.get(key), original.get(key)
-        if key in ('action_date','document_date'):
+        if key in ('action_date','document_date') and (actual is not None or expected is not None):
             try: actual, expected = normalized_document_date(actual), normalized_document_date(expected)
             except (ValueError,TypeError): actual = None
         if actual != expected: differences.append(label)
@@ -344,8 +392,12 @@ def reconciliation_differences(info, original, remote_id):
             cis = aliases.get(product.get('cis'))
             if not cis or isinstance(product.get('product_cost'),bool): raise ValueError('Неизвестный КМ/цена')
             if product.get('partial_quantity') not in (None,0,'0','0.0'): raise ValueError('Частичный вывод')
-            actual_codes.append((cis,Decimal(str(product.get('product_cost')))))
-        expected_codes = [(x['cis'],Decimal(str(x['product_cost']))) for x in original['products']]
+            if original['action'] == 'EAS_TRADE':
+                if product.get('product_cost') is not None: raise ValueError('Цена при экспорте')
+                actual_codes.append((cis, None))
+            else:
+                actual_codes.append((cis,Decimal(str(product.get('product_cost')))))
+        expected_codes = [(x['cis'], None if original['action'] == 'EAS_TRADE' else Decimal(str(x['product_cost']))) for x in original['products']]
         if Counter(actual_codes) != Counter(expected_codes): differences.append('КМ или цены')
     except Exception:
         differences.append('КМ, цены или признак частичного вывода')
@@ -380,14 +432,14 @@ class PaperWithdrawals:
             current = db.execute('SELECT state,lease,lease_until FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
             if current['state'] != 'leased' or current['lease'] != result.lease or current['lease_until'] < time.time():
                 raise WarehouseError('Задание подписи отменено или истекло',409)
-            doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
+            doc, body, current_manifest = build_plan(db,store,row['document_id'],plan_reason(original),original['action_date'])
             if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
                 raise WarehouseError('Данные изменились во время проверки ЧЗ. Документ не отправлен.',409)
             db.execute("UPDATE paper_withdrawals SET state='sending',lease=NULL,lease_until=NULL,updated_at=? WHERE id=?",(now(),job_id))
 
     def _validate_signed_plan(self, manifest, original, row, store):
         with store.connection() as db:
-            doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
+            doc, body, current_manifest = build_plan(db,store,row['document_id'],plan_reason(original),original['action_date'])
             if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
                 raise WarehouseError('Данные отгрузки или бухгалтерской накладной изменились',409)
 
@@ -421,6 +473,21 @@ class PaperWithdrawals:
         self.guard = asyncio.Lock()
         self.initialized = False
 
+    @staticmethod
+    def _preview(body, manifest):
+        groups = {}
+        for item in manifest:
+            item_group = groups.setdefault((item['pn'],item['price']),dict(pn=item['pn'],price=item['price'],quantity=0,codes=0))
+            item_group['quantity'] += item['quantity']; item_group['codes'] += 1
+        preview = dict(inn=body['inn'],buyer_inn=body.get('buyer_inn', body.get('importer_id', '')),
+                       number=body.get('document_number',''),date=body.get('document_date',''),
+                       action_date=body['action_date'],codes=len(manifest),rows=list(groups.values()),
+                       sha256=hashlib.sha256(serialized(body).encode()).hexdigest())
+        if body['action'] == 'EAS_TRADE':
+            preview.update(country=EXPORT_COUNTRIES[body['destination_country_code']][0],
+                           destination_country_code=body['destination_country_code'])
+        return preview
+
     def view(self, document_id):
         store = self.store_getter()
         with store.connection() as db:
@@ -429,15 +496,21 @@ class PaperWithdrawals:
             try:
                 _, body, manifest = build_plan(db,store,document_id)
                 message = ''
-                groups = {}
-                for item in manifest:
-                    item_group = groups.setdefault((item['pn'],item['price']),dict(pn=item['pn'],price=item['price'],quantity=0,codes=0))
-                    item_group['quantity'] += item['quantity']; item_group['codes'] += 1
-                preview = dict(inn=body['inn'],buyer_inn=body.get('buyer_inn', ''),number=body['document_number'],
-                               date=body['document_date'],action_date=body['action_date'],codes=len(manifest),rows=list(groups.values()),
-                               sha256=hashlib.sha256(serialized(body).encode()).hexdigest())
+                preview = self._preview(body, manifest)
             except WarehouseError as exc:
                 preview, message = None, exc.message
+            export_previews = {}
+            if doc.get('shipment_mode') != 'samples':
+                for reason, country in EXPORT_REASONS.items():
+                    name, length = EXPORT_COUNTRIES[country]
+                    if not re.fullmatch(r'[0-9]{%d}' % length, doc.get('recipient_inn') or ''):
+                        export_previews[reason] = dict(preview=None, message=f'{name}: нужен налоговый номер из {length} цифр')
+                        continue
+                    try:
+                        _, export_body, export_manifest = build_plan(db,store,document_id,reason)
+                        export_previews[reason] = dict(preview=self._preview(export_body,export_manifest),message='')
+                    except WarehouseError as exc:
+                        export_previews[reason] = dict(preview=None,message=exc.message)
             setting = db.execute('SELECT without_edo FROM paper_document_settings WHERE document_id=?',(document_id,)).fetchone()
             editable = not (row and row['state'] in (*LOCKED,'done')) and stage(doc) == 'packing_ready' and not doc.get('archived_at') and not doc.get('deleted_at') and (doc.get('marking_policy') or {}).get('action') == 'withdraw'
             accounting = None
@@ -459,7 +532,7 @@ class PaperWithdrawals:
                 pass
         return dict(without_edo=bool(setting and setting[0]),preview=preview,message=message,
                     job=public_job(row),enabled=self.enabled_getter(),version=doc['version'],revision=doc['revision'],
-                    accounting=accounting,accounting_editable=bool(editable))
+                    accounting=accounting,accounting_editable=bool(editable),export_previews=export_previews)
 
     def _accounting_edit(self, db, store, document_id, version, revision, accounting_sha):
         doc = store._snapshot(db,document_id)
@@ -550,7 +623,7 @@ class PaperWithdrawals:
             doc, body, manifest = build_plan(db,store,document_id,reason)
             if doc.get('shipment_mode') == 'samples' and reason != 'DONATION':
                 raise WarehouseError('Для образцов допустима только безвозмездная передача')
-            expected_body = {**body,'action':'DONATION' if doc.get('shipment_mode') == 'samples' else 'PRODUCTION_USE'}
+            expected_body = body if reason in EXPORT_REASONS else {**body,'action':'DONATION' if doc.get('shipment_mode') == 'samples' else 'PRODUCTION_USE'}
             if not hmac.compare_digest(hashlib.sha256(serialized(expected_body).encode()).hexdigest(),preview_sha):
                 raise WarehouseError('Предпросмотр бухгалтерских данных устарел. Обновите реквизиты.',409)
             if (doc['version'],doc['revision']) != (version,revision):
