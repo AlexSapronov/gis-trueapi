@@ -24,6 +24,11 @@ DEFAULT_ORGANIZATIONS = (
 class Settings:
     def __init__(self) -> None:
         self.mode: str = os.getenv("GIS_MODE", "mock").strip().lower()
+        self.environment: str = os.getenv('GIS_ENV', 'office').strip().lower()
+        if self.environment not in ('office', 'test'):
+            raise ValueError('GIS_ENV must be office or test')
+        if self.environment == 'test' and self.mode != 'mock':
+            raise ValueError('Test environment requires GIS_MODE=mock')
         self.base_url: str = os.getenv("GIS_BASE_URL", "https://markirovka.crpt.ru").rstrip("/")
         self.receipt_bridge_key: str = os.getenv("RECEIPT_BRIDGE_KEY", "")
         self.cis_check_key: str = os.getenv("CIS_CHECK_KEY", "")
@@ -49,6 +54,10 @@ class Settings:
             for x in os.getenv("PRODUCT_GROUPS", "radio").split(",")
             if x.strip()
         ]
+        if self.environment == 'test' and (self.accounting_export_enabled or self.signer_token
+                or self.signer_thumbprint or self.receipt_bridge_key or self.cis_check_key
+                or self.sales_shipment_links):
+            raise ValueError('Test environment forbids signer, integration secrets and exports')
         self.organizations = self._parse_organizations(
             os.getenv("ORGANIZATIONS", DEFAULT_ORGANIZATIONS)
         )

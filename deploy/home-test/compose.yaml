@@ -1,0 +1,42 @@
+name: gis-home-test
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/home-test/Dockerfile
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${HOME_BIND_IP:-127.0.0.1}:${HOME_PORT:-8001}:8000"
+    environment:
+      GIS_ENV: test
+      GIS_MODE: mock
+      ACCOUNTING_EXPORT_ENABLED: "0"
+      WAREHOUSE_DB: /data/warehouse.sqlite3
+      TOKENS_FILE: /data/tokens.json
+      ACCOUNTING_EXPORT_DIR: /data/accounting-exports
+      GIS_SIGNER_TOKEN: ""
+      GIS_SIGNER_THUMBPRINT: ""
+      RECEIPT_BRIDGE_KEY: ""
+      CIS_CHECK_KEY: ""
+      SALES_SHIPMENT_LINKS: "{}"
+      HOME_TEST_FAULTS: "${HOME_TEST_FAULTS:-0}"
+    volumes:
+      - home-test-data:/data
+    networks: [isolated]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/warehouse/mobile/capabilities', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 30s
+volumes:
+  home-test-data:
+    name: gis-home-test-data
+networks:
+  isolated:
+    internal: true
