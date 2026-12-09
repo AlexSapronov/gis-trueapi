@@ -1,0 +1,97 @@
+from datetime import date, datetime
+import io
+
+import openpyxl
+import pytest
+from fastapi.testclient import TestClient
+
+import main
+from intercompany_report import build_report, export_report
+from test_warehouse import store
+from warehouse_store import WarehouseError
+
+
+def seed(store, doc_id, org='111', shipped='2026-12-01T10:00:00+00:00',
+         mode='sale', deleted=None, state='ready', items=None, rows=None):
+    if items is None:
+        items = [('1', 'gtin', '000PN', 100)]
+    if rows is None:
+        rows = [('1', 'gtin', 60, 'DT1'), ('1', 'gtin', 40, 'DT2')]
+    with store.connection(True) as db:
+        db.execute("""INSERT INTO warehouse_documents
+            (id,kind,number,date,org_inn,org_name,recipient_name,recipient_inn,strict_owner,
+             created_at,updated_at,shipped_at,shipment_mode,deleted_at,gtd_state)
+             VALUES (?,'shipment',?,'2026-11-01',?,'Org','Buyer','222',0,
+                     '2026-11-01','2026-11-01',?,?,?,?)""",
+                   (doc_id, doc_id, org, shipped, mode, deleted, state))
+        db.executemany('INSERT INTO warehouse_shipment_items VALUES (?,?,?,?,?)',
+                       [(doc_id, *item) for item in items])
+        db.executemany('INSERT INTO warehouse_gtd_rows VALUES (?,?,?,?,?,?,?,?)',
+                       [(doc_id, i, *row, 'Sheet', i) for i, row in enumerate(rows, 1)])
+
+
+DAY = date(2026, 12, 1)
+
+
+def test_period_sender_grouping_and_exclusions(store):
+    seed(store, 'a', shipped='2026-11-30T21:00:00+00:00')
+    seed(store, 'b', shipped='2026-12-01T20:59:59+00:00')
+    seed(store, 'next', shipped='2026-12-01T21:00:00+00:00')
+    seed(store, 'previous', shipped='2026-11-30T20:59:59+00:00')
+    seed(store, 'other', org='333')
+    seed(store, 'unshipped', shipped=None)
+    seed(store, 'samples', mode='samples')
+    seed(store, 'deleted', deleted='2026-12-02')
+    result = build_report(store, '111', DAY, DAY)
+    assert result['rows'] == [['000PN', 120, 'DT1'], ['000PN', 80, 'DT2']]
+    assert result['documents'] == 2 and result['quantity'] == 200
+    assert {row[1] for row in result['detail']} == {'a','b'}
+    assert not result['problems']
+    assert build_report(store, '333', DAY, DAY)['quantity'] == 100
+    with pytest.raises(WarehouseError):
+        build_report(store, '111', date(2026, 12, 2), DAY)
+
+
+def test_daily_summary_and_exact_mark_timestamp(store):
+    seed(store, 'a', shipped='2026-11-30T21:00:00+00:00')
+    seed(store, 'b', shipped='2026-12-01T10:15:42+00:00')
+    seed(store, 'c', shipped='2026-12-01T21:00:00+00:00')
+    end = date(2026, 12, 2)
+    report = build_report(store, '111', DAY, end)
+    assert report['rows'] == [['000PN', 180, 'DT1'], ['000PN', 120, 'DT2']]
+    assert report['daily'] == [
+        ['000PN', 120, 'DT1', '2026-12-01'], ['000PN', 80, 'DT2', '2026-12-01'],
+        ['000PN', 60, 'DT1', '2026-12-02'], ['000PN', 40, 'DT2', '2026-12-02']]
+    wb = openpyxl.load_workbook(io.BytesIO(export_report(report, '111', DAY, end)))
+    assert wb['Сводная по дням']['D2'].value == datetime(2026, 12, 1)
+    assert wb['Сводная по дням']['D4'].value == datetime(2026, 12, 2)
+    assert wb['Отгрузки']['A2'].value == datetime(2026, 12, 1)
+    assert wb['Отгрузки']['H2'].value == datetime(2026, 12, 1)
+    assert wb['Отгрузки']['H4'].value == datetime(2026, 12, 1, 13, 15, 42)
+    assert wb['Отгрузки']['H6'].value == datetime(2026, 12, 2)
+
+
+def test_missing_or_mismatched_gtd_is_not_guessed(store):
+    seed(store, 'bad', items=[('1','gtin','A',100), ('2','','B',10)],
+         rows=[('1','gtin',99,'DT1'), ('3','gtin','1','DT2')])
+    seed(store, 'legacy', items=[], rows=[])
+    seed(store, 'ok', items=[('4','gtin','=literal',3)], rows=[('4','gtin',3,'001/02')])
+    report = build_report(store, '111', DAY, DAY)
+    assert report['rows'] == [['=literal', 3, '001/02']]
+    assert report['documents'] == 3 and report['included_documents'] == 1
+    assert len(report['problems']) == 4
+    workbook = openpyxl.load_workbook(io.BytesIO(export_report(report, '111', DAY, DAY)))
+    assert list(workbook['Сводная'].values) == [('PN','Количество, шт.','ГТД'), ('=literal',3,'001/02')]
+    assert workbook['Сводная']['A2'].data_type == 's'
+    assert workbook['Сводная']['C2'].data_type == 's'
+    assert workbook['Проблемы'].max_row == 5
+
+
+def test_admin_report_requires_authentication(monkeypatch):
+    monkeypatch.setattr(main.settings, 'admin_key', 'test-intercompany-key')
+    client = TestClient(main.app)
+    assert client.get('/admin/intercompany-report', follow_redirects=False).status_code == 303
+    path = '/api/admin/intercompany-report.xlsx?org_inn=111&start=2026-12-01&end=2026-12-01'
+    assert client.get(path).status_code == 403
+    response = client.get('/admin/intercompany-report', headers={'X-Admin-Key':'test-intercompany-key'})
+    assert response.status_code == 200 and 'Межфирменные продажи' in response.text
