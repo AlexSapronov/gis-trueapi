@@ -1,5 +1,6 @@
 """Match a multi-document ERP workbook to completed scans and verified DTs."""
 from local_work import run_local
+from operation_diagnostics import safe_failure
 from collections import Counter, defaultdict
 from copy import copy
 from datetime import date, datetime
@@ -368,7 +369,7 @@ async def process_excel_job(store, service, job_id):
     except asyncio.CancelledError:
         (await run_local(store.gtd_excel_fail, job_id,'Обработка прервана. Загрузите файл повторно.'));raise
     except Exception as exc:
-        if not isinstance(exc,WarehouseError):logging.getLogger(__name__).exception('GTD Excel job failed: %s',job_id)
+        if not isinstance(exc,WarehouseError):safe_failure(logging.getLogger(__name__), 'GTD Excel job failed: %s', job_id)
         (await run_local(store.gtd_excel_fail, job_id,exc.message if isinstance(exc,WarehouseError) else 'Не удалось обработать Excel. Проверьте файл и повторите загрузку.'))
 
 
