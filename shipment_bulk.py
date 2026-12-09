@@ -135,6 +135,11 @@ def import_bulk(store, content, gtd_content=None, *, samples=False):
     gtd_rows = parse_gtd_file(gtd_content) if gtd_content else None
     allocator = GtdAllocator(gtd_rows) if gtd_rows is not None else None
     report = []
+    previous_accounting = {}
+    if allocator is None and not samples:
+        from shipment_report import latest_accounting_items
+        with store.connection() as connection:
+            previous_accounting = latest_accounting_items(connection)
     for group in groups:
         base = dict(invoice_id=group['invoice_id'], number=group['number'],
                     recipient_name=group['recipient_name'], recipient_inn=group['recipient_inn'], org_inn=group['org_inn'],
@@ -199,7 +204,11 @@ def import_bulk(store, content, gtd_content=None, *, samples=False):
                                          **{key:gtd_rows[i][key] for key in ('from_inn','to_inn','document_date','unit_price','rub_unit_price','currency','is_return','withdrawal_error') if key in gtd_rows[i]})
                                     for i, quantity in taken]
                 allocator.commit(taken)
+            elif allocator is None and not samples and current and result['status'] == 'unchanged':
+                from shipment_report import matching_accounting_links
+                accounting_links = matching_accounting_links(current, previous_accounting.get(current['id']))
             report.append({**base, **result, 'accounting_links': accounting_links,
+                           'accounting_file_uploaded': allocator is not None,
                            'accounting_metadata_only': accounting_metadata_only,
                            'marking_policy': current['marking_policy'] if current else None,
                            'gtd_state': current['gtd_state'] if current else 'none',
