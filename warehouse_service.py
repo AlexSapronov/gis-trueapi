@@ -1,6 +1,9 @@
 """Warehouse policies, independent of the existing general business_verdict."""
 from __future__ import annotations
 
+from local_work import run_local
+from operation_diagnostics import timed_async, safe_failure
+
 import asyncio
 import re
 from datetime import datetime, timezone
@@ -69,10 +72,10 @@ async def resolve_pns(service, gtins, org_inn):
 
 async def import_document(store, service, content, kind, org_inn=None,
                           document_number=None, document_date=None, *, sales_username=None):
-    header, lines, expected = await asyncio.to_thread(
-        import_xlsx, content, kind, org_inn or None, document_number or None, document_date or None)
+    header, lines, expected = (await run_local(
+        import_xlsx, content, kind, org_inn or None, document_number or None, document_date or None))
     warnings = []
-    if kind == 'shipment' and store.application_settings()['values']['auto_pn']:
+    if kind == 'shipment' and (await run_local(store.application_settings))['values']['auto_pn']:
         missing = [line['gtin'] for line in lines if line['gtin'] and not line['pn']]
         try:
             async with asyncio.timeout(90):
@@ -82,7 +85,7 @@ async def import_document(store, service, content, kind, org_inn=None,
         for line in lines:
             if not line['pn'] and line['gtin'] in pns:
                 line.update(pn=pns[line['gtin']], pn_source='trueapi')
-    document = await asyncio.to_thread(store.create, header, lines, expected, sales_username=sales_username)
+    document = (await run_local(store.create, header, lines, expected, sales_username=sales_username))
     return {**document, 'import_warnings': warnings}
 
 
@@ -319,6 +322,7 @@ def reconcile_gtd_fifo(doc, details):
                 split_required=split_required, missing=missing, extra=extra)
 
 
+@timed_async('chz.check_codes', id_arg=None)
 async def shipment_results(service, doc):
     policy = doc.get('runtime_settings', {}).get('values', {})
     allowed = policy.get('shipment_statuses', ['INTRODUCED'])
@@ -384,7 +388,7 @@ async def shipment_results(service, doc):
 
     rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
                  remaining=l['quantity'] - totals[l['gtin']]) for l in marked]
-    gtd = reconcile_gtd_fifo(doc, details)
+    gtd = (await run_local(reconcile_gtd_fifo, doc, details))
     ok = ((bool(scans) or not marked) and not any(d['errors'] for d in details)
           and all(r['remaining'] == 0 for r in rows) and (gtd is None or gtd['ok']))
     return dict(ok=ok, rows=rows, codes=details, missing=[], checked_count=len(scans),
@@ -453,8 +457,8 @@ async def refresh_gtd_splits(store, service, doc):
             else:
                 continue
             batch_id = remote.get('id') or split.get('external_batch_id')
-            store.update_split(doc['id'], split['id'], remote)
-            doc = store.get(doc['id'])
+            (await run_local(store.update_split, doc['id'], split['id'], remote))
+            doc = (await run_local(store.get, doc['id']))
             if remote.get('state') == 'ready_to_rescan':
                 expected = remote.get('expected_codes') or []
                 expected_cis = {split_scan_identity(item['cis']): item['cis'] for item in expected}
@@ -463,21 +467,21 @@ async def refresh_gtd_splits(store, service, doc):
                         and all(scanned[cis]['has_crypto'] for cis in expected_cis)):
                     try:
                         remote = await client.confirm(batch_id, list(expected_cis.values()))
-                        store.update_split(doc['id'], split['id'], remote)
-                        doc = store.get(doc['id'])
+                        (await run_local(store.update_split, doc['id'], split['id'], remote))
+                        doc = (await run_local(store.get, doc['id']))
                     except DivisionError as exc:
                         # The report confirmation may have completed. Read its durable batch status
                         # before attempting confirmation again on the next check.
-                        store.update_split(doc['id'], split['id'],
+                        (await run_local(store.update_split, doc['id'], split['id'],
                                            {'state':'ready_to_rescan',
                                             'expected_codes':expected,
-                                            'error':'Не удалось получить подтверждение отправки DIVISIONMARK: ' + str(exc)})
-                        doc = store.get(doc['id'])
+                                            'error':'Не удалось получить подтверждение отправки DIVISIONMARK: ' + str(exc)}))
+                        doc = (await run_local(store.get, doc['id']))
         except DivisionError as exc:
-            store.update_split(doc['id'], split['id'],
+            (await run_local(store.update_split, doc['id'], split['id'],
                                {'state':split['state'], 'expected_codes':split.get('expected_codes') or [],
-                                'error':'Не удалось обновить состояние разделения: ' + str(exc)})
-            doc = store.get(doc['id'])
+                                'error':'Не удалось обновить состояние разделения: ' + str(exc)}))
+            doc = (await run_local(store.get, doc['id']))
     return doc
 
 
@@ -506,11 +510,11 @@ async def start_gtd_splits(store, service, doc, result, selection=None):
         request_id = str(uuid5(NAMESPACE_URL,
                                f"gis-trueapi:{doc['id']}:{scan['id']}:{','.join(map(str, plan['parts']))}"))
         try:
-            local = store.create_split(doc['id'], scan['id'], request_id, plan['parts'], {'state':'ordering'}, selection=selection)
+            local = (await run_local(store.create_split, doc['id'], scan['id'], request_id, plan['parts'], {'state':'ordering'}, selection=selection))
             reserved = next(item for item in local['splits'] if item['request_id'] == request_id)
             remote = await client.create(scan['raw_code'], plan['parts'], request_id,
                                          **({'report_before_print':True} if selection is not None else {}))
-            store.update_split(doc['id'], reserved['id'], remote)
+            (await run_local(store.update_split, doc['id'], reserved['id'], remote))
             started.append(reserved['id'])
         except DivisionError as exc:
             result['ok'] = False
@@ -524,11 +528,12 @@ async def start_gtd_splits(store, service, doc, result, selection=None):
     result['gtd']['message'] = ('Программа запустила автоматическое разделение КМ. '
                                 'Ожидайте выпуска новых кодов. Упаковку пока не начинать.')
     result['gtd']['split_started'] = True
-    return result, store.get(doc['id'])
+    return result, (await run_local(store.get, doc['id']))
 
 
+@timed_async('warehouse.check', id_arg=2)
 async def check_document(store, service, document_id):
-    check_id, doc = store.begin_check(document_id)
+    check_id, doc = (await run_local(store.begin_check, document_id))
     check_version = doc['version']
     policy = doc['runtime_settings']['values']
     try:
@@ -536,12 +541,10 @@ async def check_document(store, service, document_id):
             if doc['kind'] == 'shipment':
                 doc = await refresh_gtd_splits(store, service, doc)
                 result, pns = await shipment_results(service, doc)
-                with store.connection() as c:
-                    from warehouse_reservations import require_document_available
-                    require_document_available(c,doc)
+                (await run_local(store.assert_document_available, doc))
                 if ((result.get('gtd') or {}).get('split_required')
                         and all(split['state'] == 'done' for split in doc['splits'])):
-                    selection = split_selection(doc,result)
+                    selection = (await run_local(split_selection, doc, result))
                     if selection:
                         result['gtd']['selection']=selection
                         result['gtd']['state']='select_source'
@@ -551,29 +554,30 @@ async def check_document(store, service, document_id):
                 missing = [l['gtin'] for l in doc['lines'] if l['gtin'] and not l['pn'] and l['gtin'] not in pns]
                 resolved, warnings = await resolve_pns(service, missing, doc['org_inn']) if missing and policy['auto_pn'] else ({}, [])
                 if policy['auto_pn']:
-                    store.fill_pns(document_id, {**pns, **resolved})
+                    (await run_local(store.fill_pns, document_id, {**pns, **resolved}))
                 result['warnings'] = warnings
             elif doc.get('receipt_mode')=='pn':
                 from warehouse_pn_receipt import check_pn_receipt
                 result = await check_pn_receipt(service, doc)
             else:
-                result = receipt_results(doc)
+                result = (await run_local(receipt_results, doc))
             result['checked_at'] = datetime.now(timezone.utc).isoformat()
             result['policy'] = {'settings_revision': doc['runtime_settings']['revision'],
                                 'shipment_statuses': policy['shipment_statuses'], 'strict_owner': bool(doc['strict_owner']),
                                 'owner_mismatch_until': policy['owner_mismatch_until']}
-            checked=store.finish_check(document_id, check_id, check_version, result)
+            checked=(await run_local(store.finish_check, document_id, check_id, check_version, result))
             if checked['can_complete'] and any(split.get('workflow') == 'selected' for split in checked['splits']):
-                return store.complete(document_id)
+                return (await run_local(store.complete, document_id))
             return checked
     except BaseException:
-        store.cancel_check(document_id, check_id)
+        (await run_local(store.cancel_check, document_id, check_id))
         raise
 
 
 
+@timed_async('warehouse.split', id_arg=2)
 async def select_split_source(store, service, document_id, raw_code, selection_id, version):
-    check_id,doc=store.begin_check(document_id,invalidate_result=False)
+    check_id,doc=(await run_local(store.begin_check, document_id,invalidate_result=False))
     try:
         selection=(doc.get('result') or {}).get('gtd',{}).get('selection')
         if (not doc['check_current'] or not selection or selection['id'] != selection_id or doc['version'] != version
@@ -596,15 +600,16 @@ async def select_split_source(store, service, document_id, raw_code, selection_i
         await start_gtd_splits(store,service,doc,{'ok':False,'gtd':{'split_required':[plan]}},
                               selection={**selection,'check_id':check_id})
     finally:
-        store.cancel_check(document_id,check_id)
-    return store.get(document_id)
+        (await run_local(store.cancel_check, document_id,check_id))
+    return (await run_local(store.get, document_id))
 
 
+@timed_async('warehouse.scan', id_arg=2)
 async def add_warehouse_scan(store, service, document_id, raw_code, document_gtin=None, pn_confirmed=False, pn_line_id=None):
     requested_gtin,requested_confirmation=document_gtin,pn_confirmed
     for attempt in range(2):
         document_gtin,pn_confirmed=requested_gtin,requested_confirmation
-        doc=store.get(document_id)
+        doc=(await run_local(store.get, document_id))
         if doc.get('receipt_mode')=='pn':
             from warehouse_pn_receipt import add_pn_receipt_scan
             return await add_pn_receipt_scan(store,service,doc,raw_code,pn_line_id)
@@ -613,22 +618,22 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
         if (doc['kind']=='shipment' and not doc['runtime_settings']['values']['worker_confirm_shipment_pn']):
             try:parsed=scan_data(raw_code)
             except warehouse_store.WarehouseError as exc:
-                if doc['check_on_scan']:return store.reject_scan(document_id,raw_code,exc.message)
+                if doc['check_on_scan']:return (await run_local(store.reject_scan, document_id,raw_code,exc.message))
                 raise
             marked={line['gtin'] for line in doc['lines'] if line['gtin']}
-            remembered=store.remembered_shipment_pn(document_id,parsed['gtin'])
+            remembered=(await run_local(store.remembered_shipment_pn, document_id,parsed['gtin']))
             if parsed['gtin'] not in marked and not remembered:
                 raise warehouse_store.WarehouseError(f'GTIN {parsed["gtin"]} отсутствует в задании. Новое соответствие PN должен утвердить ответственный. '
                     'Отложите упаковку отдельно и обратитесь к администратору.',409,code='pn_approval_required')
             if document_gtin and parsed['gtin'] not in marked and remembered and document_gtin!=remembered['document_gtin']:
                 raise warehouse_store.WarehouseError('Используйте утверждённое ответственным соответствие PN.',409,code='pn_approval_required')
         if not doc['check_on_scan']:
-            return store.add_scan(document_id,scan_data(raw_code),document_gtin,pn_confirmed)
+            return (await run_local(store.add_scan, document_id,scan_data(raw_code),document_gtin,pn_confirmed))
         added = None
         try:
             scan=scan_data(raw_code)
             if any(item['cis']==scan['cis'] for item in doc['scans']):
-                return store.add_scan(document_id,scan,document_gtin,pn_confirmed,checked_version=doc['version'])
+                return (await run_local(store.add_scan, document_id,scan,document_gtin,pn_confirmed,checked_version=doc['version']))
             # Resolve inherited PN for a replacement label before API/document validation.
             for split in doc['splits']:
                 if split['state']=='ready_to_rescan' and any(split_scan_identity(item['cis'])==scan['cis'] for item in split['expected_codes']):
@@ -636,7 +641,7 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
                     if original:
                         document_gtin=original['document_gtin'];pn_confirmed=True
             if doc['kind']=='shipment' and document_gtin is None:
-                remembered=store.remembered_shipment_pn(document_id,scan['gtin'])
+                remembered=(await run_local(store.remembered_shipment_pn, document_id,scan['gtin']))
                 if remembered:
                     document_gtin=remembered['document_gtin'];pn_confirmed=True
             if (doc['kind']=='shipment' and document_gtin is None
@@ -665,8 +670,8 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
                 if expected and detail['quantity'] != expected['quantity']:
                     errors.append('Количество ЧЗ не совпадает с исходным документом приёмки')
             if errors:
-                return store.reject_scan(document_id,raw_code,'; '.join(dict.fromkeys(errors)),scan['cis'])
-            added=store.add_scan(document_id,scan,document_gtin,pn_confirmed,checked_version=doc['version'],verification=detail)
+                return (await run_local(store.reject_scan, document_id,raw_code,'; '.join(dict.fromkeys(errors)),scan['cis']))
+            added=(await run_local(store.add_scan, document_id,scan,document_gtin,pn_confirmed,checked_version=doc['version'],verification=detail))
             if doc['kind']=='shipment' and result['rows'] and all(row['remaining']==0 for row in result['rows']):
                 try:
                     await check_document(store,service,document_id)
@@ -681,7 +686,7 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
                 continue
             if exc.status in (409,503) or exc.code=='gtin_not_in_document':
                 raise
-            return store.reject_scan(document_id,raw_code,exc.message)
+            return (await run_local(store.reject_scan, document_id,raw_code,exc.message))
         except TimeoutError:
             if added is not None:
                 return added

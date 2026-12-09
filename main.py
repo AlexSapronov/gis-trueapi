@@ -4,6 +4,8 @@ Frontend никогда не получает bearer-токены и не обр
 """
 from __future__ import annotations
 
+from local_work import run_local
+
 import base64
 import hmac
 import re
@@ -130,7 +132,7 @@ async def signer_result(body: SignerResult, request: Request):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
     try:
-        job = warehouse.signer_claim_result(body.id, body.lease, body.sha256)
+        job = (await run_local(warehouse.signer_claim_result, body.id, body.lease, body.sha256))
     except Exception as exc:
         from warehouse_store import WarehouseError
         if isinstance(exc, WarehouseError):
@@ -139,18 +141,18 @@ async def signer_result(body: SignerResult, request: Request):
     try:
         await svc.exchange_token(job["inn"], job["challenge_uuid"], body.signature)
     except AppError as exc:
-        warehouse.signer_job_finish(body.id, "failed", exc.message)
+        (await run_local(warehouse.signer_job_finish, body.id, "failed", exc.message))
         return {"id": body.id, "state": "failed", "message": exc.message}
     except Exception:
-        warehouse.signer_job_finish(body.id, "failed", "Не удалось подтвердить авторизацию в True API. Запросите новый challenge.")
+        (await run_local(warehouse.signer_job_finish, body.id, "failed", "Не удалось подтвердить авторизацию в True API. Запросите новый challenge."))
         return {"id": body.id, "state": "failed",
                 "message": "Не удалось подтвердить авторизацию в True API. Запросите новый challenge."}
-    warehouse.signer_job_finish(body.id, "done")
+    (await run_local(warehouse.signer_job_finish, body.id, "done"))
     return {"id": body.id, "state": "done", "message": "Токен True API обновлён"}
 
 
 @app.get("/api/status")
-async def api_status():
+def api_status():
     orgs = []
     for o in registry.all():
         orgs.append(

@@ -3,15 +3,16 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import Any
+from collections.abc import Callable
 
-def shipment_owner_warning_active(until=None):
+def shipment_owner_warning_active(until: str | None = None, *, at: datetime | None = None) -> bool:
     if until is None:
         from app_settings import defaults
         until=defaults()['owner_mismatch_until']
-    return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
+    return bool(until and (at or datetime.now(timezone.utc)) < datetime.fromisoformat(until))
 
 
-def check_current(doc, warning_active=shipment_owner_warning_active):
+def check_current(doc: dict[str, Any], warning_active: Callable[[str | None], bool] = shipment_owner_warning_active) -> Any:
     result = doc['result']
     return (result is not None and doc['result_version'] == doc['version']
             and (doc.get('shipped_at') or not result.get('owner_mismatch_warnings')

@@ -1,4 +1,5 @@
 """Authenticated XLSX upload/download; processing never changes warehouse data."""
+from local_work import run_local
 import asyncio
 from pathlib import PurePath
 from urllib.parse import quote
@@ -31,7 +32,7 @@ def install_invoice_excel(app, store_getter, templates):
         if not (file.filename or '').lower().endswith('.xlsx'):
             raise WarehouseError('Поддерживается файл .xlsx')
         content = await file.read(MAX_FILE_SIZE + 1)
-        output = await asyncio.to_thread(enrich_invoices, store_getter(), content)
+        output = await run_local(enrich_invoices, store_getter(), content)
         stem = PurePath((file.filename or 'Накладные.xlsx').replace('\\', '/')).stem[:150]
         if stem.endswith('_КИ'):
             stem = stem[:-3]

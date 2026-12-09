@@ -37,7 +37,7 @@ def measure(count=100, repeats=7):
             selects.clear()
             started = time.perf_counter()
             if hasattr(store, 'list_page'):
-                result = store.list_page(admin=True, page_size=100)
+                result = store.list_page(admin=True, page_size=100, summary=True)
             else:
                 result = {'documents': store.list(admin=True)}
             timings.append((time.perf_counter() - started) * 1000)

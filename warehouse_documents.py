@@ -5,11 +5,15 @@ connections and their transactions belong to a complete synchronous operation.
 """
 from __future__ import annotations
 
+import builtins
 import json
 import re
+import sqlite3
+from datetime import date
 import time
 from collections import defaultdict
-from typing import Any, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING, TypeVar
+from collections.abc import Callable
 
 from marking_policy import normalize_inn, policy_for_document
 from warehouse_status import attach_stage, visible_to_worker
@@ -19,17 +23,37 @@ if TYPE_CHECKING:
     from warehouse_store import WarehouseStore
 
 MAX_PAGE_SIZE = 200
+T = TypeVar('T')
 
 
 class DocumentQueries:
     def __init__(self, store: WarehouseStore) -> None:
         self.store = store
 
+    def coordinator_candidates(self) -> builtins.list[sqlite3.Row]:
+        store = self.store
+        with store.connection() as connection:
+            features=store._settings(connection)['values']
+            reports=features['report_issues'];returns=reports and features['return_to_warehouse']
+            rows=connection.execute("""SELECT id,updated_at FROM warehouse_documents d
+                WHERE kind='shipment' AND status='active' AND deleted_at IS NULL AND archived_at IS NULL AND shipped_at IS NULL
+                  AND (EXISTS(SELECT 1 FROM warehouse_scans s WHERE s.document_id=d.id)
+                       OR EXISTS(SELECT 1 FROM warehouse_splits s WHERE s.document_id=d.id))
+                  AND NOT EXISTS(SELECT 1 FROM warehouse_scan_rejections r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL)
+                  AND (?=0 OR NOT EXISTS(SELECT 1 FROM warehouse_issues i WHERE i.document_id=d.id AND i.resolved_at IS NULL))
+                  AND (?=0 OR NOT EXISTS(SELECT 1 FROM warehouse_returns r WHERE r.document_id=d.id AND r.acknowledged_at IS NULL))
+                  AND NOT EXISTS(SELECT 1 FROM warehouse_splits s WHERE s.document_id=d.id AND s.state IN ('failed','unknown'))
+                  AND (result IS NULL OR result_version IS NULL OR result_version!=version
+                       OR json_extract(result,'$.ok')=1
+                       OR EXISTS(SELECT 1 FROM warehouse_splits s WHERE s.document_id=d.id))
+                ORDER BY updated_at,id""",(int(reports),int(returns))).fetchall()
+        return rows
+
     def get(self, document_id: str, include_deleted: bool = False) -> dict[str, Any]:
         with self.store.connection() as connection:
             return self.snapshot(connection, document_id, include_deleted)
 
-    def snapshot(self, c, document_id, include_deleted=False):
+    def snapshot(self, c: sqlite3.Connection, document_id: str, include_deleted: bool = False) -> dict[str, Any]:
         from warehouse_store import _check_current
         d = self.store._doc(c, document_id, include_deleted)
         invoice = c.execute('SELECT invoice_id FROM warehouse_shipment_sources WHERE document_id=?', (document_id,)).fetchone()
@@ -110,28 +134,54 @@ class DocumentQueries:
         d['paper_withdrawal'] = public_job(latest(c,document_id))
         return attach_stage(d)
 
-    def page(self, *, page: int = 1, page_size: int = 50, sort: str = 'priority', **filters: Any) -> dict[str, Any]:
+    def page(self, *, page: int = 1, page_size: int = 50, sort: str = 'priority',
+             summary: bool = False, **filters: Any) -> dict[str, Any]:
         if page < 1 or not 1 <= page_size <= MAX_PAGE_SIZE:
             from warehouse_store import WarehouseError
             raise WarehouseError('Недопустимый размер или номер страницы')
-        rows = self.list(**filters)
-        # Sorting is global, before pagination. Stable ties retain attention priority.
-        if sort == 'number':
-            rows.sort(key=lambda d: natural_number(d['number']))
-        elif sort == 'date':
-            rows.sort(key=lambda d: d['date'], reverse=True)
-        elif sort == 'unscanned':
-            rows.sort(key=lambda d: bool(d['scan_count']))
-        elif sort != 'priority':
-            from warehouse_store import WarehouseError
-            raise WarehouseError('Неизвестный порядок списка')
-        total = len(rows)
-        offset = (page - 1) * page_size
-        return dict(documents=rows[offset:offset + page_size], total=total,
-                    page=page, page_size=page_size, pages=(total + page_size - 1) // page_size)
 
-    def list(self, admin=False, kind=None, org_inn=None, scan_state='all', status=None,
-             query='', date_from=None, date_to=None, issue_state='all', trash=False, archived=False, warehouse_state=None, shipped=False, receipt_state=None) -> list[dict[str, Any]]:
+        def finalize(connection: sqlite3.Connection, rows: builtins.list[dict[str, Any]]) -> dict[str, Any]:
+            # Sorting and pagination share the same read snapshot as ALL filters.
+            if sort == 'number':
+                rows.sort(key=lambda d: natural_number(d['number']))
+            elif sort == 'date':
+                rows.sort(key=lambda d: d['date'], reverse=True)
+            elif sort == 'unscanned':
+                rows.sort(key=lambda d: bool(d['scan_count']))
+            elif sort != 'priority':
+                from warehouse_store import WarehouseError
+                raise WarehouseError('Неизвестный порядок списка')
+            total = len(rows)
+            offset = (page - 1) * page_size
+            documents = rows[offset:offset + page_size]
+            if not summary:
+                self._restore_results(connection, documents)
+            return dict(documents=documents, total=total, page=page, page_size=page_size,
+                        pages=(total + page_size - 1) // page_size)
+        return self._read(finalize, **filters)
+
+    def list(self, **filters: Any) -> builtins.list[dict[str, Any]]:
+        def finalize(connection: sqlite3.Connection, rows: builtins.list[dict[str, Any]]) -> builtins.list[dict[str, Any]]:
+            self._restore_results(connection, rows)
+            return rows
+        return self._read(finalize, **filters)
+
+    @staticmethod
+    def _restore_results(connection: sqlite3.Connection, documents: builtins.list[dict[str, Any]]) -> None:
+        # Preserve the existing API result payload for callers that did not opt
+        # into summaries. The browser requests summaries and opens the full card.
+        for start in range(0, len(documents), MAX_PAGE_SIZE):
+            batch = {doc['id']: doc for doc in documents[start:start + MAX_PAGE_SIZE]}
+            if batch:
+                placeholders = ','.join('?' for _ in batch)
+                for row in connection.execute('SELECT id,result FROM warehouse_documents WHERE id IN (' + placeholders + ')', tuple(batch)):
+                    batch[row['id']]['result'] = json.loads(row['result']) if row['result'] else None
+
+    def _read(self, finalize: Callable[[sqlite3.Connection, builtins.list[dict[str, Any]]], T], admin: bool = False, kind: str | None = None, org_inn: str | None = None,
+             scan_state: str = 'all', status: str | None = None, query: str = '',
+             date_from: str | date | None = None, date_to: str | date | None = None,
+             issue_state: str = 'all', trash: bool = False, archived: bool = False,
+             warehouse_state: str | None = None, shipped: bool = False, receipt_state: str | None = None) -> T:
         from warehouse_store import _check_current
         with self.store.connection() as c:
             c.create_function('casefold', 1, lambda value: (value or '').casefold(), deterministic=True)
@@ -190,12 +240,12 @@ class DocumentQueries:
             rows = c.execute(sql + ' AND '.join(clauses) + ' ORDER BY CASE WHEN ? THEN pending_returns>0 ELSE 0 END DESC,CASE WHEN ? THEN open_issues>0 ELSE 0 END DESC,created_at DESC,id', args+[int(admin or features['returns']),int(admin or features['reports'])]).fetchall()
             # Bulk read side tables once, using the same SQL candidate set. Never
             # query from the projection loop and never LIMIT before stage/visibility.
-            splits = defaultdict(list)
+            splits: dict[str, builtins.list[dict[str, Any]]] = defaultdict(list)
             for row in c.execute("SELECT s.document_id,s.state,s.expected_codes FROM warehouse_splits s JOIN (" + sql + ' AND '.join(clauses) + ") d ON d.id=s.document_id", args):
                 splits[row['document_id']].append(dict(row))
             rejections = {row[0] for row in c.execute('SELECT DISTINCT document_id FROM warehouse_scan_rejections WHERE acknowledged_at IS NULL')}
             policies = {row['inn']: dict(row) for row in c.execute('SELECT * FROM warehouse_marking_policies')}
-            result = []
+            result: builtins.list[dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
                 d['workflow_features']=features
@@ -219,10 +269,10 @@ class DocumentQueries:
                     continue
                 d.pop('result', None)
                 result.append(d)
-            return result
+            return finalize(c, result)
 
 
 
-def natural_number(value: str) -> list[tuple[int, Any]]:
+def natural_number(value: str) -> builtins.list[tuple[int, Any]]:
     return [(1, int(part)) if part.isdigit() else (0, part.casefold())
             for part in re.split(r'(\d+)', value)]

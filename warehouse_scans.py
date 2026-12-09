@@ -6,7 +6,7 @@ connection or transaction crosses the synchronous command boundary.
 from __future__ import annotations
 import json
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from warehouse_store import WarehouseStore
@@ -16,7 +16,9 @@ class ScanCommands:
     def __init__(self, store: WarehouseStore) -> None:
         self.store = store
 
-    def add_scan(self, document_id, scan, document_gtin=None, pn_confirmed=False, checked_version=None, verification=None):
+    def add_scan(self, document_id: str, scan: dict[str, Any], document_gtin: str | None = None,
+                 pn_confirmed: bool = False, checked_version: int | None = None,
+                 verification: dict[str, Any] | None = None) -> dict[str, Any]:
         from warehouse_store import WarehouseError, now, _check_current
         with self.store.connection(True) as c:
             doc = self.store._doc(c, document_id)
@@ -88,7 +90,7 @@ class ScanCommands:
             self.store._event(c, document_id, 'scan_added', row)
             return {'duplicate': False, 'scan': row, 'validated': verification is not None}
 
-    def delete_scan(self, document_id, scan_id):
+    def delete_scan(self, document_id: str, scan_id: str) -> dict[str, Any]:
         from warehouse_store import WarehouseError, now, _check_current
         with self.store.connection(True) as c:
             self.store._assert_split_unlocked(c, document_id)

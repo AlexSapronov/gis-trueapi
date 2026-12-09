@@ -1,4 +1,6 @@
 """Explicit paper-UPD withdrawal through the existing GIS Windows signer."""
+from local_work import run_local
+from operation_diagnostics import timed_async, safe_failure
 import asyncio
 import base64
 from collections import Counter, defaultdict
@@ -351,6 +353,68 @@ def reconciliation_differences(info, original, remote_id):
 
 
 class PaperWithdrawals:
+    def _pending_dispatches(self):
+        with self.store_getter().connection() as db:
+            ids = [r[0] for r in db.execute("SELECT id FROM paper_withdrawals WHERE state='accepted'")]
+        return ids
+
+    def _recover_dispatches(self):
+        with self.store_getter().connection(True) as db:
+            db.execute("UPDATE paper_withdrawals SET state='unknown',error='Сервис остановился во время отправки. Проверьте ЛК ЧЗ.',updated_at=? WHERE state='sending'",(now(),))
+
+    def _read_unknown_dispatch(self, document_id, store):
+        with store.connection() as db:
+            row = latest(db,document_id)
+            if not row or row['state'] != 'unknown':
+                raise WarehouseError('Привязка доступна только при неизвестном результате отправки',409)
+            row = dict(row)
+        return row
+
+    def _read_dispatch_state(self, job_id, store):
+        with store.connection() as db:
+            state = db.execute('SELECT state FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()[0]
+        return state
+
+    def _claim_dispatch(self, body, current_manifest, doc, job_id, manifest, original, result, row, store):
+        with store.connection(True) as db:
+            current = db.execute('SELECT state,lease,lease_until FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
+            if current['state'] != 'leased' or current['lease'] != result.lease or current['lease_until'] < time.time():
+                raise WarehouseError('Задание подписи отменено или истекло',409)
+            doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
+            if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
+                raise WarehouseError('Данные изменились во время проверки ЧЗ. Документ не отправлен.',409)
+            db.execute("UPDATE paper_withdrawals SET state='sending',lease=NULL,lease_until=NULL,updated_at=? WHERE id=?",(now(),job_id))
+
+    def _validate_signed_plan(self, manifest, original, row, store):
+        with store.connection() as db:
+            doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
+            if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
+                raise WarehouseError('Данные отгрузки или бухгалтерской накладной изменились',409)
+        return body, current_manifest, doc
+
+    def _read_signer_job(self, job_id, result, store):
+        with store.connection() as db:
+            row = db.execute('SELECT * FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
+            if (not row or row['state'] != 'leased' or (row['lease_until'] or 0) < time.time()
+                    or not hmac.compare_digest(row['lease'] or '',result.lease)
+                    or not hmac.compare_digest(row['sha256'],result.sha256)):
+                raise WarehouseError('Задание подписи уже обработано, отменено или истекло',409)
+            row = dict(row)
+        return row
+
+    def _reserve_withdrawal(self, body, document_id, manifest, reason, store, text, version):
+        with store.connection(True) as db:
+            current, fresh_body, fresh_manifest = build_plan(db,store,document_id,reason,body['action_date'])
+            if current['version'] != version or serialized(fresh_body) != text or manifest != fresh_manifest:
+                raise WarehouseError('Накладная или бухгалтерские данные изменились во время проверки',409)
+            job_id, ts = uuid4().hex, now()
+            db.execute('INSERT INTO paper_withdrawals(id,document_id,version,body,sha256,manifest,state,created_at,updated_at) VALUES(?,?,?,?,?,?,\'queued\',?,?)',
+                       (job_id,document_id,version,text,hashlib.sha256(text.encode()).hexdigest(),json.dumps(manifest),ts,ts))
+            try:
+                db.executemany('INSERT INTO paper_withdrawal_codes VALUES(?,?)',[(x['cis'],job_id) for x in manifest])
+            except sqlite3.IntegrityError:
+                raise WarehouseError('КМ уже включён в другой документ вывода. Повторная отправка заблокирована.',409)
+
     def __init__(self, store_getter, service_getter, *, enabled_getter=lambda:True):
         self.store_getter, self.service_getter = store_getter, service_getter
         self.enabled_getter = enabled_getter
@@ -477,37 +541,36 @@ class PaperWithdrawals:
                 raise WarehouseError('Количество КМ в ЧЗ изменилось или не получено. Повторите складскую проверку.',409)
             # Do not gate on ownerInn: ChZ applies its own transition-period rules.
 
+    def _prepare_plan(self, document_id, version, revision, reason, preview_sha):
+        store = self.store_getter()
+        with store.connection() as db:
+            existing = latest(db,document_id)
+            if existing and existing['state'] in (*LOCKED,'done'):
+                return None
+            doc, body, manifest = build_plan(db,store,document_id,reason)
+            if doc.get('shipment_mode') == 'samples' and reason != 'DONATION':
+                raise WarehouseError('Для образцов допустима только безвозмездная передача')
+            expected_body = {**body,'action':'DONATION' if doc.get('shipment_mode') == 'samples' else 'PRODUCTION_USE'}
+            if not hmac.compare_digest(hashlib.sha256(serialized(expected_body).encode()).hexdigest(),preview_sha):
+                raise WarehouseError('Предпросмотр бухгалтерских данных устарел. Обновите реквизиты.',409)
+            if (doc['version'],doc['revision']) != (version,revision):
+                raise WarehouseError('Накладная изменилась. Обновите страницу.',409)
+        return doc, body, manifest
+
+    @timed_async('withdrawal.prepare', id_arg=1)
     async def prepare(self, document_id, version, revision, reason, preview_sha):
         if not self.enabled_getter():
             raise WarehouseError('Настройте Windows-подписант GIS для прямого вывода',409)
         async with self.guard:
             store = self.store_getter()
-            with store.connection() as db:
-                existing = latest(db,document_id)
-                if existing and existing['state'] in (*LOCKED,'done'):
-                    return self.view(document_id)
-                doc, body, manifest = build_plan(db,store,document_id,reason)
-                if doc.get('shipment_mode') == 'samples' and reason != 'DONATION':
-                    raise WarehouseError('Для образцов допустима только безвозмездная передача')
-                expected_body = {**body,'action':'DONATION' if doc.get('shipment_mode') == 'samples' else 'PRODUCTION_USE'}
-                if not hmac.compare_digest(hashlib.sha256(serialized(expected_body).encode()).hexdigest(),preview_sha):
-                    raise WarehouseError('Предпросмотр бухгалтерских данных устарел. Обновите реквизиты.',409)
-                if (doc['version'],doc['revision']) != (version,revision):
-                    raise WarehouseError('Накладная изменилась. Обновите страницу.',409)
+            plan = await run_local(self._prepare_plan, document_id, version, revision, reason, preview_sha)
+            if plan is None:
+                return await run_local(self.view, document_id)
+            doc, body, manifest = plan
             await self.fresh(manifest,body['inn'])
             text = serialized(body)
-            with store.connection(True) as db:
-                current, fresh_body, fresh_manifest = build_plan(db,store,document_id,reason,body['action_date'])
-                if current['version'] != version or serialized(fresh_body) != text or manifest != fresh_manifest:
-                    raise WarehouseError('Накладная или бухгалтерские данные изменились во время проверки',409)
-                job_id, ts = uuid4().hex, now()
-                db.execute('INSERT INTO paper_withdrawals(id,document_id,version,body,sha256,manifest,state,created_at,updated_at) VALUES(?,?,?,?,?,?,\'queued\',?,?)',
-                           (job_id,document_id,version,text,hashlib.sha256(text.encode()).hexdigest(),json.dumps(manifest),ts,ts))
-                try:
-                    db.executemany('INSERT INTO paper_withdrawal_codes VALUES(?,?)',[(x['cis'],job_id) for x in manifest])
-                except sqlite3.IntegrityError:
-                    raise WarehouseError('КМ уже включён в другой документ вывода. Повторная отправка заблокирована.',409)
-            return self.view(document_id)
+            await run_local(self._reserve_withdrawal, body, document_id, manifest, reason, store, text, version)
+            return (await run_local(self.view, document_id))
 
     def cancel(self, document_id):
         store = self.store_getter()
@@ -542,34 +605,17 @@ class PaperWithdrawals:
     async def signer_result(self, result):
         async with self.guard:
             store = self.store_getter(); job_id = result.id.removeprefix('withdrawal:')
-            with store.connection() as db:
-                row = db.execute('SELECT * FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
-                if (not row or row['state'] != 'leased' or (row['lease_until'] or 0) < time.time()
-                        or not hmac.compare_digest(row['lease'] or '',result.lease)
-                        or not hmac.compare_digest(row['sha256'],result.sha256)):
-                    raise WarehouseError('Задание подписи уже обработано, отменено или истекло',409)
-                row = dict(row)
+            row = await run_local(self._read_signer_job, job_id, result, store)
             original = json.loads(row['body']); manifest = json.loads(row['manifest'])
             try:
-                with store.connection() as db:
-                    doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
-                    if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
-                        raise WarehouseError('Данные отгрузки или бухгалтерской накладной изменились',409)
+                body, current_manifest, doc = await run_local(self._validate_signed_plan, manifest, original, row, store)
                 await self.fresh(manifest,original['inn'])
                 token = self.service_getter()._org_token(original['inn'])
-                with store.connection(True) as db:
-                    current = db.execute('SELECT state,lease,lease_until FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
-                    if current['state'] != 'leased' or current['lease'] != result.lease or current['lease_until'] < time.time():
-                        raise WarehouseError('Задание подписи отменено или истекло',409)
-                    doc, body, current_manifest = build_plan(db,store,row['document_id'],original['action'],original['action_date'])
-                    if doc['version'] != row['version'] or serialized(body) != row['body'] or current_manifest != manifest:
-                        raise WarehouseError('Данные изменились во время проверки ЧЗ. Документ не отправлен.',409)
-                    db.execute("UPDATE paper_withdrawals SET state='sending',lease=NULL,lease_until=NULL,updated_at=? WHERE id=?",(now(),job_id))
+                await run_local(self._claim_dispatch, body, current_manifest, doc, job_id, manifest, original, result, row, store)
             except Exception as exc:
-                with store.connection() as db:
-                    state = db.execute('SELECT state FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()[0]
+                state = await run_local(self._read_dispatch_state, job_id, store)
                 if state in ('queued','leased'):
-                    self.update(job_id,'failed',getattr(exc,'message',str(exc)),release=True)
+                    (await run_local(self.update, job_id,'failed',getattr(exc,'message',str(exc)),release=True))
                 return dict(id=result.id,state=state if state not in ('queued','leased') else 'failed',message='Проверка перед отправкой не пройдена; документ не отправлен')
             try:
                 client = self.service_getter().client
@@ -578,15 +624,15 @@ class PaperWithdrawals:
                     json=dict(document_format='MANUAL',type='LK_RECEIPT',product_document=base64.b64encode(row['body'].encode()).decode(),signature=result.signature),timeout=60)
                 if response.status_code not in (200,201):
                     definite = response.status_code in (400,401,403,404,413,415,422,429)
-                    self.update(job_id,'rejected' if definite else 'unknown',
-                                f'ЧЗ HTTP {response.status_code}: '+response.text[:3000],release=definite)
+                    (await run_local(self.update, job_id,'rejected' if definite else 'unknown',
+                                f'ЧЗ HTTP {response.status_code}: '+response.text[:3000],release=definite))
                 else:
                     remote_id = receipt_document_id(response)
-                    self.update(job_id,'accepted',remote_id=remote_id)
+                    (await run_local(self.update, job_id,'accepted',remote_id=remote_id))
             except BaseException as exc:
-                self.update(job_id,'unknown','Ответ на отправку не получен или неоднозначен. Проверьте ЛК ЧЗ; автоматический повтор запрещён.')
+                (await run_local(self.update, job_id,'unknown','Ответ на отправку не получен или неоднозначен. Проверьте ЛК ЧЗ; автоматический повтор запрещён.'))
                 if not isinstance(exc,Exception): raise
-            return dict(id=result.id,state=self.view(row['document_id'])['job']['state'])
+            return dict(id=result.id,state=(await run_local(self.view, row['document_id']))['job']['state'])
 
     def complete(self, job_id, remote_id):
         """Commit the confirmed withdrawal and shipment flag together, once."""
@@ -602,12 +648,20 @@ class PaperWithdrawals:
             db.execute("UPDATE paper_withdrawals SET state='done',error='',updated_at=? WHERE id=?",(now(),job_id))
             store._set_shipped(db,row['document_id'],doc['version'],doc['revision'],True,actor='system')
 
-    async def poll(self, job_id):
+    def _poll_job(self, job_id):
         store = self.store_getter()
         with store.connection() as db:
             row = db.execute('SELECT * FROM paper_withdrawals WHERE id=?',(job_id,)).fetchone()
             if not row or row['state'] not in ('accepted','review') or not row['remote_id']: return
             row = dict(row)
+        return row
+
+    @timed_async('withdrawal.poll', id_arg=1)
+    async def poll(self, job_id):
+        store = self.store_getter()
+        row = await run_local(self._poll_job, job_id)
+        if row is None:
+            return
         client = self.service_getter().client
         token = self.service_getter()._org_token(json.loads(row['body'])['inn'])
         response = await client.http.get(client._url('/api/v4/true-api/doc/'+row['remote_id']+'/info'),
@@ -619,20 +673,16 @@ class PaperWithdrawals:
             raise WarehouseError('Неоднозначный статус документа вывода из ЧЗ',502)
         info = values[0]
         if info.get('status') == 'CHECKED_OK' and not info.get('errors') and not info.get('commonErrors'):
-            self.complete(job_id,row['remote_id'])
+            (await run_local(self.complete, job_id,row['remote_id']))
         elif info.get('status') in ('CHECKED_NOT_OK','PROCESSING_ERROR','PARSE_ERROR','CANCELLED'):
-            self.update(job_id,'review',json.dumps(info,ensure_ascii=False)[:4000])
+            (await run_local(self.update, job_id,'review',json.dumps(info,ensure_ascii=False)[:4000]))
 
     async def reconcile(self, document_id, remote_id):
         """Link an uncertain dispatch to its exact document in ChZ, read-only."""
         remote_id = str(UUID(remote_id))
         async with self.guard:
             store = self.store_getter()
-            with store.connection() as db:
-                row = latest(db,document_id)
-                if not row or row['state'] != 'unknown':
-                    raise WarehouseError('Привязка доступна только при неизвестном результате отправки',409)
-                row = dict(row)
+            row = await run_local(self._read_unknown_dispatch, document_id, store)
             original = json.loads(row['body'])
             client = self.service_getter().client
             token = self.service_getter()._org_token(original['inn'])
@@ -646,28 +696,26 @@ class PaperWithdrawals:
             differences = reconciliation_differences(info,original,remote_id)
             if differences:
                 raise WarehouseError('Документ ЧЗ не совпадает с сохранёнными данными: '+', '.join(differences),409)
-            self.update(row['id'],'accepted',remote_id=remote_id)
+            (await run_local(self.update, row['id'],'accepted',remote_id=remote_id))
             await self.poll(row['id'])
-            return self.view(document_id)
+            return (await run_local(self.view, document_id))
 
     async def refresh(self, document_id):
-        job = self.view(document_id)['job']
+        job = (await run_local(self.view, document_id))['job']
         if job: await self.poll(job['id'])
-        return self.view(document_id)
+        return (await run_local(self.view, document_id))
 
     def start(self):
         if not self.task or self.task.done(): self.task = asyncio.create_task(self.worker())
 
     async def worker(self):
         # A previous process may have dispatched before it stopped. Never replay.
-        with self.store_getter().connection(True) as db:
-            db.execute("UPDATE paper_withdrawals SET state='unknown',error='Сервис остановился во время отправки. Проверьте ЛК ЧЗ.',updated_at=? WHERE state='sending'",(now(),))
+        await run_local(self._recover_dispatches)
         while True:
-            with self.store_getter().connection() as db:
-                ids = [r[0] for r in db.execute("SELECT id FROM paper_withdrawals WHERE state='accepted'")]
+            ids = await run_local(self._pending_dispatches)
             for job_id in ids:
                 try: await self.poll(job_id)
-                except Exception: LOG.exception('Withdrawal status poll failed: %s',job_id)
+                except Exception: safe_failure(LOG, 'Withdrawal status poll failed: %s',job_id)
             await asyncio.sleep(15)
 
     async def aclose(self):

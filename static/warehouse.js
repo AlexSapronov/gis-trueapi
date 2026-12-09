@@ -406,7 +406,7 @@
     const filters = {...filterValues(), sort:$('document-sort').value};
     const signature = JSON.stringify(filters);
     if (signature !== lastListFilters) { listPage = 1; lastListFilters = signature; }
-    const data = await json(apiBase + '/documents?' + new URLSearchParams({...filters, page:listPage, page_size:50}));
+    const data = await json(apiBase + '/documents?' + new URLSearchParams({...filters, page:listPage, page_size:50, summary:true}));
     if (serial !== listSerial || requestedKind !== kind || current || (admin && section !== 'documents')) return;
     listPages = data.pages;
     if (listPage > Math.max(1, listPages)) { listPage = Math.max(1, listPages); return list(); }

@@ -119,10 +119,10 @@ async def test_worker_advances_without_document_polling(tmp_path):
     batch=await backend.create(CODE,[30],str(uuid4()),True)
     await backend.signer_result(signed(backend.signer_next(THUMB)))
     advanced=asyncio.Event()
-    poll=backend.service.poll_order
-    async def tracked(op_id):
-        result=await poll(op_id);advanced.set();return result
-    backend.service.poll_order=tracked
+    advance=backend.advance_once
+    async def tracked():
+        result=await advance();advanced.set();return result
+    backend.advance_once=tracked
     backend.start()
     try:
         await asyncio.wait_for(advanced.wait(),5)

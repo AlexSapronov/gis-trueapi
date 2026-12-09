@@ -21,7 +21,7 @@ def test_constant_query_budget_and_stable_pages(store):
     store.connection = traced
     def page(size, number=1):
         statements.clear()
-        result = store.list_page(page_size=size, page=number)
+        result = store.list_page(page_size=size, page=number, summary=True)
         assert len(statements) <= 5
         return result
     assert len(page(1)['documents']) == 1
@@ -45,11 +45,13 @@ async def test_computed_filter_and_visibility_before_pagination(store, svc):
     store.hide_packed_from_worker(hidden['id'], hidden['version'], hidden['revision'])
     for _ in range(10):
         document(store)
-    result = store.list_page(warehouse_state='packing_ready', page_size=1)
+    result = store.list_page(warehouse_state='packing_ready', page_size=1, summary=True)
     assert result['total'] == 1
     assert [d['id'] for d in result['documents']] == [completed['id']]
     assert 'result' not in result['documents'][0]
     assert store.get(completed['id'])['result']['codes']
+    legacy = store.list_page(warehouse_state='packing_ready', page_size=1)
+    assert legacy['documents'][0]['result'] == store.get(completed['id'])['result']
 
 
 def test_receipt_filter_and_global_sort(store):

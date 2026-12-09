@@ -1,4 +1,5 @@
 """Sample shipments: checked warehouse scans, no accounting or EDI documents."""
+from local_work import run_local
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -73,7 +74,7 @@ def install_samples(admin, store_getter, backend_getter):
 
     @admin.post('/samples/import')
     async def upload(file: UploadFile = File(...)):
-        return await asyncio.to_thread(import_bulk, store_getter(), await file.read(MAX_FILE_SIZE + 1), samples=True)
+        return await run_local(import_bulk, store_getter(), await file.read(MAX_FILE_SIZE + 1), samples=True)
 
     @admin.get('/samples')
     def listing():
@@ -87,7 +88,7 @@ def install_samples(admin, store_getter, backend_getter):
         results = []
         for item in body.documents:
             try:
-                doc = store_getter().get(item.document_id)
+                doc = (await run_local(store_getter().get, item.document_id))
                 if doc.get('shipment_mode') != 'samples':
                     raise WarehouseError('В пакет образцов попала обычная отгрузка', 409)
                 view = await backend.prepare(item.document_id, item.version, item.revision, 'DONATION', item.preview_sha)

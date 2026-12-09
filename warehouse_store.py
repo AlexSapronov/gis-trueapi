@@ -21,7 +21,7 @@ from receipt_bridge import ReceiptBridgeStore
 from marking_policy import MarkingPolicies
 from warehouse_workflow import WarehouseWorkflow
 from warehouse_readiness import WarehouseReadiness
-from warehouse_state import check_current, locked_splits
+from warehouse_state import check_current, locked_splits, shipment_owner_warning_active as _owner_warning_active
 
 
 class WarehouseError(Exception):
@@ -36,10 +36,7 @@ def now():
 
 
 def shipment_owner_warning_active(until=None):
-    if until is None:
-        from app_settings import defaults
-        until = defaults()['owner_mismatch_until']
-    return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
+    return _owner_warning_active(until, at=datetime.now(timezone.utc))
 
 
 def _check_current(doc):
@@ -223,6 +220,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
         self.documents = DocumentQueries(self)
         from warehouse_scans import ScanCommands
         self.scans = ScanCommands(self)
+        from warehouse_background import BackgroundJournal
+        self.background = BackgroundJournal(self)
 
     def connection(self, write=False):
         return self.database.transaction(write)
@@ -630,12 +629,17 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
     def get(self, document_id, include_deleted=False):
         return self.documents.get(document_id, include_deleted)
 
+    def assert_document_available(self, doc):
+        from warehouse_reservations import require_document_available
+        with self.connection() as connection:
+            require_document_available(connection, doc)
+
     def list(self, **filters):
         """Compatibility facade for internal consumers needing the complete selection."""
         return self.documents.list(**filters)
 
-    def list_page(self, *, page=1, page_size=50, sort='priority', **filters):
-        return self.documents.page(page=page, page_size=page_size, sort=sort, **filters)
+    def list_page(self, *, page=1, page_size=50, sort='priority', summary=False, **filters):
+        return self.documents.page(page=page, page_size=page_size, sort=sort, summary=summary, **filters)
 
     def delete(self, document_id, version, revision):
         """Remove from active use, retaining the document and audit data in SQLite."""

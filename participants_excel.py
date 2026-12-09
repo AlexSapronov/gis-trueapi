@@ -1,4 +1,5 @@
 """Mass participant registration / radio product-group check."""
+from local_work import run_local
 import asyncio
 import io
 import re
@@ -175,12 +176,12 @@ def render_workbook(book, rows, results):
 async def process_participants(store, service, job_id, mock=False):
     book = None
     try:
-        job = store.gtd_excel_get(job_id, files=True)
-        book = await asyncio.to_thread(load_book, job["source"])
-        rows = await asyncio.to_thread(read_rows, book)
+        job = (await run_local(store.gtd_excel_get, job_id, files=True))
+        book = (await run_local(load_book, job["source"]))
+        rows = (await run_local(read_rows, book))
         inns = list(dict.fromkeys(row[-1] for row in rows if row[-1]))
         results = {}
-        store.gtd_excel_progress(job_id, 0, len(inns))
+        (await run_local(store.gtd_excel_progress, job_id, 0, len(inns)))
         for start in range(0, len(inns), BATCH_SIZE):
             batch = inns[start:start + BATCH_SIZE]
             found = {}
@@ -195,14 +196,14 @@ async def process_participants(store, service, job_id, mock=False):
                         if attempt == 0:
                             await asyncio.sleep(1)
             results.update({inn: found.get(inn, (UNKNOWN, UNKNOWN)) for inn in batch})
-            store.gtd_excel_progress(job_id, min(start + BATCH_SIZE, len(inns)), len(inns))
-        output, report = await asyncio.to_thread(render_workbook, book, rows, results)
-        store.gtd_excel_finish(job_id, output, report, {})
+            (await run_local(store.gtd_excel_progress, job_id, min(start + BATCH_SIZE, len(inns)), len(inns)))
+        output, report = (await run_local(render_workbook, book, rows, results))
+        (await run_local(store.gtd_excel_finish, job_id, output, report, {}))
     except asyncio.CancelledError:
-        store.gtd_excel_fail(job_id, "Обработка прервана. Загрузите файл повторно.")
+        (await run_local(store.gtd_excel_fail, job_id, "Обработка прервана. Загрузите файл повторно."))
         raise
     except Exception:
-        store.gtd_excel_fail(job_id, "Не удалось обработать Excel. Проверьте файл и повторите загрузку.")
+        (await run_local(store.gtd_excel_fail, job_id, "Не удалось обработать Excel. Проверьте файл и повторите загрузку."))
     finally:
         if book is not None:
             book.close()
