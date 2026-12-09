@@ -17,14 +17,19 @@ from warehouse_store import WarehouseError
 def install_gtd_excel(app, admin, service_getter, store_getter):
     tasks=set()
 
-    @app.on_event('startup')
     async def recover_excel_jobs():
-        store_getter().gtd_excel_recover()
+        await asyncio.to_thread(store_getter().gtd_excel_recover)
 
-    @app.on_event('shutdown')
     async def stop_excel_jobs():
-        for task in tasks:task.cancel()
-        if tasks:await asyncio.gather(*tasks,return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        tasks.clear()
+
+    # The application owns the lifecycle, including recovery before serving traffic.
+    app.state.excel_start = recover_excel_jobs
+    app.state.excel_close = stop_excel_jobs
 
     @admin.get('/km-report/template')
     def km_report_template():
