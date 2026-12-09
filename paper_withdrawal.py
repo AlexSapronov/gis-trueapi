@@ -52,14 +52,13 @@ def locked(db, document_id):
 
 
 def accounting_links(db, doc):
-    for row in db.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC'):
-        for item in json.loads(row['report']).get('results', []):
-            if item.get('document_id') == doc['id'] and (item.get('status') in ('created','updated','unchanged')
-                    or (item.get('status')=='skipped' and item.get('accounting_metadata_only'))):
-                if (item.get('org_inn'),item.get('recipient_inn')) != (doc['org_inn'],doc['recipient_inn']):
-                    raise WarehouseError('ИНН сторон бухгалтерской накладной изменились. Повторите загрузку.',409)
-                return item.get('accounting_links') or []
-    return []
+    from shipment_report import latest_accounting_items
+    item = latest_accounting_items(db).get(doc['id'])
+    if not item:
+        return []
+    if (item.get('org_inn'),item.get('recipient_inn')) != (doc['org_inn'],doc['recipient_inn']):
+        raise WarehouseError('ИНН сторон бухгалтерской накладной изменились. Повторите загрузку.',409)
+    return item.get('accounting_links') or []
 
 
 def link_key(link):
@@ -145,15 +144,8 @@ def backfill_legacy_accounting(store, allocator, excluded_ids):
         return []
     available_keys = {identity(r['from_inn'],r['to_inn'],r) for r in available}
     with store.connection(True) as db:
-        latest_items = {}
-        for row in db.execute("""SELECT json_extract(entry.value,'$.document_id') document_id,
-                    entry.value FROM warehouse_bulk_reports batch,json_each(batch.report,'$.results') entry
-                WHERE json_extract(entry.value,'$.document_id') IS NOT NULL
-                  AND (json_extract(entry.value,'$.status') IN ('created','updated','unchanged')
-                    OR (json_extract(entry.value,'$.status')='skipped'
-                        AND json_extract(entry.value,'$.accounting_metadata_only')=1))
-                ORDER BY batch.rowid DESC"""):
-            latest_items.setdefault(row['document_id'],json.loads(row['value']))
+        from shipment_report import latest_accounting_items
+        latest_items = latest_accounting_items(db)
         owners = defaultdict(set)
         for doc_id,item in latest_items.items():
             for link in item.get('accounting_links') or []:
