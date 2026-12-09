@@ -83,15 +83,11 @@ def document_codes(doc, links):
 def saved_pools(store):
     """Use one SQLite read transaction for links, states, quantities and scan order."""
     pools, errors, unmarked = defaultdict(list), defaultdict(list), defaultdict(set)
-    latest = {}
-    # A warehouse-only reload does not erase the last accounting association.
-    # document_codes still reconciles it against the current GTD snapshot.
+    from shipment_report import latest_accounting_items
+    # The latest accounting import is authoritative, including an explicit
+    # removal. Only unchanged warehouse-only imports may be skipped.
     with store.connection() as db:
-        for batch in db.execute('SELECT report FROM warehouse_bulk_reports ORDER BY rowid DESC'):
-            for item in json.loads(batch['report']).get('results', []):
-                if (item.get('document_id') and item.get('accounting_links') and (item.get('status') in ('created', 'updated', 'unchanged')
-                        or item.get('accounting_metadata_only'))):
-                    latest.setdefault(item['document_id'], item)
+        latest = latest_accounting_items(db)
         for document_id, item in latest.items():
             links = item.get('accounting_links') or []
             keys = {(identifier(item.get('org_inn')), identifier(item.get('recipient_inn')), identifier(x.get('number'))) for x in links}
