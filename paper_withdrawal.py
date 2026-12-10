@@ -790,6 +790,52 @@ class PaperWithdrawals:
         if job: await self.poll(job['id'])
         return (await run_local(self.view, document_id))
 
+    def _read_review_dispatch(self, document_id):
+        with self.store_getter().connection() as db:
+            row = latest(db, document_id)
+            if not row or row['state'] != 'review' or not row['remote_id']:
+                raise WarehouseError('Снять блокировку можно только для документа с подтверждённым ID в ЧЗ и статусом «Требуется разбор ошибок».', 409)
+            return dict(row)
+
+    def _release_review_dispatch(self, job_id, remote_id, info):
+        terminal_rejections = {'CHECKED_NOT_OK', 'PROCESSING_ERROR', 'PARSE_ERROR', 'CANCELLED'}
+        if info.get('status') not in terminal_rejections:
+            raise WarehouseError('ЧЗ не подтвердил окончательный отказ. Блокировка сохранена.', 409)
+        with self.store_getter().connection(True) as db:
+            row = db.execute('SELECT state,remote_id FROM paper_withdrawals WHERE id=?', (job_id,)).fetchone()
+            if not row or row['state'] != 'review' or not same_document_id(row['remote_id'], remote_id):
+                raise WarehouseError('Состояние вывода изменилось. Обновите карточку и проверьте ЧЗ повторно.', 409)
+            db.execute("UPDATE paper_withdrawals SET state='rejected',error=?,lease=NULL,lease_until=NULL,updated_at=? WHERE id=?",
+                       (json.dumps(info, ensure_ascii=False)[:4000], now(), job_id))
+            db.execute('DELETE FROM paper_withdrawal_codes WHERE job_id=?', (job_id,))
+
+    async def release_rejected(self, document_id):
+        """Release code reservations only after a fresh, terminal rejection from ChZ."""
+        async with self.guard:
+            store = self.store_getter()
+            row = await run_local(self._read_review_dispatch, document_id)
+            original = json.loads(row['body'])
+            service = self.service_getter()
+            token = await run_local(service._org_token, original['inn'])
+            response = await service.client.http.get(
+                service.client._url('/api/v4/true-api/doc/' + row['remote_id'] + '/info'),
+                params={'pg': 'radio'}, headers={'Authorization': 'Bearer ' + token}, timeout=30)
+            if response.status_code != 200:
+                raise WarehouseError('Не удалось повторно проверить статус документа в ЧЗ. Блокировка сохранена.', 502)
+            values = response.json()
+            if (not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict)
+                    or not same_document_id(values[0].get('number'), row['remote_id'])):
+                raise WarehouseError('ЧЗ вернул неоднозначный документ. Блокировка сохранена.', 502)
+            info = values[0]
+            if info.get('status') == 'CHECKED_OK' and not info.get('errors') and not info.get('commonErrors'):
+                await run_local(self.complete, row['id'], row['remote_id'])
+            elif info.get('status') in {'CHECKED_NOT_OK', 'PROCESSING_ERROR', 'PARSE_ERROR', 'CANCELLED'}:
+                await run_local(self._release_review_dispatch, row['id'], row['remote_id'], info)
+            else:
+                status = info.get('status') or 'не указан'
+                raise WarehouseError(f'ЧЗ пока не подтвердил окончательный отказ (статус: {status}). Блокировка сохранена.', 409)
+            return await run_local(self.view, document_id)
+
     async def initialize(self):
         async with self.guard:
             if not self.initialized:
