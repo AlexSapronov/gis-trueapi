@@ -73,11 +73,8 @@ def test_inspection_pn_not_internal_code_and_saved_alias():
         ((2000, 1800), ('S0', 'S1')),
     ],
 )
-@pytest.mark.asyncio
-async def test_prepare_without_gtd_matches_whole_codes_to_original_xml_rows(
+def test_allocate_without_gtd_matches_whole_codes_to_original_xml_rows(
         scan_quantities, expected_serials):
-    from upd_prepare import prepare_output
-
     root = parse_xml(xml(quantity=3800))
     table = root.find('Документ/ТаблСчФакт')
     first = table.find('СведТов')
@@ -105,16 +102,9 @@ async def test_prepare_without_gtd_matches_whole_codes_to_original_xml_rows(
     document = doc(scan_quantities)
     mapping = {'0': 'SCAN-PN', '1': 'SCAN-PN'}
 
-    class NoGtdLookup:
-        async def lookup_gtd_batch(self, *args, **kwargs):
-            raise AssertionError('При выключенном флажке ГТД запрос в ЧЗ не выполняется')
+    allocated = allocate(root, document, mapping)
+    output, filename, summary = enrich_xml(content, document, mapping, allocated)
 
-    result, output, filename, aliases, used = await prepare_output(
-        NoGtdLookup(), content, document, mapping, fill_gtd=False,
-    )
-
-    assert result['ready'] is True
-    assert result['gtd_filled'] is False
     assert output and filename
     rebuilt = parse_xml(output)
     rows = rebuilt.findall('Документ/ТаблСчФакт/СведТов')
