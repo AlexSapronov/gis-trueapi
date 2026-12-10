@@ -5,7 +5,6 @@ import android.content.*
 import android.graphics.Color
 import android.net.Uri
 import android.os.*
-import android.text.InputType
 import android.view.*
 import android.webkit.*
 import android.widget.*
@@ -42,18 +41,12 @@ class MainActivity : Activity() {
     private var homeVisible = false
     @Volatile private var inspectionVisible = false
     private var inspectionBusy = false
-    private var inspectionLastRaw = ""
-    private var inspectionStatus: TextView? = null
-    private var inspectionResult: LinearLayout? = null
-    private var inspectionCheck: Button? = null
-    private var inspectionRetry: Button? = null
     private var nativeDialogOpen = false
     private var lookupReady = false
     private var pendingLookup: String? = null
     @Volatile private var screenGeneration = 0
     private var resumedTask: String? = null
-    private var keyboard = StringBuilder()
-    private var keyboardDevice = -1
+    private var adminSettings = false
     private val tick = object : Runnable {
         override fun run() { if (foreground && ready) io.execute { drain() }; main.postDelayed(this, 2000) }
     }
@@ -78,7 +71,7 @@ class MainActivity : Activity() {
         if (KioskPolicy.managed(this)) prefs.edit().putBoolean("androidMaintenance", false).commit()
     }
     override fun onPause() {
-        foreground = false; allowed = false; ready = false; adapter?.stop(); keyboard.clear()
+        foreground = false; allowed = false; ready = false; adapter?.stop()
         diagnostic("pause")
         super.onPause()
         if (KioskPolicy.managed(this)) main.postDelayed(restoreKiosk, 400)
@@ -104,7 +97,7 @@ class MainActivity : Activity() {
     }
 
     private fun home(note: String = "Сканируйте КМ — найдём задания для этого товара. Или выберите операцию.") {
-        clearInspection()
+        operatorKeyboard(); clearInspection()
         screenGeneration++; homeVisible = true; lookupReady = false; pendingLookup = null; queueText = null
         ready = false; allowed = false; task = null; resumedTask = null; adapter?.stop(); destroyWeb()
         diagnostic("home")
@@ -135,92 +128,41 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun clearInspection() {
-        inspectionVisible=false; inspectionBusy=false; inspectionLastRaw=""
-        inspectionStatus=null; inspectionResult=null; inspectionCheck=null; inspectionRetry=null
+    private fun operatorKeyboard() {
+        adminSettings=false
+        window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(window.decorView.windowToken,0)
     }
+
+    private fun clearInspection() { inspectionVisible=false; inspectionBusy=false }
 
     private fun openInspection() {
         if(origin.isEmpty()) { unlockSettings(); return }
-        screenGeneration++; clearInspection(); adapter?.stop(); destroyWeb()
-        homeVisible=false; ready=false; allowed=false; task=null; lookupReady=false; pendingLookup=null
-        inspectionVisible=true; queueText=null
-        val root=layout(); root.isFocusableInTouchMode=true
-        val scroll=ScrollView(this); scroll.addView(root); setContentView(scroll)
-        button(root,"В меню") { home() }
-        text(root,"Проверка кода").textSize=22f
-        text(root,"Только информация. Код не добавляется в документы.")
-        inspectionStatus=text(root,"Сканируйте КМ или введите код вручную")
-        val input=EditText(this).apply {
-            hint="Код для проверки"; setSingleLine(true); isSaveEnabled=false
-            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
-        }
-        root.addView(input)
-        inspectionCheck=Button(this).apply {
-            text="Проверить"; minHeight=56
-            setOnClickListener {
-                val raw=input.text.toString()
-                if(raw.isEmpty()) info("Сначала считайте или введите код") else {
-                    input.text.clear(); root.requestFocus()
-                    (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(input.windowToken,0)
-                    inspectCode(raw)
-                }
-            }
-            root.addView(this)
-        }
-        inspectionResult=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; root.addView(this) }
-        inspectionRetry=Button(this).apply {
-            text="Повторить проверку"; minHeight=56; isEnabled=false
-            setOnClickListener { if(inspectionLastRaw.isNotEmpty()) inspectCode(inspectionLastRaw) }
-            root.addView(this)
-        }
-        root.requestFocus(); startScanner()
+        screenGeneration++; clearInspection(); adapter?.stop()
+        allowed=false;task=null;pendingLookup=null;resumedTask=null
+        inspectionVisible=true
+        openWeb("",null,true)
     }
 
-    private fun inspectCode(raw: String) {
-        if(!inspectionVisible || !foreground || raw.isEmpty()) return
-        if(inspectionBusy) { info("Проверка ещё идёт. Дождитесь результата и повторите сканирование."); return }
-        inspectionBusy=true; inspectionLastRaw=raw
+    private fun inspectionRequest(data: JSONObject) {
+        val id=data.optString("id");val raw=data.optString("raw")
+        if(!inspectionVisible || !foreground || nativeDialogOpen || inspectionBusy || raw.isEmpty() || id.isEmpty())return
+        inspectionBusy=true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        inspectionCheck?.isEnabled=false; inspectionRetry?.isEnabled=false
-        inspectionResult?.removeAllViews(); inspectionStatus?.text="Проверяем код…"
-        val generation=screenGeneration; val server=origin
+        val generation=screenGeneration;val server=origin
         inspectionIo.execute {
-            if(!inspectionVisible || generation!=screenGeneration) return@execute
-            val result=runCatching {
-                val selected=ServerPolicy.origin(server,BuildConfig.HOME_TEST)
-                CodeInspection(Api(selected,device),BuildConfig.HOME_TEST).check(raw)
+            val response=try {
+                val result=CodeInspection(Api(ServerPolicy.origin(server,BuildConfig.HOME_TEST),device),BuildConfig.HOME_TEST).check(raw)
+                JSONObject().put("kind",if(result.status in 200..299) "ok" else if(result.status<500) "biz" else "server")
+                    .put("status",result.status).put("data",result.body)
+            } catch(error: Exception) {
+                JSONObject().put("kind",when(error) {is java.net.SocketTimeoutException -> "timeout";is java.io.IOException -> "network";else -> "biz"})
+                    .put("status",0).put("data",JSONObject().put("detail",error.message ?: "Проверка не выполнена"))
             }
             runOnUiThread {
-                if(!inspectionVisible || generation!=screenGeneration || isDestroyed) return@runOnUiThread
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                inspectionBusy=false; inspectionCheck?.isEnabled=true; inspectionRetry?.isEnabled=true
-                val panel=inspectionResult ?: return@runOnUiThread
-                result.onSuccess { value ->
-                    inspectionStatus?.text="Сканируйте следующий код"
-                    val color=when(value.verdict) { "ok" -> Color.rgb(20,125,67); "warning" -> Color.rgb(148,98,0); else -> Color.rgb(179,38,30) }
-                    text(panel,value.title).apply { textSize=22f; setTextColor(color) }
-                    if(value.product.isNotEmpty()) text(panel,value.product).textSize=20f
-                    text(panel,value.quantity).textSize=24f
-                    if(value.status.isNotEmpty()) text(panel,value.status)
-                    if(value.owner.isNotEmpty()) text(panel,value.owner)
-                    if(value.message.isNotEmpty()) text(panel,value.message).setTextColor(color)
-                    if(value.details.isNotEmpty()) button(panel,"Подробнее") {
-                        nativeDialogOpen=true; adapter?.stop()
-                        AlertDialog.Builder(this).setTitle("Данные кода").setMessage(value.details)
-                            .setPositiveButton("Закрыть",null)
-                            .setOnDismissListener { nativeDialogOpen=false; startScanner() }.show()
-                    }
-                }.onFailure { error ->
-                    inspectionStatus?.text="Проверка не выполнена. Код не сохранён; можно повторить."
-                    val message=when(error) {
-                        is java.net.SocketTimeoutException -> "Истекло время ожидания. Проверьте сеть и повторите проверку."
-                        is java.io.IOException -> "Нет связи с сервером. Подключитесь к рабочему Wi-Fi и повторите проверку."
-                        else -> error.message ?: "Не удалось проверить код. Повторите сканирование."
-                    }
-                    text(panel,message).setTextColor(Color.rgb(179,38,30))
-                }
+                if(!inspectionVisible || generation!=screenGeneration || isDestroyed)return@runOnUiThread
+                inspectionBusy=false;window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                emit("inspection-result",JSONObject().put("id",id).put("response",response))
             }
         }
     }
@@ -254,7 +196,8 @@ class MainActivity : Activity() {
     }
 
     @Suppress("SetJavaScriptEnabled")
-    private fun openWeb(operation: String, document: String?) {
+    private fun openWeb(operation: String, document: String?, inspection: Boolean = false) {
+        operatorKeyboard()
         destroyWeb()
         homeVisible = false; lookupReady = false
         val root = layout(); setContentView(root)
@@ -271,7 +214,8 @@ class MainActivity : Activity() {
         queueText = text(root, (if (BuildConfig.HOME_TEST) "ТЕСТ · " else "") + "Загружаем рабочую страницу…").apply {
             textSize=12f; setPadding(0,0,0,4); maxLines=2
         }
-        val view = WebView(this); web = view
+        val view = ScanOnlyWebView(this); web = view
+        view.isLongClickable=false;view.setOnLongClickListener { true }
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         view.settings.apply {
@@ -289,15 +233,29 @@ class MainActivity : Activity() {
             reply = proxy
             try { handle(JSONObject(message.data ?: "{}")) } catch (_: Exception) { info("Сообщение приложения не распознано") }
         }
+        val inputLock=assets.open("inspection/static/operator-input-lock.js").bufferedReader().use { it.readText() }
+        if(BuildConfig.DEBUG) view.webChromeClient=object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if(message.messageLevel()==ConsoleMessage.MessageLevel.ERROR) android.util.Log.e("WarehouseWeb",message.message())
+                return true
+            }
+        }
         view.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(v: WebView,r: WebResourceRequest): WebResourceResponse? {
+                if(inspection && r.method=="GET" && ServerPolicy.sameOrigin(r.url.toString(),origin)) {
+                    return InspectionPage.response(this@MainActivity,r.url)
+                }
+                return null
+            }
             override fun onPageFinished(v: WebView, url: String) {
+                if(web===v && ServerPolicy.sameOrigin(url,origin)) v.evaluateJavascript(inputLock,null)
                 if (BuildConfig.DEBUG) android.util.Log.d("WarehouseDiag", "page finished; width=${v.width}; height=${v.height}")
             }
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val u = r.url
                 if (!ServerPolicy.sameOrigin(u.toString(), origin)) return true
                 if (u.path?.endsWith(".pdf") == true) { download(u.toString()); return true }
-                return r.isForMainFrame && u.path != "/warehouse"
+                return r.isForMainFrame && u.path != (if(inspection) InspectionPage.PATH else "/warehouse")
             }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, error: WebResourceError) {
                 if (r.isForMainFrame) home("Соединение прервано. Очередь сохранена на устройстве.")
@@ -309,7 +267,10 @@ class MainActivity : Activity() {
             }
         }
         view.setDownloadListener { url, _, _, _, _ -> download(url) }
-        view.loadUrl(origin + "/warehouse?kind=" + operation + (if (operation.isEmpty()) "&lookup=all" else "") + (document?.let { "&doc=$it" } ?: ""))
+        if(inspection) {
+            val html=applicationContext.assets.open("inspection/index.html").bufferedReader(Charsets.UTF_8).use {it.readText()}
+            view.loadDataWithBaseURL(origin+InspectionPage.PATH,html,"text/html","UTF-8",null)
+        } else view.loadUrl(origin + "/warehouse?kind=" + operation + (if (operation.isEmpty()) "&lookup=all" else "") + (document?.let { "&doc=$it" } ?: ""))
         ready = true; startScanner()
         diagnostic("web opened")
         main.postDelayed({
@@ -324,6 +285,13 @@ class MainActivity : Activity() {
     private fun handle(m: JSONObject) {
         if (m.optInt("v") != 1) return
         val d = m.optJSONObject("data") ?: JSONObject()
+        if(inspectionVisible) {
+            when(m.optString("type")) {
+                "inspection-ready" -> {lookupReady=true;nativeStatus("Сканируйте КМ для проверки")}
+                "inspection-request" -> inspectionRequest(d)
+            }
+            return
+        }
         when (m.optString("type")) {
             "lookup-ready" -> {
                 lookupReady = true
@@ -369,7 +337,10 @@ class MainActivity : Activity() {
     private fun receive(raw: String, selectedDocument: String? = null) {
         diagnostic("scanner event")
         if (!foreground || nativeDialogOpen || raw.isEmpty()) return
-        if (inspectionVisible) { inspectCode(raw); return }
+        if (inspectionVisible) {
+            if(lookupReady) emit("inspect",JSONObject().put("raw",raw)) else info("Экран загружается. Повторите сканирование.")
+            return
+        }
         if (homeVisible && selectedDocument == null) { connect("", null, raw); return }
         if (!ready) return
         val d = task
@@ -533,10 +504,22 @@ class MainActivity : Activity() {
     private fun unlockSettings() {
         allowed = false; nativeDialogOpen = true; adapter?.stop()
         val first = !prefs.contains("pin")
-        val field = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD; hint = if (first) "Задайте PIN администратора (6+ цифр)" else "PIN администратора" }
-        AlertDialog.Builder(this).setTitle(if (first) "Первичная настройка" else "Защищённые настройки").setView(field)
+        val keypad=layout();val field=TextView(this).apply { textSize=24f;gravity=Gravity.CENTER;minHeight=48 }
+        keypad.addView(field);val entered=StringBuilder()
+        fun showPin() {field.text="●".repeat(entered.length)}
+        listOf(listOf("1","2","3"),listOf("4","5","6"),listOf("7","8","9"),listOf("Очистить","0","⌫")).forEach { row ->
+            val bar=LinearLayout(this)
+            row.forEach { key -> bar.addView(Button(this).apply {
+                text=key;minHeight=(48*resources.displayMetrics.density).toInt()
+                setOnClickListener {
+                    when(key) {"Очистить" -> entered.clear();"⌫" -> if(entered.isNotEmpty())entered.deleteCharAt(entered.lastIndex);else -> if(entered.length<32)entered.append(key)}
+                    showPin()
+                }
+            },LinearLayout.LayoutParams(0,-2,1f)) };keypad.addView(bar)
+        }
+        AlertDialog.Builder(this).setTitle(if (first) "Первичная настройка" else "Защищённые настройки").setView(keypad)
             .setPositiveButton("Продолжить") { _, _ ->
-                val pin = field.text.toString()
+                val pin = entered.toString()
                 if (first && pin.length >= 6) {
                     prefs.edit().putString("pinSalt", UUID.randomUUID().toString()).commit()
                     prefs.edit().putString("pin", pinHash(pin)).commit(); settings()
@@ -547,6 +530,7 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
+        adminSettings=true;window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         screenGeneration++; ready = false; homeVisible = false; destroyWeb(); adapter?.stop()
         val root = layout(); val scroll = ScrollView(this); scroll.addView(root); setContentView(scroll)
         text(root, "Настройки администратора · очередь остаётся на своём сервере")
@@ -555,7 +539,7 @@ class MainActivity : Activity() {
         }
         val url = field("URL сервера", "origin", "")
         val name = field("Имя устройства", "name", "Склад-03")
-        val channel = field("Один канал: broadcast / keyboard / emulator (только ТЕСТ)", "channel", "broadcast")
+        val channel = field("Канал: broadcast (эмулятор только для ТЕСТ)", "channel", "broadcast")
         val action = field("Custom Action: задайте тот же в Barcode Utility", "action", "ru.gistrueapi.warehouse.SCAN")
         val extra = field("String Data Key: задайте тот же в Barcode Utility", "extra", "barcode")
         val suffix = field("Транспортный суффикс: none / cr / lf / crlf", "suffix", "none")
@@ -564,7 +548,7 @@ class MainActivity : Activity() {
             try {
                 val chosen = ServerPolicy.origin(url.text.toString(), BuildConfig.HOME_TEST)
                 val ch = channel.text.toString()
-                require(ch in setOf("broadcast", "keyboard") || (BuildConfig.HOME_TEST && ch == "emulator"))
+                require(ch == "broadcast" || (BuildConfig.HOME_TEST && ch == "emulator"))
                 require(suffix.text.toString() in setOf("none", "cr", "lf", "crlf"))
                 require(action.text.isNotBlank() && extra.text.isNotBlank())
                 prefs.edit().putString("origin", chosen).putString("name", name.text.toString().take(64)).putString("channel", ch)
@@ -586,20 +570,8 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Physical keyboard fallback captures into native buffer, never focused HTML fields.
-        if ((ready || homeVisible || inspectionVisible) && !nativeDialogOpen && foreground && event.deviceId != -1 && event.keyCode != KeyEvent.KEYCODE_BACK &&
-            (prefs.getString("channel", "broadcast") == "keyboard" || event.unicodeChar != 0 || event.keyCode == KeyEvent.KEYCODE_ENTER)) {
-            if (prefs.getString("channel", "broadcast") != "keyboard") return true
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                if (keyboardDevice != event.deviceId) { keyboard.clear(); keyboardDevice = event.deviceId }
-                if (event.keyCode == KeyEvent.KEYCODE_ENTER) {
-                    val raw = keyboard.toString(); keyboard.clear(); receive(raw)
-                } else if (event.unicodeChar != 0) keyboard.append(event.unicodeChar.toChar())
-            }
-            return true
-        }
+        if(!adminSettings && (event.unicodeChar!=0 || event.keyCode in setOf(KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_DEL,KeyEvent.KEYCODE_FORWARD_DEL,KeyEvent.KEYCODE_PASTE)))return true
         return super.dispatchKeyEvent(event)
     }
-    @Deprecated("Android Activity back callback")
-    override fun onBackPressed() { home("Очередь сохранена. Выберите операцию.") }
+    override fun onBackPressed() { if(inspectionVisible) home() else home("Очередь сохранена. Выберите операцию.") }
 }

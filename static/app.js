@@ -303,6 +303,7 @@
   }
 
   function performReload() {
+    if (window.NativeInspection) return; // Bundled UI changes with the APK, not the server build.
     try { location.reload(true); } catch (e) { window.scrollTo(0, 0); location.reload(); }
   }
 
@@ -364,7 +365,8 @@
   tabs.forEach((t) => t.addEventListener('click', () => switchTab(t.dataset.tab)));
 
   // Shared focus lock, also used by warehouse operations.
-  const scannerFocus = ScannerFocus.create({
+  const nativeInspection = window.NativeInspection;
+  const scannerFocus = nativeInspection ? {focus() {}} : ScannerFocus.create({
     input: scanInput, active: () => S.activeTab === 'scan',
     submit: code => doScan(code), resume: () => checkBackend()
   });
@@ -381,7 +383,8 @@
   }
 
   // ===== общий fetch-helper =====
-  const apiFetch = GisApi.request;
+  const apiFetch = (url, options) => nativeInspection && url === '/api/scan'
+    ? nativeInspection.request(JSON.parse(options.body).code) : GisApi.request(url, options);
   // Оборачивает операцию (scan/batch/balance) в учёт in-flight: счётчик
   // гарантированно сбрасывается в finally, после завершения вызывается
   // maybePerformPendingReload() (если был отложен reload из-за смены build_id).
@@ -546,7 +549,7 @@
       const res = await apiFetch('/api/scan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code.trim() }),
+        body: JSON.stringify({ code: nativeInspection ? code : code.trim() }),
       });
       if (res.kind === 'timeout') {
         showScanError('Истекло время ожидания ответа', 'Ответ по этому КМ не получен. Повторите сканирование.');
@@ -587,6 +590,7 @@
   scanInput.addEventListener('input', maybePerformPendingReload);
   batchInput.addEventListener('input', maybePerformPendingReload);
   scanInput.addEventListener('keydown', (e) => {
+    if (nativeInspection) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       const code = scanInput.value;
@@ -794,6 +798,9 @@
   }
   balanceCheck.addEventListener('click', doBalance);
   balanceInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doBalance(); } });
+
+  // The same doScan/renderScan path handles native Broadcast scans.
+  nativeInspection?.bind(code => doScan(code));
 
   // ===== init =====
   updateSoundBtn();

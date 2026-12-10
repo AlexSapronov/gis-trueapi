@@ -1,0 +1,7 @@
+/* Existing verification module, scan-only presentation on a handheld. */
+.tabbar,#tab-batch,#tab-balance,.scan-box { display:none !important; }
+#tab-scan { display:block; }
+#scan-result { scroll-margin-top:8px; }
+input,textarea,[contenteditable] { caret-color:transparent; }
+body { touch-action:manipulation; }
+button { min-height:48px; }

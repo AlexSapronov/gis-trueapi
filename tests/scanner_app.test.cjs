@@ -39,7 +39,7 @@ const IDS = ['status-bar', 'status-dot', 'status-title', 'status-sub', 'status-d
   'batch-summary', 'batch-table', 'balance-input', 'balance-check', 'balance-result',
   'sound-btn', 'theme-btn', 'tab-scan', 'tab-batch', 'tab-balance', 'session-stats'];
 
-function buildSandbox({ scans }) {
+function buildSandbox({ scans, native }) {
   const elements = {}; IDS.forEach((id) => elements[id] = makeEl(id));
   let activeElement = null;
   const document = {
@@ -71,6 +71,7 @@ function buildSandbox({ scans }) {
       request(url, opts) { return scans.url(url, opts); },
     },
     GisTheme: { bind() {} },
+    NativeInspection: native,
     // scanner-focus.js assigns window.ScannerFocus; app.js then reads ScannerFocus
     location: { href: 'http://127.0.0.1/' },
   };
@@ -137,7 +138,17 @@ function deferred() {
   assert(s3.elements['scan-result'].innerHTML.includes('&lt;b&gt;Плохой&lt;/b&gt; КМ'), 'biz message not escaped/rendered');
   assert(!s3.elements['scan-result'].innerHTML.includes('<b>Плохой</b>'), 'raw markup leaked into scan card');
 
-  console.log('scanner app.js duplicate-Enter/error-state tests OK');
+  let receive, captured;
+  const native = {bind(handler) {receive=handler;},request(raw) {captured=raw;return Promise.resolve({kind:'biz',data:{message:'native result'}});}};
+  const s4=buildSandbox({native,scans:{url() {throw new Error('Native scan bypassed the host');}}});
+  await micro();
+  s4.elements['scan-input'].value='MANUAL';s4.fireTime(s4.elements['scan-input'],'keydown',{key:'Enter'});
+  await micro();assert(captured===undefined,'manual Enter started a native check');
+  const raw=' 01AbC\x1d21xy\x1d93"\\+/=Ж ';
+  await receive(raw);await micro();
+  assert(captured===raw,'native module changed GS, case, spaces or crypto');
+  assert(s4.elements['scan-result'].innerHTML.includes('native result'),'existing renderer did not show native response');
+  console.log('scanner app.js duplicate-Enter/error-state and native scan-only tests OK');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 
 function assert(cond, msg) { if (!cond) throw new Error(msg); }

@@ -6,8 +6,8 @@ android {
         applicationId = "ru.gistrueapi.warehouse"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.4.1"
         buildConfigField("String", "OFFICE_HTTP_ORIGIN", "\"\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -33,19 +33,19 @@ android {
     productFlavors {
         create("homeTest") {
             dimension = "environment"; applicationIdSuffix = ".test"
-            resValue("string", "app_name", "Склад · ТЕСТ")
+            resValue("string", "app_name", "Ð¡ÐºÐ»Ð°Ð´ Â· Ð¢Ð•Ð¡Ð¢")
             buildConfigField("boolean", "HOME_TEST", "true")
             manifestPlaceholders["cleartext"] = "true"
         }
         create("office") {
             dimension = "environment"
-            resValue("string", "app_name", "Склад")
+            resValue("string", "app_name", "Ð¡ÐºÐ»Ð°Ð´")
             buildConfigField("boolean", "HOME_TEST", "false")
             manifestPlaceholders["cleartext"] = "false"
         }
         create("officeLan") {
             dimension = "environment"
-            resValue("string", "app_name", "Склад")
+            resValue("string", "app_name", "Ð¡ÐºÐ»Ð°Ð´")
             buildConfigField("boolean", "HOME_TEST", "false")
             val origin = providers.gradleProperty("warehouseOfficeHttpOrigin").orElse("").get()
             buildConfigField("String", "OFFICE_HTTP_ORIGIN", "\""+origin.replace("\\", "\\\\").replace("\"", "\\\"")+"\"")
@@ -77,3 +77,21 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.room:room-testing:2.7.1")
 }
+
+// Package the existing verification page and its renderer, rather than a second UI.
+val inspectionAssets = layout.buildDirectory.dir("generated/inspectionAssets")
+val bundleInspectionModule by tasks.registering(Sync::class) {
+    into(inspectionAssets)
+    filteringCharset="UTF-8"
+    from(rootProject.file("../../static")) {
+        include("style.css", "theme.js", "scanner-focus.js", "api-request.js", "app.js", "inspection-mobile.js", "inspection-mobile.css", "operator-input-lock.js")
+        into("inspection/static")
+    }
+    from(rootProject.file("../../templates/index.html")) {
+        into("inspection")
+        filter { line: String -> line.replace("{% include '_mode_nav.html' %}", "").replace("{{ build_id }}", "apk")
+            .replace("<head>", "<head><link rel=\"stylesheet\" href=\"/static/inspection-mobile.css\"><script src=\"/static/inspection-mobile.js\"></script>") }
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(inspectionAssets)
+tasks.named("preBuild").configure { dependsOn(bundleInspectionModule) }

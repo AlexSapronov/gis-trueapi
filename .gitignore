@@ -41,3 +41,5 @@ data/accounting-exports/
 *.jks
 *.keystore
 android/warehouse-app/app/src/officeLan/res/xml/network_security_config.xml
+
+/android/warehouse-app/.kotlin/
