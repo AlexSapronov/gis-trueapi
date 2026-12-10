@@ -30,6 +30,8 @@ from tokens import FileTokenStore
 FileTokenStore(settings.tokens_file).set('0000000001','mock-token')
 import main
 from test_warehouse import document
+# The foreign GTIN belongs to this mock org; this test covers PN binding, not owner policy.
+main.svc.client.our_gtin='04630750320507'
 ids=[]
 for enabled in (False,True):
     doc=document(main.warehouse,quantity=400)
