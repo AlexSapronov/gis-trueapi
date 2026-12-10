@@ -190,7 +190,8 @@ adb -s SERIAL shell am start -n ru.gistrueapi.warehouse/.MainActivity
 показывают другие приложения; после перезагрузки открыт «Склад» и Lock Task=LOCKED.
 Повторите выход по PIN после загрузки: рабочая Activity теперь имеет тип HOME,
 что отличается от первого запуска из обычного launcher. Для открытия Android
-сначала запускать его launcher из foreground Activity, не перемещая HOME task назад.
+запускать его launcher через application context с NEW_TASK, без токена HOME Activity
+и без перемещения HOME task назад.
 На S55 восстановление скрытого launcher завершается асинхронно: перед открытием
 есть короткое ожидание и ограниченные повторы, пока рабочая Activity остаётся
 в фокусе и открыт подтверждённый PIN-кодом административный сеанс.

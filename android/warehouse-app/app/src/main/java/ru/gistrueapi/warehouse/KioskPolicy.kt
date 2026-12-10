@@ -107,7 +107,7 @@ object KioskPolicy {
                 if (attempts>0 && !a.hasWindowFocus()) return
                 attempts++
                 android.util.Log.i("WarehouseKiosk", "launching admin desktop, attempt=$attempts: $intent")
-                a.startActivity(intent)
+                a.applicationContext.startActivity(intent)
                 if (attempts<4) handler.postDelayed(this, 600)
             }
         }
