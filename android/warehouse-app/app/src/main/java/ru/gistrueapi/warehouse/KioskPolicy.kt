@@ -60,11 +60,14 @@ object KioskPolicy {
         dpm.setStatusBarDisabled(who, true)
         dpm.setKeyguardDisabled(who, true)
         restrictions().forEach { dpm.addUserRestriction(who, it) }
+        // Keep Quickstep installed and visible to Android during boot. Hiding it
+        // prevents S55 from assigning its Recents UID, so the admin desktop later
+        // crashes in TouchInteractionService (MANAGE_ACTIVITY_TASKS denied).
+        // Lock Task restricts access; persistent HOME and the foreground guard
+        // keep the work app in front without breaking the system launcher.
+        if (dpm.isApplicationHidden(who, launcher.packageName)) dpm.setApplicationHidden(who, launcher.packageName, false)
         dpm.clearPackagePersistentPreferredActivities(who, launcher.packageName)
         dpm.addPersistentPreferredActivity(who, homeFilter(), ComponentName(c, MainActivity::class.java))
-        // The vendor API can report false when the requested state already holds.
-        // Query state first: reapplying the policy must not crash on resume.
-        if (!dpm.isApplicationHidden(who, launcher.packageName)) dpm.setApplicationHidden(who, launcher.packageName, true)
         prefs(c).edit().putInt("kioskBoot", bootCount(c)).commit()
     }
     fun restoreForeground(a: Activity) {
