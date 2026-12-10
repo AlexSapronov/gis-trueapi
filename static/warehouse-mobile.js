@@ -3,12 +3,14 @@
   'use strict';
   if (!window.WarehouseHost || window.top !== window) return;
   const host = window.WarehouseHost;
+  document.body?.classList.add('wh-native');
   let listeners = {}, current = null, lastContext = null;
   const mobile = window.WarehouseMobile = {
     available: true, device: '', rows: [],
     post(type, data = {}) { host.postMessage(JSON.stringify({v:1,type,data})); },
-    bind(handlers) { listeners = handlers; },
+    bind(handlers) { listeners = handlers; this.post('lookup-ready'); },
     capture(raw) { this.post('enqueue', {raw}); },
+    captureSelected(raw, document) { this.post('enqueue', {raw,document}); },
     context(document, allowed) {
       current = document;
       const serialized=JSON.stringify({document,allowed});

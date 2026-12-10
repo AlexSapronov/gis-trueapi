@@ -10,14 +10,19 @@ class MertechBroadcastAdapter(private val context: Context, private val action: 
                               private val dataKey: String, private val suffix: String = "") : ScannerAdapter {
     override val channel = "MERTECH Broadcast (профиль требует проверки S55)"
     private var receiver: BroadcastReceiver? = null
+    var receivedCount = 0
+        private set
+    var missingPayloadCount = 0
+        private set
     override fun start(receive: (String) -> Unit) {
         if (receiver != null) return
         require(action.isNotBlank() && dataKey.isNotBlank())
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 if (intent.action != action) return
+                receivedCount++
                 // Official custom broadcast example uses String extra. No guessed byte encoding.
-                val raw = intent.getStringExtra(dataKey) ?: return
+                val raw = intent.getStringExtra(dataKey) ?: run { missingPayloadCount++; return }
                 receive(TransportSuffix.remove(raw, suffix))
             }
         }

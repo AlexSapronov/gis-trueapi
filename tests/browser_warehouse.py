@@ -115,6 +115,7 @@ with sync_playwright() as p:
  expect(mobile.locator('#document-list')).to_have_attribute('data-view','cards')
  mobile.locator('[data-document-view=list]').click()
  mobile.set_viewport_size({'width':390,'height':844})
+ pc.locator('#worker-extra-filters > summary').click()
  pc.locator('#filter-org').select_option('0000000002');expect(pc.locator('#filter-count')).to_have_text('Документов: 0')
  pc.locator('#filter-org').select_option('0000000001');expect(pc.locator('#filter-count')).to_have_text('Документов: 1')
  pc.locator('#filter-scans').select_option('scanned');expect(pc.locator('#filter-count')).to_have_text('Документов: 0')
@@ -514,6 +515,7 @@ with sync_playwright() as p:
   mobile.screenshot(path=str(TEST_DIR / ('invoice-'+invoice_kind+'-tsd.png')),full_page=True)
  # Number and inclusive date range filters work together and survive navigation/reload.
  mobile.goto(BASE+'/warehouse?kind=shipment')
+ mobile.locator('#worker-extra-filters').evaluate('(el)=>el.open=true')
  mobile.locator('#document-filters button[type=reset]').click()
  expect(mobile.locator('#filter-query')).to_be_visible()
  mobile.locator('#filter-query').fill('НЕТ ТАКОГО');expect(mobile.locator('#filter-count')).to_have_text('Документов: 0')

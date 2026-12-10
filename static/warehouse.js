@@ -59,7 +59,13 @@
       throw new Error('Сохраните или очистите текущий ввод перед переходом.');
   }
   function updateAdvancedFilters(reveal = false) {
-    if (!admin) return;
+    if (!admin) {
+      const ids=['filter-org','filter-scans','filter-from','filter-to',kind==='receipt' ? 'filter-receipt-state' : 'filter-warehouse-state'];
+      const count=ids.filter(id=>!['','all'].includes($(id).value)).length;
+      $('worker-filter-count').textContent=count ? `(${count})` : '';
+      if(reveal && count)$('worker-extra-filters').open=true;
+      return;
+    }
     const count = ['filter-scans','filter-from','filter-to','filter-status','filter-issues']
       .filter(id => !['','all'].includes($(id).value)).length;
     $('advanced-filter-count').textContent = count ? `(${count})` : '';
@@ -154,7 +160,15 @@
 
   if (!admin) flow=WarehouseFlow.create({
     getState:()=>({current,queue,flushing,queueError,kind,listedDocuments}),json,refresh,
-    openDocument:async doc=>{requireSavedNavigation();if(kind!==doc.kind){kind=doc.kind;loadFilters();}await open(doc.id);},
+    openDocument:async (doc,code)=>{
+      requireSavedNavigation();if(kind!==doc.kind){kind=doc.kind;loadFilters();}
+      await open(doc.id);
+      if(code && current?.id===doc.id) {
+        if(current.status!=='active') {message('Задание уже завершено. КМ не добавлен. Выберите другое активное задание.',true);return;}
+        syncMobileContext();
+        if(mobile)mobile.captureSelected(code,doc.id);else enqueue(code);
+      }
+    },
     retryQueue:()=>{queueError=false;flush();},focusScan:()=>{input.focus({preventScroll:true});focus?.focus();}
   });
 
@@ -262,6 +276,7 @@
     $('document-filters').hidden = !!current || (admin && section !== 'documents');
     $('list-heading').hidden=$('document-filters').hidden;
     $('list-tools').hidden=$('document-filters').hidden;
+    $('list-pagination').hidden=$('document-filters').hidden || listPages<=1;
     $('list-title').textContent=listPrefix() + (kind==='shipment' ? 'Отгрузки' : 'Приёмки');
     document.querySelectorAll('[data-mode]').forEach(a=>{a.classList.toggle('current',a.dataset.mode===(admin?'admin':kind));if(a.classList.contains('current'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
     if (!admin) return;
@@ -519,7 +534,7 @@
         throw new Error('Не удалось восстановить очередь сканов. Не очищайте данные браузера. '+e.message);
       }
     }
-    render(); showSection(); focus?.focus();
+    render(); showSection(); window.scrollTo(0,0); focus?.focus();
     if (queue.length) flush();
   }
   function renderLines() {
@@ -809,7 +824,7 @@
     sync:syncMobileContext,
     queueUpdated:()=>flow?.render(),
     notice:message,
-    lookup:code=>{const lookup=$('document-scan'); if(lookup && !current){lookup.value=code;$('document-scan-form').requestSubmit();}},
+    lookup:code=>{if(!current)flow?.resolve(code);},
     selectPn:async text=>{
       const lines=current.receipt_mode==='pn' ? current.lines : current.kind==='shipment' ? current.lines.filter(l=>l.gtin && l.pn) : [];
       const target=lines.length ? await confirmScanPn(text,lines) : null;

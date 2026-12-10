@@ -14,7 +14,9 @@ Target 35 совместим с выбранной [матрицей AGP](https:
 `homeTestRelease`: `ru.gistrueapi.warehouse.test`, «Склад · ТЕСТ».
 `officeRelease`: `ru.gistrueapi.warehouse`, «Склад». Debug дополнительно имеет
 суффикс `.dev`; CI debug не обновляет подписанный pilot release.
-Version 0.1.0, versionCode 1, backend contract 1/min_apk 1.
+Version 0.2.0, versionCode 2, backend contract 1/min_apk 1.
+Обновление 0.1.0 → 0.2.0 использует тот же постоянный test signing key и `install -r`;
+Room и installation ID сохраняются. Новый поиск требует backend с `/api/warehouse/resolve-scan`.
 
 Установите JDK 17 и Android command-line tools, sdkmanager:
 

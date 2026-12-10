@@ -1,4 +1,30 @@
 [hidden] { display:none !important; }
+/* List navigation belongs to the list, including during asynchronous refresh. */
+.wh-worker-document #list-pagination { display:none; }
+.wh-discovery-results #document-list,.wh-discovery-results #document-filters,.wh-discovery-results #list-heading,.wh-discovery-results #list-tools,.wh-discovery-results #list-pagination,.wh-discovery-results #next-task { display:none; }
+.wh-found-document { width:100%; text-align:left; display:flex; flex-direction:column; align-items:flex-start; gap:6px; margin:8px 0; overflow-wrap:anywhere; }
+.wh-found-document strong { color:var(--primary); }
+#document-scan-feedback { font-size:14px; line-height:1.35; margin:8px 0; }
+.wh-lookup-pages,#list-pagination { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.wh-native > .app-modes { display:none; }
+.wh-native .wh-header h1,.wh-native .wh-header .wh-eyebrow { display:none; }
+.wh-native .wh-header { padding:0 8px; min-height:32px; }
+.wh-native .wh-header .icon-btn { min-height:32px; height:32px; width:36px; }
+@media(max-width:600px) {
+ .warehouse-page[data-admin=false] .wh-main { padding:8px; }
+ .warehouse-page[data-admin=false] .wh-card { padding:12px; margin:8px 0; border-radius:10px; }
+ .warehouse-page[data-admin=false] .wh-section-heading h2 { font-size:20px; }
+ .wh-worker-document .wh-task-summary { position:sticky; top:0; z-index:2; background:var(--surface); padding:6px 0; border-bottom:1px solid var(--border); }
+ .wh-worker-document .wh-worker-heading { align-items:flex-start; }
+ .wh-worker-document .wh-worker-heading .wh-back { font-size:13px; padding:8px; }
+ .wh-worker-document #warehouse-stage { margin:6px 0; }
+ .wh-worker-document .wh-worker-progress { padding:6px 0; }
+ .wh-worker-document #worker-quantity { margin:4px 0; font-size:24px; }
+ .wh-worker-document #doc-count { margin:4px 0; }
+ .wh-worker-document .wh-worker-progress #doc-count { font-size:13px; }
+ .wh-worker-document .wh-scan { margin:8px 0; }
+ .wh-worker-document .wh-worker-actions { margin:8px 0; }
+}
 .warehouse-page { padding-bottom:24px; }
 .wh-header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:18px max(20px,calc((100vw - 1240px)/2)); background:var(--surface); }
 .wh-header h1 { font-size:23px; letter-spacing:-.03em; margin:4px 0 6px; }

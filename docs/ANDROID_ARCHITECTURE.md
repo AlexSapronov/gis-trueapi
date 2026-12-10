@@ -18,7 +18,7 @@ APK добавляет нативный старт с операциями и с
 
 ## Совместимость и границы доверия
 
-APK versionCode 1, versionName 0.1.0. Backend предоставляет
+APK versionCode 2, versionName 0.2.0. Backend предоставляет
 `GET /api/warehouse/mobile/capabilities`: protocol=1, min_apk=1, queue_owner=native,
 instance_id, environment и mode. UUID экземпляра хранится в SQLite, сохраняется
 при рестарте/обновлении/полном restore; новый стенд/reset получает новый UUID.

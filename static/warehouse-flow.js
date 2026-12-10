@@ -45,17 +45,18 @@ window.WarehouseFlow = {
       const offline=$('connection').dataset.state==='offline';
       const blocked=doc && (input.disabled || $('scan-form').hidden);
       const unavailable=doc && (doc.deleted_at || doc.archived_at || doc.shipped_at || doc.worker_hidden_at || doc.status==='deleted');
-      let text=resolving ? 'Ищем накладную…' : dialog ? 'Завершите действие в окне' : unavailable ? 'Задание недоступно — вернитесь к списку' : doc?.scan_rejection ? 'Скан остановлен: изымите ошибочную упаковку'
+      const choosingTask=!doc && !!$('document-scan-choices').querySelector('[data-found-index]');
+      let text=resolving ? 'Ищем задания…' : choosingTask ? 'Выберите задание для считанного кода' : dialog ? 'Завершите действие в окне' : unavailable ? 'Задание недоступно — вернитесь к списку' : doc?.scan_rejection ? 'Скан остановлен: изымите ошибочную упаковку'
         : doc?.packing_allowed ? 'КМ проверены — можно передать в упаковку' : blocked ? doc?.warehouse_status || 'Сканирование пока недоступно'
         : s.queueError ? 'Отправка остановлена — код сохранён на ТСД' : offline ? 'Нет связи — сканы остаются на ТСД'
-        : native || document.activeElement===input ? doc ? 'Готов к сканированию КМ' : 'Готов к скану накладной' : 'Поле сканирования не в фокусе';
+        : native || document.activeElement===input ? doc ? 'Готов к сканированию КМ' : 'Сканируйте КМ, накладную или QR' : 'Поле сканирования не в фокусе';
       $('scanner-state').textContent=text;
       const pendingCheck=doc ? WarehouseGuide.summary(doc).pending : 0;
       const checking=doc?.checking || (s.flushing && doc?.check_on_scan);
       $('scanner-sync').textContent=`Не сохранено: ${queueCount}${checking ? ' · ЧЗ: проверяем' : pendingCheck ? ' · Ожидают проверки: '+pendingCheck : ''}`;
       const button=$('scanner-resume');
       const retry=s.queueError && s.queue.length && !doc?.scan_rejection && !doc?.split_locked && !dialog;
-      button.hidden=native || resolving || dialog || (!retry && (blocked || document.activeElement===input));
+      button.hidden=native || choosingTask || resolving || dialog || (!retry && (blocked || document.activeElement===input));
       button.textContent=retry ? 'Повторить отправку' : 'Продолжить сканирование';
       button.dataset.action=retry ? 'retry' : 'focus';
       $('warehouse-live-status').dataset.state=s.queueError || doc?.scan_rejection ? 'error' : offline || pendingCheck || s.queue.length ? 'pending' : 'ready';
@@ -64,30 +65,47 @@ window.WarehouseFlow = {
       if(listKind!==getState().kind) {
         listKind=getState().kind;$('document-scan').value='';
         $('document-scan-feedback').textContent='';$('document-scan-choices').innerHTML='';
+        document.body.classList.remove('wh-discovery-results');
       }
       $('document-finder').hidden=!!getState().current;
       renderDocument();renderNext();renderStatus();
     }
-    async function resolve(code) {
+    async function resolve(code,page=1) {
       if(!code || resolving || getState().current)return;
       const serial=++lookupSerial,kind=getState().kind;
-      resolving=true;$('document-scan').disabled=true;$('document-scan-form').querySelector('button').disabled=true;
-      $('document-scan-choices').innerHTML='';$('document-scan-feedback').textContent='Ищем накладную…';renderStatus();
+      resolving=true;$('document-scan').value='';$('document-scan').disabled=true;$('document-scan-form').querySelector('button').disabled=true;
+      $('document-scan-choices').innerHTML='';$('document-scan-feedback').textContent='Ищем задания…';renderStatus();
       try {
-        const data=await json('/api/warehouse/resolve-document',{method:'POST',body:{code,kind,org_inn:$('filter-org').value || null}});
+        const data=await json('/api/warehouse/resolve-scan',{method:'POST',body:{code,page,
+          kind:new URLSearchParams(location.search).get('lookup')==='all' ? null : kind,org_inn:$('filter-org').value || null}});
         if(serial!==lookupSerial || getState().current || getState().kind!==kind)return;
-        if(data.documents.length===1) {
+        if(data.type!=='product' && data.documents.length===1) {
           $('document-scan').value='';await openDocument(data.documents[0]);
         } else {
-          $('document-scan-feedback').textContent=data.truncated ? 'Найдено больше 20 заданий. Уточните организацию или считайте QR задания.' : 'Номер повторяется. Выберите организацию и получателя:';
-          $('document-scan-choices').innerHTML=data.documents.map((doc,index)=>`<button type="button" class="btn wh-found-document" data-found-index="${index}"><b>№ ${esc(doc.number)} · ${esc(doc.date)}</b><span>${esc(doc.org_name)} → ${esc(doc.recipient_name || doc.recipient_inn || 'Получатель не указан')}</span></button>`).join('');
+          const product=data.type==='product';
+          document.body.classList.toggle('wh-discovery-results',product);
+          $('document-scan-feedback').textContent=product
+            ? `GTIN ${data.gtin} · активных заданий: ${data.total}. `+(data.total ? data.can_add ? 'Выберите документ.' : 'Для добавления нужен полный КМ.' : 'КМ не добавлен: этот GTIN не ожидается.')
+            : data.truncated ? 'Найдено больше 20 заданий. Уточните организацию или считайте QR задания.' : 'Номер повторяется. Выберите организацию и получателя:';
+          const pager=product && data.pages>1 ? `<nav class="wh-lookup-pages" aria-label="Страницы подходящих заданий"><button type="button" class="btn" data-lookup-page="${data.page-1}" ${data.page<=1 ? 'disabled' : ''}>Назад</button><span>${data.page} / ${data.pages}</span><button type="button" class="btn" data-lookup-page="${data.page+1}" ${data.page>=data.pages ? 'disabled' : ''}>Далее</button></nav>` : '';
+          $('document-scan-choices').innerHTML=(product ? '<button type="button" class="btn" data-clear-discovery>← Все документы</button>' : '')+pager+
+            data.documents.map((doc,index)=>`<button type="button" class="btn wh-found-document" data-found-index="${index}"><small>${doc.kind==='receipt' ? 'Приёмка' : 'Сборка отгрузки'} · ${esc(doc.date)}</small><b>№ ${esc(doc.number)}</b><span>${esc(doc.org_name)} → ${esc(doc.recipient_name || doc.recipient_inn || 'Получатель не указан')}</span>${product ? `<span>PN ${esc(doc.pn)} · по документу ${esc(doc.required_quantity)} шт.</span><strong>${data.can_add ? 'Открыть и добавить КМ' : 'Открыть задание'} →</strong>` : ''}</button>`).join('');
+          let choosing=false;
           $('document-scan-choices').onclick=async event=>{
+            if(event.target.closest('[data-clear-discovery]') && !choosing) {
+              document.body.classList.remove('wh-discovery-results');
+              $('document-scan-feedback').textContent='';$('document-scan-choices').innerHTML='';listFocus.focus();return;
+            }
+            const pager=event.target.closest('[data-lookup-page]');
+            if(pager && !choosing){resolve(code,Number(pager.dataset.lookupPage));return;}
             const choice=event.target.closest('[data-found-index]');if(!choice || getState().current)return;
-            try {$('document-scan').value='';await openDocument(data.documents[Number(choice.dataset.foundIndex)]);}
+            if(choosing)return;choosing=true;choice.disabled=true;
+            try {$('document-scan').value='';await openDocument(data.documents[Number(choice.dataset.foundIndex)],product && data.can_add ? code : null);}
             catch(error){$('document-scan-feedback').textContent=error.message;}
+            finally {choosing=false;choice.disabled=false;}
           };
         }
-      } catch(error) {$('document-scan-feedback').textContent=error.code==='network' ? 'Нет связи с сервером. Накладная не открыта. Повторите поиск после восстановления связи.' : error.message;}
+      } catch(error) {document.body.classList.remove('wh-discovery-results');$('document-scan-feedback').textContent=error.code==='network' ? 'Нет связи с сервером. Накладная не открыта. Повторите поиск после восстановления связи.' : error.message;}
       finally {resolving=false;$('document-scan').disabled=false;$('document-scan-form').querySelector('button').disabled=false;renderStatus();listFocus.focus();}
     }
     const listFocus=ScannerFocus.create({input:$('document-scan'),active:()=>!getState().current && !resolving,submit:resolve,resume:refresh});
@@ -106,8 +124,8 @@ window.WarehouseFlow = {
     document.addEventListener('focusin',renderStatus);
     document.addEventListener('focusout',()=>setTimeout(renderStatus,100));
     document.addEventListener('visibilitychange',renderStatus);
-    return {render,
-      opened(doc) {done=null;loadActivity(doc);$('document-scan-feedback').textContent='';$('document-scan-choices').innerHTML='';},
+    return {render,resolve,
+      opened(doc) {done=null;loadActivity(doc);document.body.classList.remove('wh-discovery-results');$('document-scan-feedback').textContent='';$('document-scan-choices').innerHTML='';},
       afterDone(doc) {done=doc ? {id:doc.id,kind:doc.kind} : null;},
       focusList() {listFocus.focus();},
       busy() {return resolving || !!$('document-scan').value;},

@@ -29,6 +29,13 @@ test('ordinary browser keeps its own queue without native capability',()=>{
   const window={};vm.runInNewContext(source,{window});
   assert.equal(window.WarehouseMobile,undefined);
 });
+test('chosen discovery code pins its intended document and preserves the payload',()=>{
+  const {mobile,sent}=native();
+  const raw='01AbC\x1d91EE12\x1d92"\\+/=';
+  mobile.captureSelected(raw,'chosen-task');
+  assert.equal(sent.at(-1).data.document,'chosen-task');
+  assert.equal(sent.at(-1).data.raw,raw);
+});
 test('APK JavaScript flush cannot independently transmit native queue',async()=>{
   const warehouse=fs.readFileSync('static/warehouse.js','utf8');
   let sent=0;
