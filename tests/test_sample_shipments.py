@@ -168,6 +168,9 @@ async def test_terminal_chz_rejection_releases_sample_codes_and_unlocks_document
     with store.connection() as db:
         assert db.execute('SELECT 1 FROM paper_withdrawal_codes LIMIT 1').fetchone() is None
         store._assert_split_unlocked(db,doc_id)
+    doc=store.get(doc_id)
+    edited=store.edit(doc_id,doc['version'],pns={doc['lines'][0]['gtin']:'PN-REPLACED'},revision=doc['revision'])
+    assert edited['lines'][0]['pn']=='PN-REPLACED'
 
 
 @pytest.mark.asyncio
