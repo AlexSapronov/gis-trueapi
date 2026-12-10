@@ -22,6 +22,7 @@ import java.util.concurrent.Executors
 /** Foreground-only scanner and one serialized Room/HTTP queue owner. */
 class MainActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
+    private val inspectionIo = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val restoreKiosk = Runnable { if (!foreground) KioskPolicy.restoreForeground(this) }
     private val prefs by lazy { getSharedPreferences("installation", MODE_PRIVATE) }
@@ -39,10 +40,17 @@ class MainActivity : Activity() {
     private var adapter: ScannerAdapter? = null
     private var queueText: TextView? = null
     private var homeVisible = false
+    @Volatile private var inspectionVisible = false
+    private var inspectionBusy = false
+    private var inspectionLastRaw = ""
+    private var inspectionStatus: TextView? = null
+    private var inspectionResult: LinearLayout? = null
+    private var inspectionCheck: Button? = null
+    private var inspectionRetry: Button? = null
     private var nativeDialogOpen = false
     private var lookupReady = false
     private var pendingLookup: String? = null
-    private var screenGeneration = 0
+    @Volatile private var screenGeneration = 0
     private var resumedTask: String? = null
     private var keyboard = StringBuilder()
     private var keyboardDevice = -1
@@ -76,7 +84,7 @@ class MainActivity : Activity() {
         if (KioskPolicy.managed(this)) main.postDelayed(restoreKiosk, 400)
     }
     override fun onRestart() { super.onRestart(); home("Подтвердите продолжение после возврата") }
-    override fun onDestroy() { screenGeneration++; main.removeCallbacks(tick); main.removeCallbacks(restoreKiosk); adapter?.stop(); destroyWeb(); io.shutdown(); super.onDestroy() }
+    override fun onDestroy() { screenGeneration++; clearInspection(); main.removeCallbacks(tick); main.removeCallbacks(restoreKiosk); adapter?.stop(); destroyWeb(); io.shutdown(); inspectionIo.shutdownNow(); super.onDestroy() }
 
     private fun layout(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 12, 16, 12); setBackgroundColor(Color.WHITE) }
     private fun text(parent: LinearLayout, value: String): TextView = TextView(this).also { it.text = value; it.textSize = 17f; it.setTextColor(Color.BLACK); it.setPadding(0, 8, 0, 8); parent.addView(it) }
@@ -96,6 +104,7 @@ class MainActivity : Activity() {
     }
 
     private fun home(note: String = "Сканируйте КМ — найдём задания для этого товара. Или выберите операцию.") {
+        clearInspection()
         screenGeneration++; homeVisible = true; lookupReady = false; pendingLookup = null; queueText = null
         ready = false; allowed = false; task = null; resumedTask = null; adapter?.stop(); destroyWeb()
         diagnostic("home")
@@ -105,6 +114,7 @@ class MainActivity : Activity() {
         text(root, prefs.getString("name", "ТСД") ?: "ТСД")
         text(root, note)
         if (origin.isEmpty()) text(root, "Сначала настройте сервер")
+        button(root, "Проверка кода") { openInspection() }
         button(root, "Приёмка") { connect("receipt", null) }
         button(root, "Сборка отгрузки") { connect("shipment", null) }
         button(root, "Сохранённая очередь") { showQueue() }
@@ -120,6 +130,96 @@ class MainActivity : Activity() {
                         val d = JSONObject(s.snapshot)
                         button(root, "Продолжить: ${d.optString("number")} · ${if (s.operation == "receipt") "приёмка" else "сборка"}") { connect(s.operation, s.document) }
                     }
+                }
+            }
+        }
+    }
+
+    private fun clearInspection() {
+        inspectionVisible=false; inspectionBusy=false; inspectionLastRaw=""
+        inspectionStatus=null; inspectionResult=null; inspectionCheck=null; inspectionRetry=null
+    }
+
+    private fun openInspection() {
+        if(origin.isEmpty()) { unlockSettings(); return }
+        screenGeneration++; clearInspection(); adapter?.stop(); destroyWeb()
+        homeVisible=false; ready=false; allowed=false; task=null; lookupReady=false; pendingLookup=null
+        inspectionVisible=true; queueText=null
+        val root=layout(); root.isFocusableInTouchMode=true
+        val scroll=ScrollView(this); scroll.addView(root); setContentView(scroll)
+        button(root,"В меню") { home() }
+        text(root,"Проверка кода").textSize=22f
+        text(root,"Только информация. Код не добавляется в документы.")
+        inspectionStatus=text(root,"Сканируйте КМ или введите код вручную")
+        val input=EditText(this).apply {
+            hint="Код для проверки"; setSingleLine(true); isSaveEnabled=false
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        root.addView(input)
+        inspectionCheck=Button(this).apply {
+            text="Проверить"; minHeight=56
+            setOnClickListener {
+                val raw=input.text.toString()
+                if(raw.isEmpty()) info("Сначала считайте или введите код") else {
+                    input.text.clear(); root.requestFocus()
+                    (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(input.windowToken,0)
+                    inspectCode(raw)
+                }
+            }
+            root.addView(this)
+        }
+        inspectionResult=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; root.addView(this) }
+        inspectionRetry=Button(this).apply {
+            text="Повторить проверку"; minHeight=56; isEnabled=false
+            setOnClickListener { if(inspectionLastRaw.isNotEmpty()) inspectCode(inspectionLastRaw) }
+            root.addView(this)
+        }
+        root.requestFocus(); startScanner()
+    }
+
+    private fun inspectCode(raw: String) {
+        if(!inspectionVisible || !foreground || raw.isEmpty()) return
+        if(inspectionBusy) { info("Проверка ещё идёт. Дождитесь результата и повторите сканирование."); return }
+        inspectionBusy=true; inspectionLastRaw=raw
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        inspectionCheck?.isEnabled=false; inspectionRetry?.isEnabled=false
+        inspectionResult?.removeAllViews(); inspectionStatus?.text="Проверяем код…"
+        val generation=screenGeneration; val server=origin
+        inspectionIo.execute {
+            if(!inspectionVisible || generation!=screenGeneration) return@execute
+            val result=runCatching {
+                val selected=ServerPolicy.origin(server,BuildConfig.HOME_TEST)
+                CodeInspection(Api(selected,device),BuildConfig.HOME_TEST).check(raw)
+            }
+            runOnUiThread {
+                if(!inspectionVisible || generation!=screenGeneration || isDestroyed) return@runOnUiThread
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                inspectionBusy=false; inspectionCheck?.isEnabled=true; inspectionRetry?.isEnabled=true
+                val panel=inspectionResult ?: return@runOnUiThread
+                result.onSuccess { value ->
+                    inspectionStatus?.text="Сканируйте следующий код"
+                    val color=when(value.verdict) { "ok" -> Color.rgb(20,125,67); "warning" -> Color.rgb(148,98,0); else -> Color.rgb(179,38,30) }
+                    text(panel,value.title).apply { textSize=22f; setTextColor(color) }
+                    if(value.product.isNotEmpty()) text(panel,value.product).textSize=20f
+                    text(panel,value.quantity).textSize=24f
+                    if(value.status.isNotEmpty()) text(panel,value.status)
+                    if(value.owner.isNotEmpty()) text(panel,value.owner)
+                    if(value.message.isNotEmpty()) text(panel,value.message).setTextColor(color)
+                    if(value.details.isNotEmpty()) button(panel,"Подробнее") {
+                        nativeDialogOpen=true; adapter?.stop()
+                        AlertDialog.Builder(this).setTitle("Данные кода").setMessage(value.details)
+                            .setPositiveButton("Закрыть",null)
+                            .setOnDismissListener { nativeDialogOpen=false; startScanner() }.show()
+                    }
+                }.onFailure { error ->
+                    inspectionStatus?.text="Проверка не выполнена. Код не сохранён; можно повторить."
+                    val message=when(error) {
+                        is java.net.SocketTimeoutException -> "Истекло время ожидания. Проверьте сеть и повторите проверку."
+                        is java.io.IOException -> "Нет связи с сервером. Подключитесь к рабочему Wi-Fi и повторите проверку."
+                        else -> error.message ?: "Не удалось проверить код. Повторите сканирование."
+                    }
+                    text(panel,message).setTextColor(Color.rgb(179,38,30))
                 }
             }
         }
@@ -256,7 +356,7 @@ class MainActivity : Activity() {
 
     private fun startScanner() {
         adapter?.stop()
-        if (!foreground || nativeDialogOpen || (!ready && !(homeVisible && origin.isNotEmpty()))) return
+        if (!foreground || nativeDialogOpen || (!ready && !inspectionVisible && !(homeVisible && origin.isNotEmpty()))) return
         val channel = prefs.getString("channel", "broadcast")
         adapter = if (channel == "emulator" && BuildConfig.HOME_TEST) EmulatorScannerAdapter()
         else if (channel == "broadcast") MertechBroadcastAdapter(this,
@@ -269,6 +369,7 @@ class MainActivity : Activity() {
     private fun receive(raw: String, selectedDocument: String? = null) {
         diagnostic("scanner event")
         if (!foreground || nativeDialogOpen || raw.isEmpty()) return
+        if (inspectionVisible) { inspectCode(raw); return }
         if (homeVisible && selectedDocument == null) { connect("", null, raw); return }
         if (!ready) return
         val d = task
@@ -486,7 +587,7 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // Physical keyboard fallback captures into native buffer, never focused HTML fields.
-        if ((ready || homeVisible) && !nativeDialogOpen && foreground && event.deviceId != -1 && event.keyCode != KeyEvent.KEYCODE_BACK &&
+        if ((ready || homeVisible || inspectionVisible) && !nativeDialogOpen && foreground && event.deviceId != -1 && event.keyCode != KeyEvent.KEYCODE_BACK &&
             (prefs.getString("channel", "broadcast") == "keyboard" || event.unicodeChar != 0 || event.keyCode == KeyEvent.KEYCODE_ENTER)) {
             if (prefs.getString("channel", "broadcast") != "keyboard") return true
             if (event.action == KeyEvent.ACTION_DOWN) {

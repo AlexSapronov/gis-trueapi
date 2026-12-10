@@ -38,7 +38,7 @@ object ServerPolicy {
 data class HttpResult(val status: Int, val body: JSONObject)
 class Api(private val origin: String, private val device: String) {
     fun connection(path: String): HttpURLConnection {
-        require(path.startsWith("/api/warehouse/") || path == "/api/status")
+        require(path.startsWith("/api/warehouse/") || path == "/api/status" || path == "/api/scan")
         return (URL(origin + path).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = false; connectTimeout = 7000; readTimeout = 45000
             setRequestProperty("X-Warehouse-Device", device)
