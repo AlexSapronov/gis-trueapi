@@ -90,8 +90,10 @@ object KioskPolicy {
         dpm.addPersistentPreferredActivity(who, homeFilter(), ComponentName(a, MainActivity::class.java))
         // Keep Warehouse as persistent HOME even during maintenance. Otherwise the
         // vendor's delayed BOOT_COMPLETED can expose the Android desktop after reboot.
-        a.moveTaskToBack(true)
-        a.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(launcher)
+        // A HOME task cannot be moved behind itself. Launch the admin desktop
+        // while this activity is still foreground; moving it first loses the launch on S55.
+        // Open the explicit admin desktop as a normal task; Warehouse retains the HOME role.
+        a.startActivity(Intent(Intent.ACTION_MAIN).setComponent(launcher)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
     }
 }

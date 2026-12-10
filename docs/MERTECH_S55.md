@@ -14,7 +14,7 @@ Target 35 совместим с выбранной [матрицей AGP](https:
 `homeTestRelease`: `ru.gistrueapi.warehouse.test`, «Склад · ТЕСТ».
 `officeRelease`: `ru.gistrueapi.warehouse`, «Склад». Debug дополнительно имеет
 суффикс `.dev`; CI debug не обновляет подписанный pilot release.
-Version 0.3.1, versionCode 4, backend contract 1/min_apk 1.
+Version 0.3.2, versionCode 5, backend contract 1/min_apk 1.
 Обновление 0.1.0 → 0.2.0 использует тот же постоянный test signing key и `install -r`;
 Room и installation ID сохраняются. Новый поиск требует backend с `/api/warehouse/resolve-scan`.
 
@@ -188,6 +188,9 @@ adb -s SERIAL shell am start -n ru.gistrueapi.warehouse/.MainActivity
 Проверка каждого ТСД: неправильный PIN не открывает настройки, правильный PIN
 позволяет выйти; возврат в «Склад» снова закрывает меню; Home/Recents/шторка не
 показывают другие приложения; после перезагрузки открыт «Склад» и Lock Task=LOCKED.
+Повторите выход по PIN после загрузки: рабочая Activity теперь имеет тип HOME,
+что отличается от первого запуска из обычного launcher. Для открытия Android
+сначала запускать его launcher из foreground Activity, не перемещая HOME task назад.
 Если рабочая сеть недоступна, фиксируйте настройку URL отдельно от проверки связи.
 Записи и завершение рабочих документов проверяются только после подключения к ней.
 
