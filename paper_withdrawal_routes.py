@@ -68,6 +68,10 @@ def install_paper_withdrawal(admin, backend_getter):
     async def refresh(document_id: str):
         return await backend_getter().refresh(document_id)
 
+    @admin.post('/documents/{document_id}/paper-withdrawal/release-rejected')
+    async def release_rejected(document_id: str):
+        return await backend_getter().release_rejected(document_id)
+
     @admin.post('/documents/{document_id}/paper-withdrawal/reconcile')
     async def reconcile(document_id: str, body: Reconcile):
         return await backend_getter().reconcile(document_id,str(body.remote_id))
