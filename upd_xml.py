@@ -13,7 +13,6 @@ import uuid
 from lxml import etree as E
 
 from warehouse_store import WarehouseError
-from whole_code_allocator import _assign_whole_codes_to_gtd_bins
 
 MAX_XML_SIZE = 10 * 1024 * 1024
 SCHEMA = Path(__file__).parent / 'schemas/ON_NSCHFDOPPR_1_997_01_05_03_05.xsd'
@@ -218,6 +217,10 @@ def commercial_signature(row):
 
 def allocate(root, doc, mapping, regroup=False):
     """Reconcile PN totals; in customs mode ignore old 1C customs boundaries."""
+    # Reuse the exact optimizer already used by the warehouse GTD reconciliation.
+    # Import locally to avoid an import cycle during application startup.
+    from warehouse_service import _assign_whole_codes_to_gtd_bins
+
     check_document(doc)
     rows = root.findall('Документ/ТаблСчФакт/СведТов')
     if set(mapping) != {str(i) for i in range(len(rows))}:
