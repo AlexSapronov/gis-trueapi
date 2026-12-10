@@ -28,6 +28,7 @@ object ServerPolicy {
     fun compatible(c: JSONObject, homeTest: Boolean): Boolean = c.optInt("protocol") == 1 &&
         c.optInt("min_apk", Int.MAX_VALUE) <= BuildConfig.VERSION_CODE &&
         c.optString("queue_owner") == "native" &&
+        c.optInt("discovery_protocol") == 1 &&
         if (homeTest) c.optString("environment") == "test" && c.optString("mode") == "mock"
         else c.optString("environment") == "office"
 }

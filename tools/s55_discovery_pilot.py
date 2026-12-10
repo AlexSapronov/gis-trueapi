@@ -29,6 +29,7 @@ def main():
 
     caps = get('/api/warehouse/mobile/capabilities')
     assert caps['environment'] == 'test' and caps['mode'] == 'mock', 'Only test/mock is permitted'
+    assert caps.get('discovery_protocol') == 1, 'Update the mock backend for APK 0.2.0'
     fixture = json.loads(args.fixture.read_text(encoding='utf-8'))
     raw, document = fixture['raw'], fixture['id']
     assert isinstance(raw, str) and 0 < len(raw) <= 4096 and '\0' not in raw

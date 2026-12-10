@@ -215,7 +215,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
         from warehouse_mobile import instance_id
         return {'protocol': 1, 'min_apk': 1, 'instance_id': instance_id(store_getter()),
                 'environment': settings.environment, 'mode': settings.mode,
-                'queue_owner': 'native', 'scan_endpoint': '/api/warehouse/mobile/scans'}
+                'queue_owner': 'native', 'scan_endpoint': '/api/warehouse/mobile/scans',
+                'discovery_protocol': 1}
 
     @router.post('/api/warehouse/mobile/scans')
     async def mobile_scan(body: MobileScanBody, request: Request):

@@ -22,6 +22,12 @@ def body(store, doc, raw=None):
                 revision=doc['revision'], code=raw or code())
 
 
+def test_capabilities_advertise_discovery_without_breaking_protocol_one(client):
+    caps=client.get('/api/warehouse/mobile/capabilities').json()
+    assert caps['protocol']==1 and caps['min_apk']==1
+    assert caps['discovery_protocol']==1 and caps['queue_owner']=='native'
+
+
 def send(client, payload, device='installation-1'):
     return client.post('/api/warehouse/mobile/scans', json=payload, headers={'X-Warehouse-Device': device})
 

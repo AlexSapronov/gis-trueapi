@@ -11,6 +11,15 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class QueueRecoveryTest {
+    @Test fun oldBackendWithoutDiscoveryIsRejectedBeforeOpeningWebView() {
+        val caps=JSONObject().put("protocol",1).put("min_apk",1).put("queue_owner","native")
+            .put("environment","test").put("mode","mock").put("discovery_protocol",1)
+        assertTrue(ServerPolicy.compatible(caps,true))
+        caps.remove("discovery_protocol")
+        assertFalse(ServerPolicy.compatible(caps,true))
+        caps.put("discovery_protocol",1).put("mode","live")
+        assertFalse(ServerPolicy.compatible(caps,true))
+    }
     @Test fun persistedScanAndSendingRecovery() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "queue-test-${UUID.randomUUID()}.db"

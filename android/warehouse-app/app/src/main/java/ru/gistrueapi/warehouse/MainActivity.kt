@@ -124,7 +124,11 @@ class MainActivity : Activity() {
             try {
                 origin = ServerPolicy.origin(origin, BuildConfig.HOME_TEST)
                 val r = api().json("/api/warehouse/mobile/capabilities")
-                check(r.status == 200 && ServerPolicy.compatible(r.body, BuildConfig.HOME_TEST)) { "Несовместимый backend или окружение. Очередь сохранена." }
+                if (r.status == 404 || (r.status == 200 && !ServerPolicy.compatible(r.body, BuildConfig.HOME_TEST))) {
+                    runOnUiThread { if (screenGeneration == generation) home("Сервер несовместим с этой версией приложения. Обновите сервер и проверьте тестовый/рабочий режим. Очередь сохранена.") }
+                    return@execute
+                }
+                check(r.status == 200) { "Сервер недоступен" }
                 instance = r.body.getString("instance_id")
                 UUID.fromString(instance)
                 runOnUiThread {
