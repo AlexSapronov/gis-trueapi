@@ -58,8 +58,11 @@ API (только администратор):
 - `GET /api/admin/warehouse/samples` — задания, предпросмотр и состояния вывода.
 - `POST /api/admin/warehouse/samples/withdraw` — список `documents` с
   `document_id`, `version`, `revision`, `preview_sha` из предпросмотра.
-- Отмена, проверка и сверка используют существующие маршруты
-  `/documents/{id}/paper-withdrawal/{cancel|refresh|reconcile}`.
+- Отмена, проверка, сверка и снятие блокировки после подтверждённого отказа
+  используют маршруты `/documents/{id}/paper-withdrawal/{cancel|refresh|reconcile|release-rejected}`.
+- Для `release-rejected` GIS повторно запрашивает актуальный статус документа в ЧЗ.
+  Резерв КМ снимается только при терминальном отказе; при успешной обработке,
+  промежуточном или неоднозначном статусе накладная остаётся заблокированной.
 
 Миграция SQLite автоматически добавляет `shipment_mode` (по умолчанию `sale`).
 Новые задания образцов получают `samples`; существующие записи не меняют сценарий.
