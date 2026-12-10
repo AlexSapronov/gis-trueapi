@@ -136,3 +136,60 @@ async def test_stale_preview_and_reimport_preserve_scans(store,svc):
     assert not store.get(doc_id)['gtd_required']
     with pytest.raises(WarehouseError):
         await backend.prepare(doc_id,model['version'],model['revision'],'DONATION',model['preview']['sha256'])
+
+
+@pytest.mark.asyncio
+async def test_terminal_chz_rejection_releases_sample_codes_and_unlocks_document(store,svc):
+    doc_id=samples(store)['results'][0]['document_id']
+    await finish(store,svc,doc_id)
+    backend=PaperWithdrawals(lambda:store,lambda:svc)
+    model=backend.view(doc_id)
+    queued=await backend.prepare(doc_id,model['version'],model['revision'],'DONATION',model['preview']['sha256'])
+    remote=str(uuid4())
+    with store.connection(True) as db:
+        db.execute("UPDATE paper_withdrawals SET state='review',remote_id=?,error=? WHERE id=?",
+                   (remote,json.dumps({'status':'CHECKED_NOT_OK'}),queued['job']['id']))
+        assert db.execute('SELECT 1 FROM paper_withdrawal_codes LIMIT 1').fetchone()
+
+    def api(request):
+        assert request.method=='GET'
+        assert request.url.path.endswith('/'+remote+'/info')
+        return httpx.Response(200,json=[{'number':remote,'status':'CHECKED_NOT_OK',
+            'commonErrors':[{'errorMessage':'01: Не заполнено поле "ИНН покупателя".'}]}])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as http:
+        svc.client.http=http
+        svc.client._url=lambda path:'https://true.test'+path
+        view=await backend.release_rejected(doc_id)
+
+    assert view['job']['state']=='rejected'
+    assert view['job']['remote_id']==remote
+    assert not store.get(doc_id)['shipped_at']
+    with store.connection() as db:
+        assert db.execute('SELECT 1 FROM paper_withdrawal_codes LIMIT 1').fetchone() is None
+        store._assert_split_unlocked(db,doc_id)
+
+
+@pytest.mark.asyncio
+async def test_review_document_is_not_unlocked_while_chz_status_is_not_terminal(store,svc):
+    doc_id=samples(store)['results'][0]['document_id']
+    await finish(store,svc,doc_id)
+    backend=PaperWithdrawals(lambda:store,lambda:svc)
+    model=backend.view(doc_id)
+    queued=await backend.prepare(doc_id,model['version'],model['revision'],'DONATION',model['preview']['sha256'])
+    remote=str(uuid4())
+    with store.connection(True) as db:
+        db.execute("UPDATE paper_withdrawals SET state='review',remote_id=? WHERE id=?",(remote,queued['job']['id']))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request:httpx.Response(200,json=[{'number':remote,'status':'PROCESSING'}])
+    )) as http:
+        svc.client.http=http
+        svc.client._url=lambda path:'https://true.test'+path
+        with pytest.raises(WarehouseError,match='Блокировка сохранена'):
+            await backend.release_rejected(doc_id)
+
+    assert backend.view(doc_id)['job']['state']=='review'
+    with store.connection() as db:
+        with pytest.raises(WarehouseError,match='вывод'):
+            store._assert_split_unlocked(db,doc_id)
