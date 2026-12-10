@@ -2,6 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const admin = document.body.dataset.admin === 'true';
+  const mobile = !admin && window.WarehouseMobile?.available ? window.WarehouseMobile : null;
   GisTheme.bind($('theme-btn'));
   let authenticated = false;
   let flow = null;
@@ -58,7 +59,13 @@
       throw new Error('Сохраните или очистите текущий ввод перед переходом.');
   }
   function updateAdvancedFilters(reveal = false) {
-    if (!admin) return;
+    if (!admin) {
+      const ids=['filter-org','filter-scans','filter-from','filter-to',kind==='receipt' ? 'filter-receipt-state' : 'filter-warehouse-state'];
+      const count=ids.filter(id=>!['','all'].includes($(id).value)).length;
+      $('worker-filter-count').textContent=count ? `(${count})` : '';
+      if(reveal && count)$('worker-extra-filters').open=true;
+      return;
+    }
     const count = ['filter-scans','filter-from','filter-to','filter-status','filter-issues']
       .filter(id => !['','all'].includes($(id).value)).length;
     $('advanced-filter-count').textContent = count ? `(${count})` : '';
@@ -71,7 +78,7 @@
     const headers = {...options.headers};
     if (admin) headers['X-Admin-Request'] = '1';
     else {
-      headers['X-Warehouse-Device']=WarehouseGuide.identity();
+      headers['X-Warehouse-Device']=mobile?.device || WarehouseGuide.identity();
     }
     if (options.body && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(options.body);
@@ -105,6 +112,9 @@
     }
   }
   async function download(path, fallback, options) {
+    if (mobile && fallback.endsWith('.pdf') && !options) {
+      mobile.post('download',{url:new URL(path,location.origin).href}); return;
+    }
     const r = await request(path, options), blob = await r.blob();
     let filename = fallback;
     const m = /filename\*=UTF-8''(.+)/.exec(r.headers.get('Content-Disposition') || '');
@@ -122,6 +132,7 @@
   const scanLabels = admin ? new ScanLabels({json, download, action, message, getDocument:() => current}) : null;
   function pendingKey() { return current ? 'warehouse-unsent-' + current.id : ''; }
   function savePending() {
+    if (mobile) return;
     if (!current || admin) return;
     // Only unacknowledged input is cached. The server is authoritative for saved scans.
     try { sessionStorage.setItem(pendingKey(), JSON.stringify({queue, partial:input.value})); }
@@ -132,6 +143,7 @@
     queue.shift(); savePending(); pendingState();
   }
   function pendingState() {
+    if (mobile) { mobile.render(); return; }
     if (admin) return;
     if (queue.length && queueError && !flushing) {
       $('pending').innerHTML = `Ожидают сохранения: ${queue.length} <button class="btn" id="retry-pending">Повторить отправку</button> <button class="btn" id="discard-pending">Удалить первый неподтверждённый код</button>`;
@@ -148,7 +160,15 @@
 
   if (!admin) flow=WarehouseFlow.create({
     getState:()=>({current,queue,flushing,queueError,kind,listedDocuments}),json,refresh,
-    openDocument:async doc=>{requireSavedNavigation();if(kind!==doc.kind){kind=doc.kind;loadFilters();}await open(doc.id);},
+    openDocument:async (doc,code)=>{
+      requireSavedNavigation();if(kind!==doc.kind){kind=doc.kind;loadFilters();}
+      await open(doc.id);
+      if(code && current?.id===doc.id) {
+        if(current.status!=='active') {message('Задание уже завершено. КМ не добавлен. Выберите другое активное задание.',true);return;}
+        syncMobileContext();
+        if(mobile)mobile.captureSelected(code,doc.id);else enqueue(code);
+      }
+    },
     retryQueue:()=>{queueError=false;flush();},focusScan:()=>{input.focus({preventScroll:true});focus?.focus();}
   });
 
@@ -256,6 +276,7 @@
     $('document-filters').hidden = !!current || (admin && section !== 'documents');
     $('list-heading').hidden=$('document-filters').hidden;
     $('list-tools').hidden=$('document-filters').hidden;
+    $('list-pagination').hidden=$('document-filters').hidden || listPages<=1;
     $('list-title').textContent=listPrefix() + (kind==='shipment' ? 'Отгрузки' : 'Приёмки');
     document.querySelectorAll('[data-mode]').forEach(a=>{a.classList.toggle('current',a.dataset.mode===(admin?'admin':kind));if(a.classList.contains('current'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
     if (!admin) return;
@@ -477,7 +498,7 @@
       savePending(); queue = []; input.value = '';
       text += ' Неподтверждённые сканы сохранены в браузере для этого документа.';
     }
-    current = null; dirty = false; section = 'documents';
+    current = null; mobile?.context(null,false); dirty = false; section = 'documents';
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     $('document').hidden = true; $('document-list').hidden = false;
     history.replaceState(null, '', location.pathname + '?kind=' + kind);
@@ -500,7 +521,7 @@
     $('document').hidden = false; $('document-list').hidden = true;
     if ($('import-box')) $('import-box').hidden = true;
     history.replaceState(null, '', location.pathname + '?kind=' + kind + '&doc=' + encodeURIComponent(id));
-    if (!admin) {
+    if (!admin && !mobile) {
       try {
         const cached = JSON.parse(sessionStorage.getItem(pendingKey()) || '{}');
         for (const value of cached.queue || []) {
@@ -513,7 +534,7 @@
         throw new Error('Не удалось восстановить очередь сканов. Не очищайте данные браузера. '+e.message);
       }
     }
-    render(); showSection(); focus?.focus();
+    render(); showSection(); window.scrollTo(0,0); focus?.focus();
     if (queue.length) flush();
   }
   function renderLines() {
@@ -553,6 +574,7 @@
     }).join('') || '<tr><td colspan="5">Нет строк по выбранным фильтрам. Измените отбор над таблицей.</td></tr>';
   }
   function render() {
+    if (mobile) setTimeout(syncMobileContext, 0);
     paperWithdrawal?.update(current);
     if (!current) return;
     const d = current, result = d.result;
@@ -764,6 +786,7 @@
   }
   function enqueue(code) {
     if (!code) return;
+    if (mobile) { mobile.capture(code); return; }
     if(scanSettingsSaving) {message('Дождитесь сохранения режима проверки сканов.',true); return;}
     if (current?.scan_rejection || selectingSplit) { message('Подтвердите изъятие ошибочной позиции или дождитесь операции.',true); return; }
     if (current?.split_selection) {
@@ -791,6 +814,23 @@
       message('Не удалось сохранить скан в браузере. Освободите место или сообщите ответственному. Код оставлен в поле ввода.',true);
     }
   }
+  function syncMobileContext() {
+    if (!mobile) return;
+    mobile.context(current ? {...current,mobile_instruction:$('scanner-state')?.textContent || '',mobile_progress:WarehouseGuide.summary(current)} : null, !!current && current.status==='active' && !input.disabled
+      && !busy && !selectingSplit && !document.querySelector('dialog[open]') && !current.scan_rejection);
+  }
+  if (mobile) mobile.bind({
+    refresh: async()=>{await refresh();syncMobileContext();},
+    sync:syncMobileContext,
+    queueUpdated:()=>flow?.render(),
+    notice:message,
+    lookup:code=>{if(!current)flow?.resolve(code);},
+    selectPn:async text=>{
+      const lines=current.receipt_mode==='pn' ? current.lines : current.kind==='shipment' ? current.lines.filter(l=>l.gtin && l.pn) : [];
+      const target=lines.length ? await confirmScanPn(text,lines) : null;
+      return target ? current.receipt_mode==='pn' ? {pn_line_id:target} : {document_gtin:target,pn_confirmed:true} : null;
+    }
+  });
   function confirmScanPn(text, lines) {
     const dialog = $('pn-confirm-dialog');
     const pnReceipt=current.receipt_mode==='pn';
@@ -810,6 +850,7 @@
     });
   }
   async function flush() {
+    if (mobile) return;
     if (flushing || queueError || !queue.length || !current || current.scan_rejection || $('duplicate').open) return;
     const documentId = current.id, pendingQueue = queue;
     flushing = true; queueError = false; pendingState();

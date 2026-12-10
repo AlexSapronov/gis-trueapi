@@ -1,0 +1,96 @@
+name: Android and home mock
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests, lint, installable CI debug and unsigned office release
+        working-directory: android/warehouse-app
+        run: ./gradlew testHomeTestDebugUnitTest lintHomeTestDebug assembleHomeTestDebug assembleOfficeRelease assembleHomeTestDebugAndroidTest --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-ci-debug-not-pilot-signature
+          path: |
+            android/warehouse-app/app/build/outputs/apk/homeTest/debug/*.apk
+            android/warehouse-app/app/build/outputs/apk/androidTest/homeTest/debug/*.apk
+            android/warehouse-app/app/build/reports/
+  android-api33:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          working-directory: android/warehouse-app
+          script: ./gradlew connectedHomeTestDebugAndroidTest --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-api33-results
+          path: android/warehouse-app/app/build/reports/androidTests/
+  home-compose:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build isolated stand
+        run: |
+          bash deploy/home-test/manage.sh init
+          bash deploy/home-test/manage.sh up
+          bash deploy/home-test/manage.sh check
+      - name: Seed, labels, persistence, backup and restore
+        run: |
+          dc='docker compose --env-file deploy/home-test/.env -f deploy/home-test/compose.yaml'
+          $dc exec -T api python -c 'from home_test_seed import seed; assert len(seed())==71'
+          $dc exec -T api python tools/home_test_labels.py --output /data/test-labels.pdf
+          $dc exec -T api python -c 'import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex(("1.1.1.1",443))!=0'
+          curl -fsS http://127.0.0.1:8001/api/warehouse/mobile/capabilities > before.json
+          $dc restart api
+          $dc up -d --wait
+          curl -fsS http://127.0.0.1:8001/api/warehouse/mobile/capabilities > after.json
+          diff before.json after.json
+          bash deploy/home-test/manage.sh backup
+          archive=$(find deploy/home-test/backups -name '*.tgz' | head -1)
+          archive=$(realpath "$archive")
+          bash deploy/home-test/manage.sh restore --confirm-home-test-only "$archive"
+          curl -fsS http://127.0.0.1:8001/api/warehouse/mobile/capabilities > restored.json
+          diff before.json restored.json
+          $dc cp api:/data/test-labels.pdf ./test-labels.pdf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: home-test-labels
+          path: test-labels.pdf
+      - name: Logs
+        if: failure()
+        run: docker compose --env-file deploy/home-test/.env -f deploy/home-test/compose.yaml logs --tail 150
+      - name: Stop own stand
+        if: always()
+        run: docker compose --env-file deploy/home-test/.env -f deploy/home-test/compose.yaml down -v

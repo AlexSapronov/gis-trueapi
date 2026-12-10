@@ -33,3 +33,10 @@ data/*.sqlite3*
 
 # Hourly XML publications and their durable checkpoint
 data/accounting-exports/
+
+# Android local state and private signing material
+**/.gradle/
+**/build/
+**/local.properties
+*.jks
+*.keystore

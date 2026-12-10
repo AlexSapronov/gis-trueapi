@@ -928,7 +928,11 @@ class Service:
 
 def build_service() -> Service:
     if settings.is_mock:
-        client = MockTrueApiClient()
+        if settings.environment == 'test':
+            from home_test_mock import HomeTestClient
+            client = HomeTestClient()
+        else:
+            client = MockTrueApiClient()
     else:
         client = TrueApiClient(settings.base_url)
     store: TokenStore = FileTokenStore(settings.tokens_file)

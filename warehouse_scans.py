@@ -20,7 +20,9 @@ class ScanCommands:
                  pn_confirmed: bool = False, checked_version: int | None = None,
                  verification: dict[str, Any] | None = None) -> dict[str, Any]:
         from warehouse_store import WarehouseError, now, _check_current
+        from warehouse_mobile import begin, finish
         with self.store.connection(True) as c:
+            begin(c, document_id)
             doc = self.store._doc(c, document_id)
             self.store._active(doc)
             self.store._require_isolation_ack(c,document_id)
@@ -28,7 +30,7 @@ class ScanCommands:
             existing = c.execute('SELECT * FROM warehouse_scans WHERE document_id=? AND cis=?',
                                  (document_id, scan['cis'])).fetchone()
             if existing:
-                return {'duplicate': True, 'scan': dict(existing)}
+                return finish(c, document_id, {'duplicate': True, 'scan': dict(existing)})
             from warehouse_reservations import require_available
             require_available(c,doc,scan['cis'])
             if doc.get('check_on_scan') and checked_version is None:
@@ -88,7 +90,7 @@ class ScanCommands:
                 row.update(confirmation)
                 self.store._event(c, document_id, 'scan_pn_confirmed', row, actor='warehouse')
             self.store._event(c, document_id, 'scan_added', row)
-            return {'duplicate': False, 'scan': row, 'validated': verification is not None}
+            return finish(c, document_id, {'duplicate': False, 'scan': row, 'validated': verification is not None})
 
     def delete_scan(self, document_id: str, scan_id: str) -> dict[str, Any]:
         from warehouse_store import WarehouseError, now, _check_current

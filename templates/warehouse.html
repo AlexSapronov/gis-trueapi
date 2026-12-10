@@ -158,7 +158,7 @@
 </section>
 {% endif %}
 {% if not admin %}
-<section id="document-finder" class="wh-card wh-finder"><form id="document-scan-form"><label for="document-scan">Сканируйте накладную или QR задания</label><div class="wh-finder-input"><input id="document-scan" type="text" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Номер накладной / QR"><button class="btn primary" type="submit">Открыть</button></div></form><p id="document-scan-feedback" role="status"></p><div id="document-scan-choices"></div></section>
+<section id="document-finder" class="wh-card wh-finder"><form id="document-scan-form"><label for="document-scan">Сканируйте КМ, накладную или QR задания</label><div class="wh-finder-input"><input id="document-scan" type="text" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="КМ / GTIN / номер / QR"><button class="btn primary" type="submit">Найти</button></div></form><p id="document-scan-feedback" role="status" aria-live="polite"></p><div id="document-scan-choices"></div></section>
 <section id="next-task" class="wh-card wh-next-task" hidden><h3>Следующее задание</h3><p id="next-task-info"></p><button id="open-next-task" type="button" class="btn primary" hidden></button></section>
 {% endif %}
 <div id="list-heading" class="wh-section-heading"><div><span class="wh-eyebrow">Документы</span><h2 id="list-title">Отгрузки</h2></div>
@@ -173,6 +173,7 @@
 <label class="wh-filter-query">Поиск <input id="filter-query" type="search" placeholder="Номер, контрагент, ИНН"></label>
 {% else %}
 <label class="wh-filter-number">Номер документа <input id="filter-query" type="search" placeholder="Номер или его часть" autocomplete="off"></label>
+<details id="worker-extra-filters" class="wh-filter-details"><summary>Фильтры <span id="worker-filter-count"></span></summary><div class="wh-filter-grid">
 {% endif %}
 <label>Наша организация <select id="filter-org"><option value="">Все организации</option></select></label>
 <label id="warehouse-status-filter">Статус отгрузки <select id="filter-warehouse-state"><option value="">Все статусы</option><option value="collecting">В сборке</option><option value="checking">Проверка КМ</option><option value="waiting_invoice">Ожидает бух. накладной</option><option value="split_required">Требуется разбивка кодов</option><option value="waiting_codes">Ожидайте КМ</option><option value="rescan_codes">Напечатайте и отсканируйте новые КМ</option><option value="packing_ready">Можно паковать</option><option value="needs_check">Требуется проверка КМ</option></select></label>
@@ -189,6 +190,7 @@
 </div></details>
 {% endif %}
 <button class="btn" type="reset">Сбросить фильтры</button>
+{% if not admin %}</div></details>{% endif %}
 </form>
 <div id="list-tools" class="wh-list-tools"><span id="filter-count" role="status"></span>
 <label>Порядок <select id="document-sort"><option value="priority">Сначала ответы и обращения</option><option value="number">По номеру накладной</option><option value="date">Сначала новые по дате</option><option value="unscanned">Сначала без сканов</option></select></label></div>
@@ -209,9 +211,9 @@
 {% if admin %}<p id="doc-marking-policy" role="status" hidden></p>{% endif %}
 {% if admin %}<div class="wh-doc-heading"><button id="back" class="btn wh-back">← К списку</button><span id="doc-badge" class="wh-badge"></span></div><h2 id="doc-title"></h2><p id="doc-parties" class="wh-muted"></p>
 <p id="doc-status" class="wh-muted"></p><p id="doc-handoff" class="wh-good" hidden></p><p id="doc-count" class="wh-progress"></p><p id="check-state" class="wh-check-state" role="status"></p>
-{% else %}<div class="wh-worker-heading"><button id="back" class="btn wh-back" aria-label="К списку документов">← К списку</button><div><h2 id="doc-title"></h2><p id="worker-org"></p></div></div>
+{% else %}<div class="wh-task-summary"><div class="wh-worker-heading"><button id="back" class="btn wh-back" aria-label="К списку документов">← К списку</button><div><h2 id="doc-title"></h2><p id="worker-org"></p></div></div>
 <p id="warehouse-stage" class="wh-badge" role="status" hidden></p>
-<div class="wh-worker-progress"><span class="wh-progress-label">Подтверждено</span><p id="worker-quantity"></p><p id="doc-count"></p><span id="worker-plan"></span></div><p id="worker-verification" role="status"></p>
+<div class="wh-worker-progress"><span class="wh-progress-label">Подтверждено</span><p id="worker-quantity"></p><p id="doc-count"></p><span id="worker-plan"></span></div></div><p id="worker-verification" role="status"></p>
 {% endif %}
 
 <div id="receipt-scanning-panel" class="wh-settings wh-receipt-scanning" hidden>
@@ -230,10 +232,11 @@
 
 {% endif %}
 {% if not admin %}
-<section id="worker-remaining" class="wh-remaining"><h3>Осталось по проверенным КМ</h3><p id="remaining-note" class="wh-muted"></p><div id="remaining-lines"></div><button id="remaining-more" type="button" class="btn" hidden>Показать все позиции</button></section><div id="split-panel" class="wh-split-panel" hidden aria-live="polite"></div>
+<div id="split-panel" class="wh-split-panel" hidden aria-live="polite"></div>
 <form id="scan-form" class="wh-scan"><label for="wh-scan">Сканируйте КМ</label><input inputmode="none" id="wh-scan" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Код появится здесь"></form>
 <p id="scan-feedback" role="status" aria-live="polite"></p><details id="scan-diagnostics" class="wh-disclosure" hidden><summary>Подробности ошибки</summary><p id="scan-diagnostics-text"></p></details><p id="pending"></p><p id="check-state" class="wh-check-state" role="status"></p>
 <div class="wh-toolbar wh-worker-actions"><button id="hide-packed-document" type="button" class="btn primary" hidden>Передано в упаковку</button><button id="check" class="btn primary">Проверить</button><button id="complete" class="btn" disabled hidden>Завершить</button><button id="report-issue" class="btn" hidden>Нужна помощь</button></div>
+<section id="worker-remaining" class="wh-remaining"><h3>Осталось по проверенным КМ</h3><p id="remaining-note" class="wh-muted"></p><div id="remaining-lines"></div><button id="remaining-more" type="button" class="btn" hidden>Показать все позиции</button></section>
 <section id="last-scan" class="wh-last-scan" hidden><h3>Последние сканы</h3><ol id="recent-scans"></ol></section>
 <details id="worker-result" class="wh-disclosure" hidden><summary id="worker-result-label">Результат проверки</summary><div id="check-errors"></div></details>
 <details id="composition-details" class="wh-disclosure"><summary>Состав документа <span id="product-count"></span></summary>
@@ -323,6 +326,6 @@
 <dialog id="duplicate"><h2>Этот код уже отсканирован</h2><p id="duplicate-info"></p><p>Если считали код случайно, продолжайте работу. Если хотите изъять его из документа, нажмите «Удалить код из документа».</p><p id="duplicate-error" class="wh-bad" role="alert"></p><div class="wh-toolbar"><button class="btn primary" id="duplicate-keep" autofocus>ОК, продолжить</button><button class="btn wh-danger" id="duplicate-remove">Удалить код из документа</button></div></dialog>
 {% if not admin %}<dialog id="complete-dialog"><h2>Всё совпадает</h2><p id="complete-description"></p><p id="complete-error" class="wh-bad" role="alert"></p><div class="wh-toolbar"><button class="btn primary" id="complete-confirm">Завершить документ</button><button class="btn" id="complete-later" autofocus>Продолжить работу</button></div></dialog>{% endif %}
 {% if not admin %}<aside id="warehouse-live-status" class="wh-live-status" aria-label="Состояние ТСД"><div><strong id="scanner-state" role="status"></strong><span id="scanner-sync"></span></div><button id="scanner-resume" type="button" class="btn" hidden>Продолжить сканирование</button></aside>{% endif %}
-<script src="/static/scanner-focus.js?v={{ build_id }}"></script><script src="/static/warehouse-pending.js?v={{ build_id }}"></script><script src="/static/warehouse-guide.js?v={{ build_id }}"></script><script src="/static/warehouse-flow.js?v={{ build_id }}"></script>{% if admin %}<script src="/static/samples.js?v={{ build_id }}"></script><script src="/static/paper-withdrawal.js?v={{ build_id }}"></script><script src="/static/upd-batch.js?v={{ build_id }}"></script><script src="/static/scan-labels.js?v={{ build_id }}"></script><script src="/static/admin-settings.js?v={{ build_id }}"></script><script src="/static/upd.js?v={{ build_id }}"></script><script src="/static/km-report.js?v={{ build_id }}"></script><script src="/static/gtd-excel.js?v={{ build_id }}"></script>{% endif %}<script src="/static/warehouse.js?v={{ warehouse_js_version }}"></script>
+<script src="/static/scanner-focus.js?v={{ build_id }}"></script><script src="/static/warehouse-pending.js?v={{ build_id }}"></script><script src="/static/warehouse-guide.js?v={{ build_id }}"></script><script src="/static/warehouse-flow.js?v={{ build_id }}"></script>{% if admin %}<script src="/static/samples.js?v={{ build_id }}"></script><script src="/static/paper-withdrawal.js?v={{ build_id }}"></script><script src="/static/upd-batch.js?v={{ build_id }}"></script><script src="/static/scan-labels.js?v={{ build_id }}"></script><script src="/static/admin-settings.js?v={{ build_id }}"></script><script src="/static/upd.js?v={{ build_id }}"></script><script src="/static/km-report.js?v={{ build_id }}"></script><script src="/static/gtd-excel.js?v={{ build_id }}"></script>{% endif %}<script src="/static/warehouse-mobile.js?v={{ build_id }}"></script><script src="/static/warehouse.js?v={{ warehouse_js_version }}"></script>
 </body></html>
 

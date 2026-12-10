@@ -19,6 +19,46 @@ def exchange(tmp_path,store,svc):
     return AccountingExchange(lambda:store,lambda:svc,tmp_path/'exchange',lambda:[ORG],[28],enabled=False)
 
 
+def test_concurrent_first_access_migrates_legacy_stream_once(tmp_path, store, svc, monkeypatch):
+    import sqlite3
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    folder = tmp_path/'legacy-stream'
+    folder.mkdir()
+    path = folder/'.state.sqlite3'
+    with sqlite3.connect(path) as db:
+        db.executescript('''CREATE TABLE runs(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,full INTEGER NOT NULL,
+            inventory_count INTEGER NOT NULL,scan_count INTEGER NOT NULL,warnings TEXT NOT NULL,
+            state TEXT NOT NULL,snapshot TEXT NOT NULL);
+            INSERT INTO runs VALUES('legacy','2026-12-09',1,2,3,'[]','completed','{}');''')
+    connect = sqlite3.connect
+
+    class DelayedSchemaRead(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            cursor = super().execute(sql, *args, **kwargs)
+            if sql == 'PRAGMA table_info(runs)':
+                rows = cursor.fetchall()
+                if not any(row[1] == 'kind' for row in rows):
+                    time.sleep(.05)  # Expose the check/ALTER race across real connections.
+                return rows
+            return cursor
+
+    monkeypatch.setattr(module.sqlite3, 'connect', lambda *a, **kw: connect(*a, factory=DelayedSchemaRead, **kw))
+    barrier = threading.Barrier(4)
+
+    def open_stream(_):
+        exporter = AccountingExporter(lambda:store, lambda:svc, folder, lambda:[ORG], [28], enabled=False)
+        barrier.wait()
+        with exporter.db() as db:
+            return dict(db.execute("SELECT * FROM runs WHERE id='legacy'").fetchone())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows = list(pool.map(open_stream, range(4)))
+    assert all(row['kind'] == 'both' and row['inventory_count'] == 2 and row['scan_count'] == 3 for row in rows)
+
+
 @pytest.mark.asyncio
 async def test_scans_export_without_any_api_or_token_and_inventory_failure_is_isolated(tmp_path,store,svc,monkeypatch):
     monkeypatch.setattr(module,'utc_now',lambda:NOW)

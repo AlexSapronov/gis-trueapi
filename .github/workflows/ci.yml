@@ -62,6 +62,7 @@ jobs:
           python tests/browser_warehouse_pending.py
           python tests/browser_warehouse_readiness.py
           python tests/browser_warehouse_pagination.py
+          python tests/browser_warehouse_discovery.py
           python tests/browser_warehouse_flow.py
           python tests/browser_pn_receipt.py
           python tests/browser_shipment_pn_memory.py

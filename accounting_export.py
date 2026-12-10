@@ -454,8 +454,12 @@ class AccountingExporter:
                     inventory_count INTEGER NOT NULL,scan_count INTEGER NOT NULL,warnings TEXT NOT NULL,
                     state TEXT NOT NULL,snapshot TEXT NOT NULL);
             ''')
+            # Serialize the schema check with ALTER: status and export workers
+            # may initialize the same stream concurrently on first access.
+            db.execute('BEGIN IMMEDIATE')
             if 'kind' not in {r[1] for r in db.execute('PRAGMA table_info(runs)')}:
                 db.execute("ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'both'")
+            db.commit()
             yield db
 
     def _finish(self, db, run):

@@ -1,0 +1,116 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+import pytest
+from fastapi.testclient import TestClient
+import main
+from test_warehouse import store, svc, document, code
+from warehouse_mobile import initialize, instance_id
+
+
+@pytest.fixture
+def client(store, svc, monkeypatch):
+    initialize(store)
+    monkeypatch.setattr(main, 'warehouse', store)
+    monkeypatch.setattr(main, 'svc', svc)
+    return TestClient(main.app)
+
+
+def body(store, doc, raw=None):
+    return dict(protocol=1, instance_id=instance_id(store), request_id=str(uuid4()),
+                document_id=doc['id'], operation=doc['kind'], version=doc['version'],
+                revision=doc['revision'], code=raw or code())
+
+
+def test_capabilities_advertise_discovery_without_breaking_protocol_one(client):
+    caps=client.get('/api/warehouse/mobile/capabilities').json()
+    assert caps['protocol']==1 and caps['min_apk']==1
+    assert caps['discovery_protocol']==1 and caps['queue_owner']=='native'
+
+
+def send(client, payload, device='installation-1'):
+    return client.post('/api/warehouse/mobile/scans', json=payload, headers={'X-Warehouse-Device': device})
+
+
+def test_lost_response_replays_exact_receipt_and_preserves_raw(client, store):
+    doc = document(store)
+    raw = code(tail='91AbCd\x1d92Crypto"\\+/=' + 'x'*900)
+    payload = body(store, doc, raw)
+    first = send(client, payload)
+    assert first.status_code == 200, first.text
+    assert send(client, payload).json() == first.json()
+    saved = store.get(doc['id'])
+    assert len(saved['scans']) == 1
+    assert saved['scans'][0]['raw_code'] == raw
+    assert send(client, {**payload, 'code': code('INTRODUCEDQ99')}).status_code == 409
+
+
+def test_context_environment_and_operation_guards(client, store):
+    doc = document(store)
+    payload = body(store, doc)
+    assert send(client, {**payload, 'instance_id': str(uuid4())}).status_code == 409
+    assert send(client, {**payload, 'operation': 'receipt'}).status_code == 409
+    assert send(client, {**payload, 'revision': 999}).status_code == 409
+    assert not store.get(doc['id'])['scans']
+
+
+def test_rejected_2xx_receipt_survives_isolation_ack(client, store):
+    doc = document(store)
+    doc = store.set_check_on_scan(doc['id'], True)
+    payload = body(store, doc, code('EMITTEDQ100BAD'))
+    first = send(client, payload)
+    assert first.status_code == 200, first.text
+    assert first.json()['rejected'] is True
+    store.acknowledge_isolation(doc['id'], first.json()['rejection']['id'], True)
+    assert send(client, payload).json() == first.json()
+    assert not store.get(doc['id'])['scan_rejection']
+    assert not store.get(doc['id'])['scans']
+
+
+def test_four_clients_concurrent_context_conflicts(client, store):
+    doc = document(store)
+    payloads = [body(store, doc, code(f'INTRODUCEDQ25D{i}')) for i in range(4)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(lambda p: send(client, p, p['request_id']), payloads))
+    assert sum(r.status_code == 200 for r in responses) == 1
+    assert sum(r.status_code == 409 for r in responses) == 3
+    assert len(store.get(doc['id'])['scans']) == 1
+
+
+def test_instance_persisted(store):
+    initialize(store)
+    prior = instance_id(store)
+    initialize(store)
+    assert prior == instance_id(store)
+
+
+def test_failed_transaction_does_not_save_receipt(client, store, monkeypatch):
+    doc = document(store)
+    payload = body(store, doc)
+    original = store._event
+    def failure(*args, **kwargs):
+        raise RuntimeError('commit interrupted')
+    monkeypatch.setattr(store, '_event', failure)
+    with pytest.raises(RuntimeError):
+        send(client, payload)
+    with store.connection() as c:
+        assert c.execute("SELECT COUNT(*) FROM warehouse_mobile_requests WHERE result<>''").fetchone()[0] == 0
+        assert c.execute('SELECT COUNT(*) FROM warehouse_scans').fetchone()[0] == 0
+    monkeypatch.setattr(store, '_event', original)
+    assert send(client, payload).status_code == 200
+
+
+def test_pn_changes_need_new_request_uuid_even_after_selection_error(client, store):
+    doc=store.create(dict(kind='receipt',receipt_mode='pn',number='MOBILE-PN',date='2026-12-09',
+                         org_inn='0000000001',org_name='ТЕСТ'),
+                     [dict(gtin='',pn='TEST-PN',pn_source='test',quantity=100)],[])
+    doc=store.start(doc['id'])
+    payload=body(store,doc)
+    first=send(client,payload)
+    assert first.status_code==422 and first.json()['code']=='pn_selection_required'
+    selected={**payload,'pn_line_id':doc['lines'][0]['pn_line_id']}
+    assert send(client,selected).json()['code']=='request_id_conflict'
+    selected['request_id']=str(uuid4())
+    accepted=send(client,selected)
+    assert accepted.status_code==200 and accepted.json()['validated'] is True, accepted.text
+    assert send(client,selected).json()==accepted.json()

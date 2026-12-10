@@ -13,6 +13,56 @@ from warehouse_lookup import resolve_document
 from warehouse_store import WarehouseError
 
 
+def test_product_discovery_all_operations_paged_read_only(clients, store):
+    from test_warehouse import code, GTIN
+    client, _ = clients
+    docs = [document(store, 'receipt' if i % 2 else 'shipment') for i in range(23)]
+    for state in ('draft', 'completed', 'deleted_at', 'archived_at', 'worker_hidden_at', 'shipped_at'):
+        doc = document(store)
+        with store.connection(True) as c:
+            if state in ('draft', 'completed'):
+                c.execute('UPDATE warehouse_documents SET status=? WHERE id=?', (state, doc['id']))
+            else:
+                c.execute(f'UPDATE warehouse_documents SET {state}=? WHERE id=?', ('2026-12-10', doc['id']))
+    before = [store.get(d['id']) for d in docs]
+    ids = []
+    for page in (1, 2, 3):
+        r = client.post('/api/warehouse/resolve-scan', json={
+            'code': code('INTRODUCEDQ100AbC"\\'), 'kind': 'receipt', 'org_inn': ORG2,
+            'page': page, 'page_size': 10})
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data['type'] == 'product' and data['gtin'] == GTIN and data['can_add']
+        assert data['total'] == 23 and data['pages'] == 3
+        ids.extend(d['id'] for d in data['documents'])
+    assert len(ids) == len(set(ids)) == 23
+    assert set(ids) == {d['id'] for d in docs}
+    assert before == [store.get(d['id']) for d in docs]
+    raw_gtin = client.post('/api/warehouse/resolve-scan', json={'code': GTIN[1:]}).json()
+    assert raw_gtin['gtin'] == GTIN and not raw_gtin['can_add']
+    other = client.post('/api/warehouse/resolve-scan', json={'code': '04607012345677'}).json()
+    assert other['total'] == 0 and other['documents'] == []
+
+
+def test_product_discovery_approved_pn_and_document_lookup(clients, store):
+    from test_warehouse import code
+    client, _ = clients
+    doc = document(store)
+    foreign = '04607012345677'
+    approved = store.approve_shipment_pn(doc['id'], doc['version'], doc['revision'], foreign, doc['lines'][0]['gtin'])
+    data = client.post('/api/warehouse/resolve-scan', json={'code': code().replace('04640638345218', foreign)}).json()
+    assert data['can_add'] and data['documents'][0]['id'] == doc['id']
+    assert data['documents'][0]['pn'] == doc['lines'][0]['pn']
+    assert store.get(doc['id']) == approved
+    rename(store, doc, 'DISCOVER-001')
+    by_number = client.post('/api/warehouse/resolve-scan', json={'code': 'DISCOVER-001'}).json()
+    assert by_number['type'] == 'document' and by_number['documents'][0]['id'] == doc['id']
+    by_qr = client.post('/api/warehouse/resolve-scan', json={'code': 'GIS-WH:'+doc['id'], 'kind': 'receipt'}).json()
+    assert by_qr['documents'][0]['id'] == doc['id']
+    for change in ({'page': 0}, {'page_size': 51}, {'code': 'X'*4097}):
+        assert client.post('/api/warehouse/resolve-scan', json={'code': code(), **change}).status_code == 422
+
+
 def rename(store, doc, number, org=ORG):
     with store.connection(True) as c:
         c.execute('UPDATE warehouse_documents SET number=?,org_inn=? WHERE id=?',(number,org,doc['id']))

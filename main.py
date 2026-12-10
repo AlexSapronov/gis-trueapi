@@ -58,6 +58,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="GIS MT True API — internal tool", lifespan=lifespan)
+if settings.environment == 'test':
+    from home_test_mock import install_http_faults
+    install_http_faults(app)
 
 svc: Service = build_service()
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -237,6 +240,8 @@ from warehouse_store import WarehouseStore
 from warehouse_routes import install_warehouse
 
 warehouse = WarehouseStore(settings.warehouse_db)
+from warehouse_mobile import initialize as initialize_mobile
+initialize_mobile(warehouse)
 svc.policy_getter = lambda: warehouse.application_settings()['values']
 install_admin_sessions(app, lambda: settings.admin_key)
 install_warehouse(app, lambda: svc, lambda: warehouse, templates)
@@ -271,6 +276,9 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 # One process, one warehouse database and the existing GIS signer endpoints.
 division = DivisionBackend(warehouse, svc.tokens, settings.mode)
+if settings.environment == 'test':
+    from home_test_mock import install_demo_signer
+    install_demo_signer(division)
 svc.division = division
 
 from warehouse_coordinator import WarehouseCoordinator
