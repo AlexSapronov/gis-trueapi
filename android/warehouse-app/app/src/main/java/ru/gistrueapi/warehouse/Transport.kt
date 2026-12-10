@@ -7,12 +7,14 @@ import java.nio.charset.StandardCharsets
 import org.json.JSONObject
 
 object ServerPolicy {
-    fun origin(value: String, homeTest: Boolean): String {
+    fun origin(value: String, homeTest: Boolean, officeHttpOrigin: String = BuildConfig.OFFICE_HTTP_ORIGIN): String {
         val u = URI(value)
         require(u.userInfo == null && u.query == null && u.fragment == null && (u.path.isNullOrEmpty() || u.path == "/")) { "Укажите origin без пути, пароля и параметров" }
         require(u.host != null && u.port in -1..65535 && u.port != 0)
-        require(u.scheme == "https" || (homeTest && u.scheme == "http" && privateHost(u.host))) { "Для офиса нужен HTTPS; HTTP теста разрешён только для локального IPv4" }
-        return "${u.scheme}://${u.host.lowercase()}" + if (u.port == -1) "" else ":${u.port}"
+        val normalized = "${u.scheme}://${u.host.lowercase()}" + if (u.port == -1) "" else ":${u.port}"
+        val managedLan = !homeTest && officeHttpOrigin.isNotEmpty() && normalized == officeHttpOrigin && privateHost(u.host)
+        require(u.scheme == "https" || (u.scheme == "http" && ((homeTest && privateHost(u.host)) || managedLan))) { "Нужен HTTPS либо точный адрес локального сервера из рабочей конфигурации" }
+        return normalized
     }
     fun privateHost(host: String): Boolean {
         if (host == "localhost") return true

@@ -20,6 +20,11 @@ jobs:
       - name: Unit tests, lint, installable CI debug and unsigned office release
         working-directory: android/warehouse-app
         run: ./gradlew testHomeTestDebugUnitTest lintHomeTestDebug assembleHomeTestDebug assembleOfficeRelease assembleHomeTestDebugAndroidTest --no-daemon
+      - name: Explicit private LAN office policy and unsigned release
+        run: |
+          python tools/office_lan_policy.py --origin http://10.0.2.2:8001
+          cd android/warehouse-app
+          ./gradlew testOfficeLanDebugUnitTest lintOfficeLanRelease assembleOfficeLanRelease -PwarehouseOfficeHttpOrigin=http://10.0.2.2:8001 --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: android-ci-debug-not-pilot-signature

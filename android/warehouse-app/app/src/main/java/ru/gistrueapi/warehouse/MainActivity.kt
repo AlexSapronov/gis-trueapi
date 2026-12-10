@@ -23,6 +23,7 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private val restoreKiosk = Runnable { if (!foreground) KioskPolicy.restoreForeground(this) }
     private val prefs by lazy { getSharedPreferences("installation", MODE_PRIVATE) }
     private val db by lazy { Room.databaseBuilder(applicationContext, QueueDatabase::class.java, "warehouse.db").build() }
     private val dao by lazy { db.queue() }
@@ -54,19 +55,23 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (KioskPolicy.managed(this)) prefs.edit().putBoolean("androidMaintenance", false).commit()
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN
-        origin = prefs.getString("origin", "") ?: ""
+        origin = prefs.getString("origin", null) ?: BuildConfig.OFFICE_HTTP_ORIGIN.also {
+            if (it.isNotEmpty()) prefs.edit().putString("origin", it).commit()
+        }
         io.execute { dao.recoverSending(); runOnUiThread { home() } }
         main.post(tick)
     }
-    override fun onResume() { super.onResume(); foreground = true; diagnostic("resume"); startScanner() }
+    override fun onResume() { super.onResume(); main.removeCallbacks(restoreKiosk); KioskPolicy.begin(this); foreground = true; diagnostic("resume"); startScanner() }
     override fun onPause() {
         foreground = false; allowed = false; ready = false; adapter?.stop(); keyboard.clear()
         diagnostic("pause")
         super.onPause()
+        if (KioskPolicy.managed(this)) main.postDelayed(restoreKiosk, 400)
     }
     override fun onRestart() { super.onRestart(); home("Подтвердите продолжение после возврата") }
-    override fun onDestroy() { screenGeneration++; main.removeCallbacks(tick); adapter?.stop(); destroyWeb(); io.shutdown(); super.onDestroy() }
+    override fun onDestroy() { screenGeneration++; main.removeCallbacks(tick); main.removeCallbacks(restoreKiosk); adapter?.stop(); destroyWeb(); io.shutdown(); super.onDestroy() }
 
     private fun layout(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 12, 16, 12); setBackgroundColor(Color.WHITE) }
     private fun text(parent: LinearLayout, value: String): TextView = TextView(this).also { it.text = value; it.textSize = 17f; it.setTextColor(Color.BLACK); it.setPadding(0, 8, 0, 8); parent.addView(it) }
@@ -466,6 +471,12 @@ class MainActivity : Activity() {
             button(root, "Ввести тестовый код в открытом задании") { (adapter as? EmulatorScannerAdapter)?.inject(raw.text.toString()) }
         }
         button(root, "Назад") { home() }
+        if (KioskPolicy.managed(this)) button(root, "Выйти в Android") {
+            AlertDialog.Builder(this).setTitle("Режим администратора")
+                .setMessage("Открыть меню Android? Для возврата в рабочий режим запустите «Склад». После перезагрузки рабочий режим включится автоматически.")
+                .setPositiveButton("Выйти") { _, _ -> KioskPolicy.exitToAndroid(this) }
+                .setNegativeButton("Отмена", null).show()
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
