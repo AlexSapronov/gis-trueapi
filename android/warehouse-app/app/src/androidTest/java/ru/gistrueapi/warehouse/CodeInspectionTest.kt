@@ -119,8 +119,15 @@ class CodeInspectionTest {
             inst.runOnMainSync {activity!!.onBackPressed()}
             val settings=awaitText("Настройки и диагностика");inst.runOnMainSync{(settings as Button).performClick()}
             inst.waitForIdleSync()
-            val prompt=inst.uiAutomation.rootInActiveWindow
-            assertTrue(prompt.findAccessibilityNodeInfosByText("Продолжить").isNotEmpty())
+            var activePrompt:android.view.accessibility.AccessibilityNodeInfo?=null
+            val promptDeadline=System.currentTimeMillis()+10000
+            while(System.currentTimeMillis()<promptDeadline) {
+                val root=inst.uiAutomation.rootInActiveWindow
+                if(root!=null && root.findAccessibilityNodeInfosByText("Продолжить").isNotEmpty()) {activePrompt=root;break}
+                Thread.sleep(100)
+            }
+            assertNotNull("PIN dialog did not become accessible",activePrompt)
+            val prompt=activePrompt!!
             fun editors(v:android.view.accessibility.AccessibilityNodeInfo):Int =
                 (if(v.className=="android.widget.EditText")1 else 0)+(0 until v.childCount).sumOf {i->v.getChild(i)?.let{editors(it)} ?: 0}
             assertEquals(0,editors(prompt))
