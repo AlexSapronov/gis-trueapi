@@ -28,6 +28,8 @@ import main
 from test_warehouse import document,GTIN
 from warehouse_excel import make_xlsx
 main.svc.tokens.set('0000000001','mock')
+# Exercise PN mapping independently from the strict-owner rejection policy.
+main.svc.client.our_gtin='04630750320507'
 config=main.warehouse.application_settings()
 main.warehouse.update_settings(config['revision'],{**config['values'],'report_issues':False,'return_to_warehouse':False,'worker_confirm_shipment_pn':False})
 doc=document(main.warehouse,rows=[['PART',GTIN,100],['BOLT','',2]])

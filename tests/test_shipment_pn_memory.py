@@ -15,6 +15,8 @@ def foreign(serial='INTRODUCEDQ100'):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('immediate',[False,True])
 async def test_first_confirmation_is_reused_after_restart_and_for_api_check(store,svc,immediate):
+    # The foreign GTIN is external to the document, but its owner is this test org.
+    svc.client.our_gtin=FOREIGN
     d=document(store,quantity=300)
     store.set_check_on_scan(d['id'],immediate)
     with pytest.raises(WarehouseError) as error:
@@ -63,6 +65,8 @@ async def test_deleting_last_foreign_scan_releases_mapping(store,svc):
 
 @pytest.mark.asyncio
 async def test_automatic_target_keeps_immediate_status_and_quantity_checks(store,svc):
+    # The foreign GTIN is external to the document, but its owner is this test org.
+    svc.client.our_gtin=FOREIGN
     d=document(store,quantity=150);store.set_check_on_scan(d['id'],True)
     await add_warehouse_scan(store,svc,d['id'],foreign('INTRODUCEDQ100A'),GTIN,True)
     rejected=await add_warehouse_scan(store,svc,d['id'],foreign('INTRODUCEDQ100B'))
@@ -83,6 +87,8 @@ def test_remembered_pn_is_shared_between_warehouse_clients(clients,store):
 
 @pytest.mark.asyncio
 async def test_changed_pn_during_api_check_requires_new_confirmation(store,svc,monkeypatch):
+    # The foreign GTIN is external to the document, but its owner is this test org.
+    svc.client.our_gtin=FOREIGN
     d=document(store,quantity=300);store.set_check_on_scan(d['id'],True)
     await add_warehouse_scan(store,svc,d['id'],foreign('INTRODUCEDQ100A'),GTIN,True)
     original=svc.scan_batch

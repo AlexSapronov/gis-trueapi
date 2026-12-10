@@ -217,6 +217,10 @@ def commercial_signature(row):
 
 def allocate(root, doc, mapping, regroup=False):
     """Reconcile PN totals; in customs mode ignore old 1C customs boundaries."""
+    # Reuse the exact optimizer already used by the warehouse GTD reconciliation.
+    # Import locally to avoid an import cycle during application startup.
+    from warehouse_service import _assign_whole_codes_to_gtd_bins
+
     check_document(doc)
     rows = root.findall('Документ/ТаблСчФакт/СведТов')
     if set(mapping) != {str(i) for i in range(len(rows))}:
@@ -270,21 +274,37 @@ def allocate(root, doc, mapping, regroup=False):
             raise WarehouseError(f'PN {pn}: общее количество XML {totals[pn]} не совпадает с КМ ({actual}). '
                                  'Не все КМ распределены по XML или не хватает товара.')
     allocated = Allocation(len(rows))
+    # Match complete KMs to the original XML row quantities independently of
+    # scan order. With fill_gtd disabled, each row is a separate bin so its
+    # source declaration stays attached to the row; with regroup enabled,
+    # commercially identical rows have already been combined into one bin.
+    units_by_pn = defaultdict(list)
     for unit in units.values():
-        pn, qty, indices = unit['pn'], unit['quantity'], unit['indices']
-        selected, actual = [], 0
-        while actual < qty and pools[pn]:
-            scan = pools[pn].popleft()
-            actual += scan['quantity']
-            selected.append(scan)
-        if actual != qty:
+        units_by_pn[unit['pn']].append(unit)
+
+    for pn, pool in pools.items():
+        pn_units = units_by_pn.get(pn, [])
+        assignment, remaining = _assign_whole_codes_to_gtd_bins(
+            list(pool), [unit['quantity'] for unit in pn_units],
+        )
+        if len(assignment) != len(pool) or any(remaining):
+            indices = sorted({i for unit in pn_units for i in unit['indices']})
             label = ', '.join(str(i+1) for i in indices)
-            raise WarehouseError(f'Строки {label}, PN {pn}: граница количества XML {qty} '
-                                 f'проходит внутри КМ ({actual}). Нельзя делить упаковку. '
-                                 'Строки с разной ценой, НДС или другими реквизитами автоматически не объединяются.',
-                                 code='upd_pack_boundary')
-        allocated[indices[0]] = selected
-        allocated.groups[indices[0]] = indices
+            raise WarehouseError(
+                f'Строки {label}, PN {pn}: границы исходных строк проходят внутри КМ. '
+                'Нельзя делить упаковку. Строки с разной ценой, НДС или другими '
+                'реквизитами автоматически не объединяются.',
+                code='upd_pack_boundary',
+            )
+
+        selected_by_unit = [[] for _ in pn_units]
+        for scan_index, unit_index in sorted(assignment.items()):
+            selected_by_unit[unit_index].append(pool[scan_index])
+
+        for unit_index, unit in enumerate(pn_units):
+            indices = unit['indices']
+            allocated[indices[0]] = selected_by_unit[unit_index]
+            allocated.groups[indices[0]] = indices
     return allocated
 
 
