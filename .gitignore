@@ -40,3 +40,4 @@ data/accounting-exports/
 **/local.properties
 *.jks
 *.keystore
+android/warehouse-app/app/src/officeLan/res/xml/network_security_config.xml

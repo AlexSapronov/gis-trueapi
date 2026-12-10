@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScannerContractTest {
+    @Test fun officeLanHttpRequiresExactConfiguredPrivateOrigin() {
+        val origin="http://10.0.2.2:8001"
+        assertEquals(origin,ServerPolicy.origin(origin,false,origin))
+        for(url in listOf("http://10.0.2.2:8002","http://192.168.1.1:8001","http://example.com:8001")) {
+            assertThrows(Exception::class.java) { ServerPolicy.origin(url,false,origin) }
+        }
+        assertThrows(Exception::class.java) { ServerPolicy.origin(origin,false,"") }
+        assertThrows(Exception::class.java) { ServerPolicy.origin("http://example.com:8001",false,"http://example.com:8001") }
+    }
     @Test fun suffixIsExplicitAndPreservesPayload() {
         val raw = "01AbCd\u001d91EE12\u001d92\"\\+/=" + "x".repeat(2000)
         assertEquals(raw, TransportSuffix.remove(raw, ""))

@@ -6,8 +6,9 @@ android {
         applicationId = "ru.gistrueapi.warehouse"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
+        buildConfigField("String", "OFFICE_HTTP_ORIGIN", "\"\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -42,6 +43,14 @@ android {
             buildConfigField("boolean", "HOME_TEST", "false")
             manifestPlaceholders["cleartext"] = "false"
         }
+        create("officeLan") {
+            dimension = "environment"
+            resValue("string", "app_name", "Склад")
+            buildConfigField("boolean", "HOME_TEST", "false")
+            val origin = providers.gradleProperty("warehouseOfficeHttpOrigin").orElse("").get()
+            buildConfigField("String", "OFFICE_HTTP_ORIGIN", "\""+origin.replace("\\", "\\\\").replace("\"", "\\\"")+"\"")
+            manifestPlaceholders["cleartext"] = "true"
+        }
     }
     buildTypes {
         getByName("debug") { applicationIdSuffix = ".dev" }
@@ -49,8 +58,10 @@ android {
     }
     if (System.getenv("WAREHOUSE_TEST_KEYSTORE") != null)
         productFlavors.getByName("homeTest").signingConfig = signingConfigs.getByName("testPilot")
-    if (System.getenv("WAREHOUSE_OFFICE_KEYSTORE") != null)
+    if (System.getenv("WAREHOUSE_OFFICE_KEYSTORE") != null) {
         productFlavors.getByName("office").signingConfig = signingConfigs.getByName("officeRelease")
+        productFlavors.getByName("officeLan").signingConfig = signingConfigs.getByName("officeRelease")
+    }
     buildFeatures { buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
