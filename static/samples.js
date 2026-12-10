@@ -41,6 +41,16 @@ class SampleShipments {
         const action=(label,path,body)=>{const button=document.createElement('button');button.type='button';button.className='btn';button.textContent=label;button.onclick=()=>this.run(async()=>{await this.json('/api/admin/warehouse/documents/'+d.id+'/paper-withdrawal/'+path,{method:'POST',...(body?{body}: {})});await this.load();});status.append(button);};
         if(['queued','leased'].includes(d.job.state))action('Отменить до отправки','cancel');
         if(['accepted','review'].includes(d.job.state))action('Проверить в ЧЗ','refresh');
+        if(d.job.state==='review'){
+          const button=document.createElement('button');button.type='button';button.className='btn';
+          button.textContent='Разблокировать после отказа ЧЗ';
+          button.onclick=()=>this.run(async()=>{
+            if(!confirm('GIS повторно запросит статус документа в ЧЗ. Если ЧЗ подтвердит окончательный отказ, резерв КМ будет освобождён и накладную можно будет исправить. Если документ обработан или статус неоднозначен, блокировка останется. Продолжить?'))return;
+            await this.json('/api/admin/warehouse/documents/'+d.id+'/paper-withdrawal/release-rejected',{method:'POST'});
+            await this.load();
+          });
+          status.append(button);
+        }
         if(d.job.state==='unknown'){
           const button=document.createElement('button');button.type='button';button.className='btn';button.textContent='Сверить с документом ЧЗ';
           button.onclick=()=>this.run(async()=>{const remote_id=prompt('ID документа из ЛК ЧЗ (UUID)');if(!remote_id)return;await this.json('/api/admin/warehouse/documents/'+d.id+'/paper-withdrawal/reconcile',{method:'POST',body:{remote_id:remote_id.trim()}});await this.load();});status.append(button);
