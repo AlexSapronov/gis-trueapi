@@ -9,6 +9,7 @@ import android.content.*
 import android.os.Build
 import android.os.UserManager
 import android.os.PowerManager
+import android.provider.Settings
 
 class WarehouseAdminReceiver : DeviceAdminReceiver()
 
@@ -17,6 +18,7 @@ object KioskPolicy {
     private fun manager(c: Context) = c.getSystemService(DevicePolicyManager::class.java)
     private fun admin(c: Context) = ComponentName(c, WarehouseAdminReceiver::class.java)
     private fun prefs(c: Context) = c.getSharedPreferences("installation", Context.MODE_PRIVATE)
+    private fun bootCount(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, -1)
     fun managed(c: Context) = !BuildConfig.HOME_TEST && manager(c).isDeviceOwnerApp(c.packageName)
     private fun homeFilter() = IntentFilter(Intent.ACTION_MAIN).apply {
         addCategory(Intent.CATEGORY_HOME); addCategory(Intent.CATEGORY_DEFAULT)
@@ -37,6 +39,9 @@ object KioskPolicy {
     }
     fun launch(c: Context) {
         if (!managed(c) || !prefs(c).contains("pin")) return
+        // A delayed BOOT_COMPLETED must respect a PIN-authorized maintenance
+        // session opened after Warehouse already started in this same boot.
+        if (prefs(c).getBoolean("androidMaintenance", false) && prefs(c).getInt("kioskBoot", -2) == bootCount(c)) return
         prefs(c).edit().putBoolean("androidMaintenance", false).commit()
         configure(c)
         c.startActivity(Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
@@ -55,10 +60,12 @@ object KioskPolicy {
         dpm.setStatusBarDisabled(who, true)
         dpm.setKeyguardDisabled(who, true)
         restrictions().forEach { dpm.addUserRestriction(who, it) }
+        dpm.clearPackagePersistentPreferredActivities(who, launcher.packageName)
         dpm.addPersistentPreferredActivity(who, homeFilter(), ComponentName(c, MainActivity::class.java))
         // The vendor API can report false when the requested state already holds.
         // Query state first: reapplying the policy must not crash on resume.
         if (!dpm.isApplicationHidden(who, launcher.packageName)) dpm.setApplicationHidden(who, launcher.packageName, true)
+        prefs(c).edit().putInt("kioskBoot", bootCount(c)).commit()
     }
     fun restoreForeground(a: Activity) {
         if (managed(a) && !prefs(a).getBoolean("androidMaintenance", false) &&
@@ -74,15 +81,20 @@ object KioskPolicy {
         a.stopLockTask()
         dpm.setLockTaskPackages(who, emptyArray())
         dpm.setStatusBarDisabled(who, false)
-        dpm.setKeyguardDisabled(who, false)
         restrictions().forEach { dpm.clearUserRestriction(who, it) }
-        dpm.clearPackagePersistentPreferredActivities(who, a.packageName)
         if (dpm.isApplicationHidden(who, launcher.packageName)) dpm.setApplicationHidden(who, launcher.packageName, false)
         check(!dpm.isApplicationHidden(who, launcher.packageName)) { "Не удалось восстановить домашний экран Android" }
-        dpm.addPersistentPreferredActivity(who, homeFilter(), launcher)
-        a.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setComponent(launcher)
+        // Unhiding Quickstep changes the HOME candidate set on S55 and can reset
+        // the vendor's preferred handler. Reassert HOME after restoring the package.
+        dpm.clearPackagePersistentPreferredActivities(who, launcher.packageName)
+        dpm.addPersistentPreferredActivity(who, homeFilter(), ComponentName(a, MainActivity::class.java))
+        // Keep Warehouse as persistent HOME even during maintenance. Otherwise the
+        // vendor's delayed BOOT_COMPLETED can expose the Android desktop after reboot.
+        // A HOME task cannot be moved behind itself. Launch the admin desktop
+        // while this activity is still foreground; moving it first loses the launch on S55.
+        // Open the explicit admin desktop as a normal task; Warehouse retains the HOME role.
+        a.startActivity(Intent(Intent.ACTION_MAIN).setComponent(launcher)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
-        a.finishAndRemoveTask()
     }
 }
 

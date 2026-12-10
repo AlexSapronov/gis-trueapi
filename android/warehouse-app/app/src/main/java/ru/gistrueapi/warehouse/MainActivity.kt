@@ -64,6 +64,11 @@ class MainActivity : Activity() {
         main.post(tick)
     }
     override fun onResume() { super.onResume(); main.removeCallbacks(restoreKiosk); KioskPolicy.begin(this); foreground = true; diagnostic("resume"); startScanner() }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        this.intent = intent
+        if (KioskPolicy.managed(this)) prefs.edit().putBoolean("androidMaintenance", false).commit()
+    }
     override fun onPause() {
         foreground = false; allowed = false; ready = false; adapter?.stop(); keyboard.clear()
         diagnostic("pause")
@@ -473,7 +478,7 @@ class MainActivity : Activity() {
         button(root, "Назад") { home() }
         if (KioskPolicy.managed(this)) button(root, "Выйти в Android") {
             AlertDialog.Builder(this).setTitle("Режим администратора")
-                .setMessage("Открыть меню Android? Для возврата в рабочий режим запустите «Склад». После перезагрузки рабочий режим включится автоматически.")
+                .setMessage("Открыть меню Android? Кнопка Home, запуск «Склад» или перезагрузка возвращают рабочий режим.")
                 .setPositiveButton("Выйти") { _, _ -> KioskPolicy.exitToAndroid(this) }
                 .setNegativeButton("Отмена", null).show()
         }
