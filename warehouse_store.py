@@ -110,6 +110,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             CREATE TABLE IF NOT EXISTS warehouse_receipt_pn_bindings (
               document_id TEXT NOT NULL,gtin TEXT NOT NULL,line_id TEXT NOT NULL,
               PRIMARY KEY(document_id,gtin));
+            CREATE INDEX IF NOT EXISTS warehouse_lines_gtin ON warehouse_lines(gtin,document_id);
+            CREATE INDEX IF NOT EXISTS warehouse_receipt_binding_gtin ON warehouse_receipt_pn_bindings(gtin,document_id);
             CREATE TABLE IF NOT EXISTS warehouse_expected (
               document_id TEXT NOT NULL REFERENCES warehouse_documents(id),
               cis TEXT NOT NULL, raw_code TEXT NOT NULL, full_code TEXT NOT NULL,
@@ -134,6 +136,7 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             CREATE TABLE IF NOT EXISTS warehouse_shipment_pn_bindings (
               document_id TEXT NOT NULL REFERENCES warehouse_documents(id),gtin TEXT NOT NULL,
               document_gtin TEXT NOT NULL,pn TEXT NOT NULL,PRIMARY KEY(document_id,gtin));
+            CREATE INDEX IF NOT EXISTS warehouse_shipment_binding_gtin ON warehouse_shipment_pn_bindings(gtin,document_id);
             CREATE TABLE IF NOT EXISTS warehouse_scan_pn_confirmations (
               scan_id TEXT PRIMARY KEY, document_id TEXT NOT NULL, document_gtin TEXT NOT NULL,
               pn TEXT NOT NULL, confirmed_at TEXT NOT NULL);

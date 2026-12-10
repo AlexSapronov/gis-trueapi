@@ -20,6 +20,63 @@ def summary(doc):
         'recipient_inn','recipient_name','warehouse_status')}
 
 
+def resolve_scan(store, code, kind=None, org_inn=None, page=1, page_size=20):
+    """Discovery is read-only. Selecting a task still uses the normal scan API."""
+    from datamatrix import gtin_checksum_valid
+    from warehouse_excel import scan_data
+    value = code.strip()
+    raw_gtin = ('0' + value) if len(value) == 13 and value.isascii() and value.isdigit() else value
+    scan = None
+    if len(raw_gtin) == 14 and raw_gtin.isascii() and raw_gtin.isdigit() and gtin_checksum_valid(raw_gtin):
+        gtin = raw_gtin
+    else:
+        try:
+            scan = scan_data(code)
+        except WarehouseError:
+            if kind is None:
+                # The native home does not assume an operation before discovery.
+                found = []
+                for operation in ('receipt', 'shipment'):
+                    try:
+                        found.extend(resolve_document(store, code, operation, org_inn)['documents'])
+                    except WarehouseError as error:
+                        if error.status != 404:
+                            raise
+                found = list({doc['id']: doc for doc in found}.values())
+                if found:
+                    return {'type': 'document', 'documents': found, 'truncated': len(found) >= 20}
+                raise WarehouseError('Накладная не найдена среди доступных заданий.', 404)
+            return {'type': 'document', **resolve_document(store, code, kind, org_inn)}
+        gtin = scan['gtin']
+    # Match exact GTIN or an already approved document-local PN binding. Never
+    # infer a new binding, change a document or call external services here.
+    matched = '''WITH matches AS (
+        SELECT document_id,pn,quantity FROM warehouse_lines WHERE gtin=:gtin
+        UNION
+        SELECT b.document_id,l.pn,l.quantity FROM warehouse_shipment_pn_bindings b
+          JOIN warehouse_lines l ON l.document_id=b.document_id AND l.gtin=b.document_gtin
+          WHERE b.gtin=:gtin
+        UNION
+        SELECT b.document_id,l.pn,l.quantity FROM warehouse_receipt_pn_bindings b
+          JOIN warehouse_receipt_pn_lines l ON l.document_id=b.document_id AND l.id=b.line_id
+          WHERE b.gtin=:gtin
+    ), candidates AS (
+        SELECT d.id,d.kind,d.number,d.date,d.org_inn,d.org_name,d.recipient_inn,
+          d.recipient_name,d.updated_at,MAX(m.pn) AS pn,MAX(m.quantity) AS required_quantity
+        FROM warehouse_documents d JOIN matches m ON m.document_id=d.id
+        WHERE d.status='active' AND d.deleted_at IS NULL AND d.archived_at IS NULL
+          AND d.shipped_at IS NULL AND d.worker_hidden_at IS NULL GROUP BY d.id
+    ) '''
+    args = {'gtin': gtin, 'limit': page_size, 'offset': (page-1)*page_size}
+    with store.connection() as c:
+        total = c.execute(matched + 'SELECT count(*) FROM candidates', args).fetchone()[0]
+        rows = c.execute(matched + '''SELECT * FROM candidates
+            ORDER BY updated_at DESC,id LIMIT :limit OFFSET :offset''', args).fetchall()
+    return {'type': 'product', 'gtin': gtin, 'can_add': scan is not None,
+            'documents': [dict(row) for row in rows], 'total': total,
+            'page': page, 'page_size': page_size, 'pages': (total+page_size-1)//page_size}
+
+
 def resolve_document(store, code, kind, org_inn=None):
     value=re.sub(r'^\](?:C[01]|Q[0-9]|d[0-9])','',code.strip()).strip()
     task=re.fullmatch(r'GIS-WH:([a-f0-9]{32})',value,re.IGNORECASE)

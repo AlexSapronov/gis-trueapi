@@ -63,6 +63,14 @@ class DocumentLookup(BaseModel):
     org_inn: str | None = Field(default=None,pattern=r'^(?:[0-9]{10}|[0-9]{12})$')
 
 
+class ScanLookup(BaseModel):
+    code: str = Field(min_length=1, max_length=4096)
+    kind: Literal['receipt', 'shipment'] | None = None
+    org_inn: str | None = Field(default=None, pattern=r'^(?:[0-9]{10}|[0-9]{12})$')
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=50)
+
+
 class ScanLabelBody(BaseModel):
     pn: str | None = Field(default=None, max_length=1000)
     quantity: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
@@ -285,6 +293,11 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def resolve_document(body: DocumentLookup):
         from warehouse_lookup import resolve_document
         return resolve_document(store_getter(),body.code,body.kind,body.org_inn)
+
+    @router.post('/api/warehouse/resolve-scan')
+    def resolve_scan(body: ScanLookup):
+        from warehouse_lookup import resolve_scan
+        return resolve_scan(store_getter(), **body.model_dump())
 
     @router.get('/api/warehouse/documents/{document_id}/task-label.pdf')
     def task_label(document_id: str):
