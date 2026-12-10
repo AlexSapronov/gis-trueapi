@@ -79,6 +79,7 @@ window.WarehouseFlow = {
         const data=await json('/api/warehouse/resolve-scan',{method:'POST',body:{code,page,
           kind:new URLSearchParams(location.search).get('lookup')==='all' ? null : kind,org_inn:$('filter-org').value || null}});
         if(serial!==lookupSerial || getState().current || getState().kind!==kind)return;
+        $('connection').textContent='Подключено';$('connection').dataset.state='online';
         if(data.type!=='product' && data.documents.length===1) {
           $('document-scan').value='';await openDocument(data.documents[0]);
         } else {
@@ -89,7 +90,7 @@ window.WarehouseFlow = {
             : data.truncated ? 'Найдено больше 20 заданий. Уточните организацию или считайте QR задания.' : 'Номер повторяется. Выберите организацию и получателя:';
           const pager=product && data.pages>1 ? `<nav class="wh-lookup-pages" aria-label="Страницы подходящих заданий"><button type="button" class="btn" data-lookup-page="${data.page-1}" ${data.page<=1 ? 'disabled' : ''}>Назад</button><span>${data.page} / ${data.pages}</span><button type="button" class="btn" data-lookup-page="${data.page+1}" ${data.page>=data.pages ? 'disabled' : ''}>Далее</button></nav>` : '';
           $('document-scan-choices').innerHTML=(product ? '<button type="button" class="btn" data-clear-discovery>← Все документы</button>' : '')+pager+
-            data.documents.map((doc,index)=>`<button type="button" class="btn wh-found-document" data-found-index="${index}"><small>${doc.kind==='receipt' ? 'Приёмка' : 'Сборка отгрузки'} · ${esc(doc.date)}</small><b>№ ${esc(doc.number)}</b><span>${esc(doc.org_name)} → ${esc(doc.recipient_name || doc.recipient_inn || 'Получатель не указан')}</span>${product ? `<span>PN ${esc(doc.pn)} · по документу ${esc(doc.required_quantity)} шт.</span><strong>${data.can_add ? 'Открыть и добавить КМ' : 'Открыть задание'} →</strong>` : ''}</button>`).join('');
+            data.documents.map((doc,index)=>`<button type="button" class="btn wh-found-document" data-found-index="${index}" data-found-document="${esc(doc.id)}"><small>${doc.kind==='receipt' ? 'Приёмка' : 'Сборка отгрузки'} · ${esc(doc.date)}</small><b>№ ${esc(doc.number)}</b><span>${esc(doc.org_name)} → ${esc(doc.recipient_name || doc.recipient_inn || 'Получатель не указан')}</span>${product ? `<span>PN ${esc(doc.pn)} · по документу ${esc(doc.required_quantity)} шт.</span><strong>${data.can_add ? 'Открыть и добавить КМ' : 'Открыть задание'} →</strong>` : ''}</button>`).join('');
           let choosing=false;
           $('document-scan-choices').onclick=async event=>{
             if(event.target.closest('[data-clear-discovery]') && !choosing) {

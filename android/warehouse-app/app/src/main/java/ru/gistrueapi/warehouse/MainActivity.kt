@@ -170,8 +170,8 @@ class MainActivity : Activity() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             home("Обновите Android System WebView: безопасный bridge не поддерживается"); return
         }
-        WebViewCompat.addWebMessageListener(view, "WarehouseHost", setOf(origin)) { _, message, source, isMain, proxy ->
-            if (!isMain || !ServerPolicy.sameOrigin(source.toString(), origin)) return@addWebMessageListener
+        WebViewCompat.addWebMessageListener(view, "WarehouseHost", setOf(origin)) { sourceView, message, source, isMain, proxy ->
+            if (sourceView !== web || !isMain || !ServerPolicy.sameOrigin(source.toString(), origin)) return@addWebMessageListener
             reply = proxy
             try { handle(JSONObject(message.data ?: "{}")) } catch (_: Exception) { info("Сообщение приложения не распознано") }
         }

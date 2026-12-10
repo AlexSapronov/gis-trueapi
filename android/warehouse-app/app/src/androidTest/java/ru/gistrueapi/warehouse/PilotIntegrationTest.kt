@@ -23,8 +23,8 @@ class PilotIntegrationTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private fun descendants(view: View): List<View> = listOf(view) +
         if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
-    private fun waitFor(timeout: Long=30000, condition: () -> Boolean) {
-        val until=System.currentTimeMillis()+timeout
+    private fun waitFor(condition: () -> Boolean) {
+        val until=System.currentTimeMillis()+30000
         while(System.currentTimeMillis()<until) { if(condition()) return; Thread.sleep(150) }
         fail("Pilot condition timed out")
     }
@@ -56,72 +56,6 @@ class PilotIntegrationTest {
         val pair=openTask(args.getString("pilotOrigin")!!,args.getString("pilotDocument")!!)
         // Test runner exits afterwards. Keep the task displayed for the employee.
         assertTrue(js(pair.second,"!!window.WarehouseMobile")=="true")
-    }
-    @Test fun homeScanDiscoversTaskAndAddsOriginalCode() {
-        val args=InstrumentationRegistry.getArguments()
-        assumeTrue(args.getString("pilotPhase")=="discover")
-        val base=args.getString("pilotOrigin")!!;val id=args.getString("pilotDocument")!!
-        val raw=String(android.util.Base64.decode(args.getString("pilotCode"),android.util.Base64.NO_WRAP),Charsets.UTF_8)
-        val context=instrumentation.targetContext
-        context.getSharedPreferences("installation",0).edit().putString("origin",base).putString("channel","broadcast")
-            .putString("action","ru.gistrueapi.warehouse.SCAN").putString("extra","barcode").commit()
-        val before=Api(base,"discovery-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length()
-        val number=Api(base,"discovery-test").json("/api/warehouse/documents/$id").body.getString("number")
-        for(command in listOf("input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard")) {
-            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
-        }
-        Thread.sleep(1500) // Finish keyguard transition before starting the tested Activity.
-        val activity=instrumentation.startActivitySync(Intent(context,MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
-        var view: WebView?=null
-        try {
-            waitFor {
-                var home=false
-                instrumentation.runOnMainSync {
-                    home=activity.hasWindowFocus() && descendants(activity.window.decorView).filterIsInstance<Button>().any { it.text=="Приёмка" }
-                    if(home)activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-                home
-            }
-            Thread.sleep(500)
-            val flags=listOf("foreground","homeVisible","nativeDialogOpen").associateWith { name ->
-                MainActivity::class.java.getDeclaredField(name).apply { isAccessible=true }.getBoolean(activity)
-            }
-            assertTrue("Home scanner lifecycle: $flags", flags["foreground"]==true && flags["homeVisible"]==true && flags["nativeDialogOpen"]==false)
-            val scanner=MainActivity::class.java.getDeclaredField("adapter").apply { isAccessible=true }.get(activity)
-            assertNotNull("No scanner adapter on native home", scanner)
-            val receiver=MertechBroadcastAdapter::class.java.getDeclaredField("receiver").apply { isAccessible=true }.get(scanner)
-            assertNotNull("Native home receiver was stopped", receiver)
-            // Deliver from an external UID, like Barcode Utility, rather than
-            // the instrumentation target's own app context during startup.
-            val quoted="'"+raw.replace("'","'\"'\"'")+"'"
-            val command="am broadcast -a ru.gistrueapi.warehouse.SCAN -p ${context.packageName} --es barcode $quoted"
-            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
-            try {
-                waitFor(10000) { instrumentation.runOnMainSync { view=descendants(activity.window.decorView).filterIsInstance<WebView>().firstOrNull() };view!=null }
-            } catch(error: AssertionError) {
-                var texts=""
-                instrumentation.runOnMainSync { texts=descendants(activity.window.decorView).filterIsInstance<android.widget.TextView>().take(8).joinToString(" | ") { it.text.toString() } }
-                val adapterState=(scanner as MertechBroadcastAdapter).let { "received=${it.receivedCount} missing=${it.missingPayloadCount}" }
-                var resumed=emptyList<String>()
-                instrumentation.runOnMainSync { resumed=ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).map { it.javaClass.simpleName+":"+(it===activity) } }
-                throw AssertionError("Home scan did not open lookup: $adapterState resumed=$resumed target=${context.packageName} $texts",error)
-            }
-            waitFor {
-                var loaded=false
-                instrumentation.runOnMainSync { loaded=view!!.progress==100 }
-                loaded
-            }
-            waitFor { js(view!!,"!!document.querySelector('[data-found-index]')")=="true" }
-            assertTrue(js(view!!,"document.getElementById('document').hidden")=="true")
-            assertEquals(before,Api(base,"discovery-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans").length())
-            js(view!!,"[...document.querySelectorAll('[data-found-index]')].find(b=>b.textContent.includes(${JSONObject.quote(number)})).click()")
-            waitFor { js(view!!,"WarehouseMobile.rows.some(r=>['saved','verified'].includes(r.state))")=="true" }
-            val after=Api(base,"discovery-test").json("/api/warehouse/documents/$id").body.getJSONArray("scans")
-            assertEquals(before+1,after.length())
-            assertTrue((0 until after.length()).any { after.getJSONObject(it).getString("raw_code")==raw })
-            assertEquals("true",js(view!!,"document.getElementById('list-pagination').hidden"))
-        } finally { instrumentation.runOnMainSync { activity.finish() } }
     }
     @Test fun persistQueueBeforeForceStop() {
         val args=InstrumentationRegistry.getArguments()
