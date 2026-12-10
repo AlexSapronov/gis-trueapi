@@ -75,6 +75,7 @@ object KioskPolicy {
     }
     /** Called exclusively from settings after the native PIN check. No exported exit command. */
     fun exitToAndroid(a: Activity) {
+        android.util.Log.i("WarehouseKiosk", "admin exit requested, task=${a.taskId}")
         check(managed(a))
         val launcher=androidHome(a); val dpm=manager(a);val who=admin(a)
         check(prefs(a).edit().putBoolean("androidMaintenance", true).commit())
@@ -84,6 +85,7 @@ object KioskPolicy {
         restrictions().forEach { dpm.clearUserRestriction(who, it) }
         if (dpm.isApplicationHidden(who, launcher.packageName)) dpm.setApplicationHidden(who, launcher.packageName, false)
         check(!dpm.isApplicationHidden(who, launcher.packageName)) { "Не удалось восстановить домашний экран Android" }
+        android.util.Log.i("WarehouseKiosk", "admin desktop restored: ${launcher.flattenToString()}")
         // Unhiding Quickstep changes the HOME candidate set on S55 and can reset
         // the vendor's preferred handler. Reassert HOME after restoring the package.
         dpm.clearPackagePersistentPreferredActivities(who, launcher.packageName)
@@ -93,8 +95,23 @@ object KioskPolicy {
         // A HOME task cannot be moved behind itself. Launch the admin desktop
         // while this activity is still foreground; moving it first loses the launch on S55.
         // Open the explicit admin desktop as a normal task; Warehouse retains the HOME role.
-        a.startActivity(Intent(Intent.ACTION_MAIN).setComponent(launcher)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        val intent=Intent(Intent.ACTION_MAIN).setComponent(launcher)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        // S55 reports the package unhidden before PACKAGE_ADDED/Quickstep is ready.
+        // An immediate start can silently return without opening an Activity.
+        val handler=android.os.Handler(android.os.Looper.getMainLooper())
+        val openDesktop=object : Runnable {
+            var attempts=0
+            override fun run() {
+                if (a.isFinishing || a.isDestroyed || !prefs(a).getBoolean("androidMaintenance", false)) return
+                if (attempts>0 && !a.hasWindowFocus()) return
+                attempts++
+                android.util.Log.i("WarehouseKiosk", "launching admin desktop, attempt=$attempts: $intent")
+                a.startActivity(intent)
+                if (attempts<4) handler.postDelayed(this, 600)
+            }
+        }
+        handler.postDelayed(openDesktop, 500)
     }
 }
 
