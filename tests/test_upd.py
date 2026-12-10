@@ -66,6 +66,64 @@ def test_inspection_pn_not_internal_code_and_saved_alias():
     assert result['choices'][0]['quantity']==3
 
 
+@pytest.mark.parametrize(
+    'scan_quantities, expected_serials',
+    [
+        ((1800, 2000), ('S1', 'S0')),
+        ((2000, 1800), ('S0', 'S1')),
+    ],
+)
+@pytest.mark.asyncio
+async def test_prepare_without_gtd_matches_whole_codes_to_original_xml_rows(
+        scan_quantities, expected_serials):
+    from upd_prepare import prepare_output
+
+    root = parse_xml(xml(quantity=3800))
+    table = root.find('Документ/ТаблСчФакт')
+    first = table.find('СведТов')
+    first.set('КолТов', '2000')
+    first.set('СтТовБезНДС', '6660.00')
+    first.find('СумНал/СумНал').text = '1465.20'
+    first.set('СтТовУчНал', '8125.20')
+
+    second = deepcopy(first)
+    second.set('НомСтр', '2')
+    second.set('КолТов', '1800')
+    second.set('СтТовБезНДС', '5994.00')
+    second.find('СумНал/СумНал').text = '1318.68'
+    second.set('СтТовУчНал', '7312.68')
+    second.find('СвДТ').set('НомерДТ', DT2)
+    table.insert(table.index(first) + 1, second)
+
+    total = table.find('ВсегоОпл')
+    total.set('СтТовБезНДСВсего', '12654.00')
+    total.set('СтТовУчНалВсего', '15437.88')
+    total.set('КолНеттоВс', '3800')
+    total.find('СумНалВсего/СумНал').text = '2783.88'
+    content = E.tostring(root, encoding='utf-8')
+
+    document = doc(scan_quantities)
+    mapping = {'0': 'SCAN-PN', '1': 'SCAN-PN'}
+
+    class NoGtdLookup:
+        async def lookup_gtd_batch(self, *args, **kwargs):
+            raise AssertionError('При выключенном флажке ГТД запрос в ЧЗ не выполняется')
+
+    result, output, filename, aliases, used = await prepare_output(
+        NoGtdLookup(), content, document, mapping, fill_gtd=False,
+    )
+
+    assert result['ready'] is True
+    assert result['gtd_filled'] is False
+    assert output and filename
+    rebuilt = parse_xml(output)
+    rows = rebuilt.findall('Документ/ТаблСчФакт/СведТов')
+    assert [row.get('КолТов') for row in rows] == ['2000', '1800']
+    assert [row.find('СвДТ').get('НомерДТ') for row in rows] == [DT1, DT2]
+    assert [row.find('.//КИЗ').text[-2:] for row in rows] == list(expected_serials)
+    assert len(rebuilt.findall('.//КИЗ')) == 2
+
+
 def test_split_preserves_totals_currency_price_country_and_ki():
     output,filename,summary=prepare()
     root=parse_xml(output)
