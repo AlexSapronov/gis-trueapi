@@ -44,7 +44,9 @@ def test_report(tmp_path,monkeypatch):
     assert invalid==0 and legacy==1
     m=aggregate(events,start,end)
     assert m["receipt"]["scans"]==3 and m["shipment"]["scans"]==2
-    assert m["receipt"]["median"]==3 and m["shipment"]["median"]==5
+    assert m["receipt"]["median"]==2 and m["shipment"]["median"]==5
+    assert m["receipt"]["device_median"]==3
+    assert m["receipt"]["task_size_median"]==3
     assert m["receipt"]["removals"]==m["receipt"]["splits"]==1
     assert m["shipment"]["completed"]==1
     data=workbook(path,start,end)
