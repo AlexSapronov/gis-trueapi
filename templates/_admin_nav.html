@@ -23,6 +23,7 @@
   </div>
   <div class="admin-nav-group">
     <span class="admin-nav-label">Инструменты</span>
+    <a class="btn {{ 'primary' if request.url.path == '/admin/warehouse-analytics' else '' }}" href="/admin/warehouse-analytics" {% if request.url.path == '/admin/warehouse-analytics' %}aria-current="page"{% endif %}>Аналитика склада</a>
     {{ item('Проверка КМ и ГТД', 'gtd', 'gtd-tab') }}
     {{ item('ГТД в Excel', 'gtd-excel', 'gtd-excel-tab') }}
     <a class="btn {{ 'primary' if request.url.path == '/admin/intercompany-report' else '' }}" href="/admin/intercompany-report" {% if request.url.path == '/admin/intercompany-report' %}aria-current="page"{% endif %}>Межфирменные продажи</a>
