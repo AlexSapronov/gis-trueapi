@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly warehouse analytics Friday 15:00 Moscow
+
+[Timer]
+OnCalendar=Fri *-*-* 15:00:00 Europe/Moscow
+Persistent=true
+AccuracySec=1s
+Unit=warehouse-analytics.service
+
+[Install]
+WantedBy=timers.target

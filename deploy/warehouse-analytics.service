@@ -1,0 +1,15 @@
+[Unit]
+Description=GIS warehouse management analytics
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=gisapp
+Group=gisapp
+WorkingDirectory=/opt/gis-trueapi
+EnvironmentFile=-/opt/gis-trueapi/.env
+ExecStart=/opt/gis-trueapi/.venv/bin/python -m warehouse_analytics
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true

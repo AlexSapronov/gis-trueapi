@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Аналитика склада</title>
+<link rel="stylesheet" href="/static/style.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/warehouse.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/admin.css?v={{ build_id }}">
+<script src="/static/theme.js?v={{ build_id }}"></script>
+<script defer src="/static/admin-nav.js?v={{ build_id }}"></script>
+</head><body class="warehouse-page" data-admin="true">
+<header class="wh-header"><div><span class="wh-eyebrow">Честный ЗНАК · Администрирование</span>
+<h1>Аналитика склада</h1></div><button id="theme-btn" class="icon-btn" type="button" aria-label="Тема">☾</button></header>
+<main class="wh-main"><div class="admin-layout">{% include '_admin_nav.html' %}
+<div class="admin-content"><section class="wh-card">
+<h2>Управленческий отчёт</h2>
+<p>Приёмка и отгрузка отдельно: объём, интервалы, динамика, нагрузка, задания, ТСД и аномалии. Время МСК. Отчёт не измеряет трудозатраты сотрудников.</p>
+<form action="/api/admin/warehouse-analytics.xlsx" method="get">
+<label>Дата с <input type="date" name="start" value="{{ start }}" required></label>
+<label>Дата по <input type="date" name="end" value="{{ end }}" required></label>
+<button class="btn primary" type="submit">Скачать Excel</button></form>
+</section><section class="wh-card"><h2>Архив еженедельных отчётов</h2>
+<p>Расписание при установленном таймере: пятница, 15:00 МСК. Период с понедельника 00:00 до пятницы 15:00. Сравнение с аналогичным периодом прошлой недели.</p>
+{% for name in reports %}<p><a class="btn" href="/api/admin/warehouse-analytics/archive/{{ name }}">{{ name }}</a></p>
+{% else %}<p>Сохранённых отчётов пока нет.</p>{% endfor %}
+</section></div></div></main></body></html>

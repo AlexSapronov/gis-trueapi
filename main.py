@@ -304,3 +304,6 @@ from invoice_excel_routes import install_invoice_excel
 install_invoice_excel(app, lambda: warehouse, templates)
 from intercompany_report_routes import install_intercompany_report
 install_intercompany_report(app, lambda: warehouse, templates)
+
+from warehouse_analytics_routes import install_warehouse_analytics
+install_warehouse_analytics(app, templates)
