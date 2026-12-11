@@ -496,13 +496,13 @@ async def test_wall_clock_schedule_daily_full_retry_and_restart(tmp_path, store,
     e = exchange(tmp_path, store, svc)
     inv, bcib = e.streams['inventory'], e.streams['scans']
     assert inv.interval == 1200 and bcib.interval == 600
-    assert await inv.tick() and await bcib.tick()
+    assert await inv.tick() and not await bcib.tick()
     assert calls == [True]
     clock[0] += timedelta(minutes=1)
-    assert await inv.tick() and await bcib.tick()
-    assert calls == [True, False]
+    assert not await inv.tick() and not await bcib.tick()
+    assert calls == [True]
     clock[0] += timedelta(minutes=10)
-    assert not await inv.tick() and await bcib.tick()
+    assert not await inv.tick() and not await bcib.tick()
     clock[0] += timedelta(minutes=9)
     assert await inv.run()  # manual delta immediately before 05:00 Moscow
     clock[0] += timedelta(minutes=1)
@@ -520,7 +520,10 @@ async def test_wall_clock_schedule_daily_full_retry_and_restart(tmp_path, store,
     restarted = exchange(tmp_path, store, svc)
     assert not await restarted.streams['inventory'].tick()
     clock[0] += timedelta(minutes=20)
+    assert not await restarted.streams['inventory'].tick()
+    clock[0] = clock[0].replace(hour=5, minute=0)  # 08:00 Moscow
     assert await restarted.streams['inventory'].tick()
+    assert await restarted.streams['scans'].tick()
     assert calls[-1] is False
     assert not restarted.streams['inventory'].status()['runs'][0]['full']
     assert restarted.streams['inventory'].status()['next_full_run_at'] == (
@@ -581,3 +584,84 @@ async def test_full_audit_external_receipt_before_and_after_edo(store, svc):
         inventory_client=Owned([{'requestedCis': accepted}]), now=NOW, strict_external_receipts=True)
     assert len(inventory) == 1 and inventory[0]['QuantityInPack'] == 10
     assert inventory[0]['DeclarationNumber'] == 'FRESH-GTD'
+
+
+@pytest.mark.asyncio
+async def test_workday_exports_weekend_full_retry_manual_and_restart(tmp_path, store, svc, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    tz = timezone(timedelta(hours=3))
+    def moscow(day, hour, minute=0, second=0):
+        return datetime(2026, 12, day, hour, minute, second, tzinfo=tz).astimezone(timezone.utc)
+    clock = [moscow(11, 17, 40)]  # Friday
+    monkeypatch.setattr(module.time, 'time', lambda: clock[0].timestamp())
+    monkeypatch.setattr(module, 'utc_now', lambda: clock[0])
+    calls = []
+    fail = [False]
+    async def collect(*args, **kwargs):
+        calls.append(kwargs['strict_external_receipts'])
+        if fail[0]:
+            raise ExportError('temporary')
+        return rows(), [], []
+    monkeypatch.setattr(module, 'collect', collect)
+    e = exchange(tmp_path, store, svc)
+    inv, scans = e.streams['inventory'], e.streams['scans']
+    assert await inv.tick() and await scans.tick()
+    assert calls == [True]
+    clock[0] = moscow(11, 17, 50)
+    assert not await inv.tick() and await scans.tick()
+    clock[0] = moscow(11, 18, 0, 10)
+    assert await inv.tick() and await scans.tick()
+    assert calls == [True, False]
+    clock[0] = moscow(11, 18, 1)
+    assert not await inv.tick() and not await scans.tick()
+    assert scans.status()['next_run_at'] == moscow(14, 8).isoformat()
+    assert inv.status()['next_run_at'] == moscow(12, 5).isoformat()
+    clock[0] = moscow(12, 4, 59)
+    e = exchange(tmp_path, store, svc)
+    inv, scans = e.streams['inventory'], e.streams['scans']
+    assert not await inv.tick() and not await scans.tick()
+    clock[0] = moscow(12, 5)
+    fail[0] = True
+    assert not await inv.tick()
+    assert calls[-1] is True and inv.status()['error'] == 'temporary'
+    assert not await inv.tick()
+    assert inv.status()['next_run_at'] == moscow(12, 5, 20).isoformat()
+    clock[0] = moscow(12, 5, 20)
+    fail[0] = False
+    assert await inv.tick() and not await scans.tick()
+    assert calls[-1] is True
+    clock[0] = moscow(12, 12)
+    assert not await inv.tick() and not await scans.tick()
+    assert await inv.run() and await scans.run()  # manual overrides
+    assert calls[-1] is False
+    clock[0] = moscow(13, 5)
+    assert await inv.tick() and not await scans.tick()
+    assert calls[-1] is True
+    clock[0] = moscow(14, 5)
+    assert await inv.tick() and not await scans.tick()
+    assert calls[-1] is True
+    clock[0] = moscow(14, 7, 59)
+    assert not await inv.tick() and not await scans.tick()
+    assert inv.status()['next_run_at'] == moscow(14, 8).isoformat()
+    clock[0] = moscow(14, 8)
+    assert await inv.tick() and await scans.tick()
+    assert calls[-1] is False
+    assert inv.status()['next_run_at'] == moscow(14, 8, 20).isoformat()
+    assert scans.status()['next_run_at'] == moscow(14, 8, 10).isoformat()
+
+
+@pytest.mark.parametrize('day,hour,minute,expected_day,expected_hour,expected_minute', [
+    (11, 7, 59, 11, 8, 0),
+    (11, 8, 0, 11, 8, 0),
+    (11, 18, 0, 11, 18, 0),
+    (11, 18, 1, 14, 8, 0),
+    (12, 8, 0, 14, 8, 0),
+    (13, 17, 0, 14, 8, 0),
+    (14, 7, 59, 14, 8, 0),
+])
+def test_workday_window_with_overdue_attempt(day, hour, minute, expected_day, expected_hour, expected_minute):
+    from datetime import datetime, timedelta, timezone
+    tz = timezone(timedelta(hours=3))
+    now = datetime(2026, 12, day, hour, minute, tzinfo=tz)
+    expected = datetime(2026, 12, expected_day, expected_hour, expected_minute, tzinfo=tz)
+    assert module.next_workday_export((now - timedelta(days=3)).timestamp(), now.timestamp()) == expected.timestamp()

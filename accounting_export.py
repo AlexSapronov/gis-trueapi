@@ -416,6 +416,21 @@ def xml_bytes(kind, rows, run_id, at, full=False):
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
+def next_workday_export(candidate, now):
+    """Clamp a regular export to weekdays 08:00–18:00 Moscow (last slot 18:00)."""
+    local = datetime.fromtimestamp(max(candidate, now), ZoneInfo('Europe/Moscow'))
+    opening = local.replace(hour=8, minute=0, second=0, microsecond=0)
+    # The scheduler polls every ten seconds; allow the whole 18:00 minute.
+    closing = opening.replace(hour=18, minute=1)
+    if local.weekday() < 5 and opening <= local < closing:
+        return local.timestamp()
+    if local >= closing or local.weekday() >= 5:
+        opening += timedelta(days=1)
+    while opening.weekday() >= 5:
+        opening += timedelta(days=1)
+    return opening.timestamp()
+
+
 class AccountingExporter:
     def _last_attempt(self):
         with self.db() as db:
@@ -426,13 +441,14 @@ class AccountingExporter:
         with self.db() as db:
             db.execute('UPDATE state SET error=? WHERE id=1', (str(exc)[:2000],))
 
-    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False, kind='both', aligned=False, daily_full=False):
+    def __init__(self, store_getter, service_getter, folder, organizations, groups, *, enabled=True, mock=False, interval=3600, signer_enabled=False, kind='both', aligned=False, daily_full=False, workdays_only=False):
         self.store_getter, self.service_getter = store_getter, service_getter
         self.folder = Path(folder)
         self.organizations, self.groups = organizations, groups
         self.enabled, self.mock, self.interval = enabled, mock, interval
         self.signer_enabled = signer_enabled
         self.aligned, self.daily_full = aligned, daily_full
+        self.workdays_only = workdays_only
         if kind not in ('both', 'inventory', 'scans'):
             raise ValueError('Неизвестный вид выгрузки')
         self.kind = kind
@@ -504,6 +520,10 @@ class AccountingExporter:
             regular = (int(attempted // self.interval) + 1) * self.interval if attempted else now
         else:
             regular = attempted + self.interval
+        # Keep the unrestricted interval for full-audit retries, including weekends.
+        full_retry = regular
+        if self.workdays_only:
+            regular = next_workday_export(regular, now)
         if not self.daily_full:
             return regular, None, False
         local = datetime.fromtimestamp(now, ZoneInfo('Europe/Moscow'))
@@ -516,7 +536,7 @@ class AccountingExporter:
         if due:
             # At 05:00 the full audit takes precedence, even after a manual delta.
             # A failed attempt retries at the next normal slot, not every ten seconds.
-            full_at = deadline if attempted < deadline else regular
+            full_at = deadline if attempted < deadline else full_retry
             return min(regular, full_at), full_at, True
         full_at = (slot + timedelta(days=1)).timestamp()
         return min(regular, full_at), full_at, False
@@ -613,7 +633,7 @@ class AccountingExporter:
             run['files'] = list(FILES) if run['kind'] == 'both' else [run['kind'] + '.xml']
             run['filenames'] = {name: self._path(run, name).name for name in run['files']}
         return dict(kind=self.kind, enabled=self.enabled, running=self.running(), folder=str(self.folder), interval_seconds=self.interval,
-            next_run_at=datetime.fromtimestamp(next_at, timezone.utc).isoformat() if state['attempted'] else None,
+            next_run_at=datetime.fromtimestamp(next_at, timezone.utc).isoformat() if state['attempted'] or self.workdays_only else None,
             next_full_run_at=datetime.fromtimestamp(full_at, timezone.utc).isoformat() if full_at is not None else None,
             error=state['error'], runs=runs)
 
@@ -701,9 +721,9 @@ class AccountingExchange:
         interval = options.pop('interval', None)
         self.streams = {
             'inventory': AccountingExporter(store_getter, service_getter, folder, organizations, groups,
-                                            kind='inventory', interval=interval or 1200, aligned=True, daily_full=True, **options),
+                                            kind='inventory', interval=interval or 1200, aligned=True, daily_full=True, workdays_only=True, **options),
             'scans': AccountingExporter(store_getter, service_getter, Path(folder) / 'scans', organizations, groups,
-                                        kind='scans', interval=interval or 600, aligned=True, **options),
+                                        kind='scans', interval=interval or 600, aligned=True, workdays_only=True, **options),
         }
 
     def start(self):
