@@ -116,7 +116,11 @@ async def test_result_errors_gtd_mismatch_and_quantity_shortage_are_rejected(sto
 @pytest.mark.asyncio
 async def test_shared_accounting_number_lists_each_ready_unshipped_task_across_imports(store,svc):
     first,doc1=imported(store,1,'SHARED')
-    second,doc2=imported(store,2,'SHARED')
+    task = row(invoice=2, number='TASK2')
+    result = import_bulk(store, excel(task), gtd_book(['SHARED',10,200,'DT-1',*task[-2:]]))
+    second,doc2=result['report_url'].split('/')[-1],result['results'][0]['document_id']
+    with store.connection(True) as db:
+        db.execute("UPDATE warehouse_documents SET date='2026-12-01' WHERE id=?", (doc2,))
     other,doc3=imported(store,3,'UNRELATED')
     await finish(store,svc,doc1)
     await finish(store,svc,doc3)
@@ -129,7 +133,8 @@ async def test_shared_accounting_number_lists_each_ready_unshipped_task_across_i
     assert {row[1] for row in queue(store,first)}=={'TASK1','TASK2','TASK3'}
     shipped=store.get(doc2)
     store.set_shipped(doc2,shipped['version'],shipped['revision'],True)
-    assert {row[1] for row in queue(store,other)}=={'TASK1','TASK3'}
+    # A partially shipped shared invoice cannot safely be regenerated as a whole.
+    assert {line[1] for line in queue(store,other)}=={'TASK3'}
 
 
 @pytest.mark.asyncio

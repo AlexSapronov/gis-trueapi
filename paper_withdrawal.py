@@ -69,6 +69,9 @@ def accounting_links(db, doc):
         return []
     if (item.get('org_inn'),item.get('recipient_inn')) != (doc['org_inn'],doc['recipient_inn']):
         raise WarehouseError('ИНН сторон бухгалтерской накладной изменились. Повторите загрузку.',409)
+    from shipment_binding import closed_numbers, conflicts
+    if not doc.get('shipped_at') and conflicts(item, closed_numbers(db)):
+        raise WarehouseError('Бухгалтерский номер уже использован другой отгрузкой',409)
     return item.get('accounting_links') or []
 
 
@@ -131,6 +134,9 @@ def refresh_accounting_links(doc, links, rows):
 
 
 def save_accounting_revision(db, doc, links, source):
+    from shipment_binding import closed_numbers, conflicts
+    if doc.get('shipped_at') or conflicts(dict(doc, accounting_links=links), closed_numbers(db)):
+        raise WarehouseError('Нельзя изменить реквизиты отгруженного УПД',409)
     # Append an immutable report; the original import stays available for audit.
     item = dict(document_id=doc['id'], number=doc['number'], org_inn=doc['org_inn'],
                 recipient_inn=doc['recipient_inn'], invoice_id=doc.get('invoice_id'),
@@ -539,7 +545,7 @@ class PaperWithdrawals:
         if (doc['version'],doc['revision']) != (version,revision):
             raise WarehouseError('Накладная изменилась. Обновите реквизиты.',409)
         job = latest(db,document_id)
-        if doc['kind'] != 'shipment' or doc.get('archived_at') or stage(doc) != 'packing_ready' or (doc.get('marking_policy') or {}).get('action') != 'withdraw' or (job and job['state'] in (*LOCKED,'done')):
+        if doc['kind'] != 'shipment' or doc.get('shipped_at') or doc.get('archived_at') or stage(doc) != 'packing_ready' or (doc.get('marking_policy') or {}).get('action') != 'withdraw' or (job and job['state'] in (*LOCKED,'done')):
             raise WarehouseError('Реквизиты этой накладной сейчас нельзя изменить',409)
         links = accounting_links(db,doc)
         check_link_structure(doc,links)
@@ -577,6 +583,8 @@ class PaperWithdrawals:
                             source_document_date=x.get('source_document_date',x.get('document_date')),
                             number=number,document_date=document_date.isoformat(),
                             rub_unit_price=values[str(x['good_id'])]) for x in links]
+            if any(x['number'] != number or x.get('document_date') != document_date.isoformat() for x in links):
+                db.execute('UPDATE warehouse_documents SET revision=revision+1 WHERE id=?',(document_id,))
             save_accounting_revision(db,doc,updated,'admin_manual_rub')
         return self.view(document_id)
 

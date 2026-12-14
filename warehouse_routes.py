@@ -656,6 +656,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
         content = await file.read(MAX_XML_SIZE + 1)
         store = store_getter()
         doc = document_for_xml((await run_local(store.get, document_id)), force_without_invoice)
+        from shipment_binding import check_single_xml
+        await run_local(check_single_xml, store, doc, content)
         aliases = await run_local(store.upd_aliases, doc['org_inn'])
         info = await run_local(inspect_xml, content, doc, aliases)
         upload_id = (await run_local(store.upd_create, doc, content, force_without_invoice))
@@ -666,6 +668,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
         store = store_getter()
         upload, doc = (await run_local(store.upd_get, document_id, upload_id))
         doc = document_for_xml(doc, bool(upload['force_without_invoice']))
+        from shipment_binding import check_single_xml
+        await run_local(check_single_xml, store, doc, upload['source'])
         from upd_prepare import prepare_output
         result, output, filename, aliases, _ = await prepare_output(service_getter(), upload['source'], doc,
             body.mapping, body.fill_gtd, body.save_links, body.withdrawal_reason)
@@ -677,6 +681,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def download_upd(document_id: str, upload_id: str):
         upload, doc = store_getter().upd_get(document_id, upload_id)
         doc = document_for_xml(doc, bool(upload['force_without_invoice']))
+        from shipment_binding import check_single_xml
+        check_single_xml(store_getter(), doc, upload['source'])
         check_upd_document(doc)
         if upload['output'] is None:
             raise WarehouseError('Сначала подготовьте XML', 409)

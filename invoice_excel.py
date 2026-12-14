@@ -26,7 +26,7 @@ def link_key(link):
 
 def document_codes(doc, links):
     """Replay the checked FIFO (including split order), without dividing any KI."""
-    if (doc.get('deleted_at') or doc.get('archived_at') or stage(doc) != 'packing_ready'):
+    if (doc.get('deleted_at') or doc.get('shipped_at') or doc.get('archived_at') or stage(doc) != 'packing_ready'):
         raise WarehouseError('Складское задание не в статусе «Можно паковать»')
     if not links or Counter(map(link_key, links)) != Counter(map(link_key, doc['gtd_rows'])):
         raise WarehouseError('Связи бухгалтерских накладных не соответствуют актуальной разбивке ГТД')
@@ -87,6 +87,8 @@ def saved_pools(store):
     # The latest accounting import is authoritative, including an explicit
     # removal. Only unchanged warehouse-only imports may be skipped.
     with store.connection() as db:
+        from shipment_binding import closed_numbers, conflicts
+        closed = closed_numbers(db)
         latest = latest_accounting_items(db)
         for document_id, item in latest.items():
             links = item.get('accounting_links') or []
@@ -95,6 +97,8 @@ def saved_pools(store):
                 doc = store._snapshot(db, document_id, include_deleted=True)
                 if (doc['org_inn'], doc['recipient_inn']) != (item.get('org_inn'), item.get('recipient_inn')):
                     raise WarehouseError('ИНН сторон изменились; повторите загрузку бухгалтерских накладных')
+                if conflicts(item,closed):
+                    raise WarehouseError('Номер УПД уже использован для отгрузки')
                 planned = document_codes(doc, links)
                 for key, values in planned.items():
                     pools[key].extend(values)

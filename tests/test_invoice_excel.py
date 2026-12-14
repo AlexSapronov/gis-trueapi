@@ -96,8 +96,9 @@ async def test_second_upload_fills_newly_ready_invoice_and_refreshes_problems(st
 @pytest.mark.asyncio
 async def test_invoice_across_two_tasks_is_never_partially_filled(store, svc):
     a, first = imported(store)
-    b, second = imported(store, 2)
     values = first.copy(); values[2] = 200
+    # The full shared invoice covers both assignments, including the first 100 already reserved.
+    b = import_bulk(store, excel(row(invoice=2)), gtd_book(values[:6]))['results'][0]['document_id']
     await ready(store, svc, a)
     rows, problems = table(enrich_invoices(store, source(values)))
     assert len(rows) == 2 and rows[1][-1] is None and len(problems) == 2
