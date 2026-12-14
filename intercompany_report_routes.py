@@ -2,13 +2,14 @@
 from datetime import date, datetime
 from urllib.parse import quote
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse, Response
 
 from admin_auth import authorized
 from buildinfo import get_build_id
 from config import settings
-from intercompany_report import build_report, export_report
+from intercompany_report import build_report, export_report, export_uploaded_report
+from warehouse_excel import MAX_FILE_SIZE
 from organizations import registry
 from warehouse_status import MOSCOW
 from warehouse_store import WarehouseError
@@ -26,6 +27,9 @@ def install_intercompany_report(app, store_getter, templates):
     def page(request: Request, org_inn: str = '', start: date | None = None, end: date | None = None):
         if not authorized(request, settings.admin_key):
             return RedirectResponse('/admin', status_code=303)
+        return render(request, org_inn, start, end)
+
+    def render(request, org_inn='', start=None, end=None, upload_error=''):
         today = datetime.now(MOSCOW).date()
         report, error = None, ''
         if org_inn or start or end:
@@ -36,7 +40,7 @@ def install_intercompany_report(app, store_getter, templates):
         return templates.TemplateResponse(request=request, name='intercompany_report.html',
             context={'build_id': get_build_id(), 'organizations': registry.all(), 'org_inn': org_inn,
                      'start': start or today.replace(day=1), 'end': end or today,
-                     'report': report, 'error': error}, headers={'Cache-Control': 'no-store'})
+                     'upload_error': upload_error, 'report': report, 'error': error}, headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/admin/intercompany-report.xlsx')
     def download(request: Request, org_inn: str, start: date, end: date):
@@ -47,7 +51,22 @@ def install_intercompany_report(app, store_getter, templates):
         except WarehouseError as exc:
             raise HTTPException(exc.status, exc.message) from exc
         name = f'Межфирменные продажи_{org_inn}_{start}_{end}.xlsx'
-        return Response(export_report(report, org_inn, start, end),
+        return attachment(export_report(report, org_inn, start, end), name)
+
+    @app.post('/api/admin/intercompany-report.xlsx')
+    def upload(request: Request, file: UploadFile, gtd_file: UploadFile):
+        if not authorized(request, settings.admin_key):
+            raise HTTPException(403, 'Доступ запрещён')
+        try:
+            data, incomplete = export_uploaded_report(
+                file.file.read(MAX_FILE_SIZE + 1), gtd_file.file.read(MAX_FILE_SIZE + 1))
+        except WarehouseError as exc:
+            return render(request, upload_error=exc.message)
+        suffix = '_НЕПОЛНЫЙ' if incomplete else ''
+        return attachment(data, f'Межфирменные продажи{suffix}.xlsx')
+
+    def attachment(data, name):
+        return Response(data,
             media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name),
                      'Cache-Control': 'no-store'})
