@@ -29,7 +29,7 @@ def install_intercompany_report(app, store_getter, templates):
             return RedirectResponse('/admin', status_code=303)
         return render(request, org_inn, start, end)
 
-    def render(request, org_inn='', start=None, end=None, upload_error=''):
+    def render(request, org_inn='', start=None, end=None):
         today = datetime.now(MOSCOW).date()
         report, error = None, ''
         if org_inn or start or end:
@@ -40,7 +40,7 @@ def install_intercompany_report(app, store_getter, templates):
         return templates.TemplateResponse(request=request, name='intercompany_report.html',
             context={'build_id': get_build_id(), 'organizations': registry.all(), 'org_inn': org_inn,
                      'start': start or today.replace(day=1), 'end': end or today,
-                     'upload_error': upload_error, 'report': report, 'error': error}, headers={'Cache-Control': 'no-store'})
+                     'report': report, 'error': error}, headers={'Cache-Control': 'no-store'})
 
     @app.get('/api/admin/intercompany-report.xlsx')
     def download(request: Request, org_inn: str, start: date, end: date):
@@ -61,7 +61,7 @@ def install_intercompany_report(app, store_getter, templates):
             data, incomplete = export_uploaded_report(
                 file.file.read(MAX_FILE_SIZE + 1), gtd_file.file.read(MAX_FILE_SIZE + 1))
         except WarehouseError as exc:
-            return render(request, upload_error=exc.message)
+            raise HTTPException(exc.status, exc.message) from exc
         suffix = '_НЕПОЛНЫЙ' if incomplete else ''
         return attachment(data, f'Межфирменные продажи{suffix}.xlsx')
 
