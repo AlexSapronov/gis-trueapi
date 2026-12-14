@@ -13,6 +13,7 @@ def build_report(store, org_inn: str, start: date, end: date):
         raise WarehouseError('Дата начала не может быть позже даты окончания')
     totals, daily, detail, problems = Counter(), Counter(), [], []
     included = set()
+    marked_documents = 0
     # shipped_at is written in UTC; use the business day in Moscow (UTC+3).
     # All data is read in a single transaction, not from scans or bulk import history.
     with store.connection() as db:
@@ -30,10 +31,14 @@ def build_report(store, org_inn: str, start: date, end: date):
                 SELECT good_id,gtin,pn,quantity FROM warehouse_shipment_items
                 WHERE document_id=? ORDER BY good_id,gtin
             """, (doc['id'],)))
+            if items and not any(item['gtin'] for item in items):
+                continue
+            if items:
+                marked_documents += 1
             allocations = defaultdict(list)
             for row in db.execute("""
                 SELECT good_id,gtin,quantity,declaration FROM warehouse_gtd_rows
-                WHERE document_id=? ORDER BY position
+                WHERE document_id=? AND gtin<>'' ORDER BY position
             """, (doc['id'],)):
                 allocations[(row['good_id'], row['gtin'])].append(row)
             def problem(pn, good_id, qty, message):
@@ -42,13 +47,13 @@ def build_report(store, org_inn: str, start: date, end: date):
             if not items:
                 problem('', '', None, 'Не сохранён исходный состав накладной (PN/GoodId)')
             for item in items:
+                if not item['gtin']:
+                    continue
                 pn, qty = item['pn'], item['quantity']
                 key = (item['good_id'], item['gtin'])
                 rows = allocations.pop(key, [])
                 if not pn.strip():
                     problem(pn, key[0], qty, 'Отсутствует PN')
-                elif not key[1]:
-                    problem(pn, key[0], qty, 'Для немаркируемой позиции ГТД в складской базе не сохраняется')
                 elif doc['gtd_state'] != 'ready' or not rows:
                     problem(pn, key[0], qty, 'Нет подтверждённой разбивки по ГТД')
                 elif (qty <= 0 or any(r['quantity'] <= 0 or not r['declaration'].strip() for r in rows)
@@ -57,31 +62,31 @@ def build_report(store, org_inn: str, start: date, end: date):
                 else:
                     for row in rows:
                         declaration, amount = row['declaration'], row['quantity']
-                        totals[pn, declaration] += amount
-                        daily[doc['shipped_date'], pn, declaration] += amount
+                        totals[pn, declaration, key[0]] += amount
+                        daily[doc['shipped_date'], pn, declaration, key[0]] += amount
                         detail.append([doc['shipped_date'], doc['number'], doc['recipient_inn'],
                                        pn, amount, declaration, key[0], doc['shipped_time']])
                     included.add(doc['id'])
             for (good_id, _), rows in allocations.items():
                 problem('', good_id, sum(r['quantity'] for r in rows), 'ГТД без соответствующей исходной позиции')
-    return {'rows': [[pn, qty, declaration] for (pn, declaration), qty in sorted(totals.items())],
-            'daily': [[pn, qty, declaration, day] for (day, pn, declaration), qty in sorted(daily.items())],
-            'detail': detail, 'problems': problems, 'documents': len(documents),
+    return {'rows': [[pn, qty, declaration, good] for (pn, declaration, good), qty in sorted(totals.items())],
+            'daily': [[pn, qty, declaration, day, good] for (day, pn, declaration, good), qty in sorted(daily.items())],
+            'detail': detail, 'problems': problems, 'documents': marked_documents,
             'included_documents': len(included), 'quantity': sum(totals.values())}
 
 
 def export_report(report, org_inn, start, end):
     sheets = [
-        ('Сводная', ['PN', 'Количество, шт.', 'ГТД'], report['rows'], [48, 20, 38]),
-        ('Сводная по дням', ['PN', 'Количество, шт.', 'ГТД', 'Дата отметки (МСК)'],
-         report['daily'], [48, 20, 38, 24]),
+        ('Сводная', ['PN', 'Количество, шт.', 'ГТД', 'GoodId'], report['rows'], [48, 20, 38, 18]),
+        ('Сводная по дням', ['PN', 'Количество, шт.', 'ГТД', 'Дата отметки (МСК)', 'GoodId'],
+         report['daily'], [48, 20, 38, 24, 18]),
         ('Отгрузки', ['Дата отметки (МСК)', 'Накладная', 'ИНН получателя', 'PN', 'Количество, шт.', 'ГТД', 'GoodId', 'Дата и время отметки (МСК)'],
          report['detail'], [24, 24, 22, 48, 20, 38, 18, 32]),
         ('Проблемы', ['Дата отметки (МСК)', 'Накладная', 'ИНН получателя', 'PN', 'GoodId', 'Количество, шт.', 'Причина', 'Дата и время отметки (МСК)'],
          report['problems'], [24, 24, 22, 48, 18, 20, 95, 32]),
         ('Параметры', ['Параметр', 'Значение'],
          [['ИНН отправителя', org_inn], ['Начало (МСК)', start.isoformat()],
-          ['Конец (МСК)', end.isoformat()], ['Накладных в периоде', report['documents']],
+          ['Конец (МСК)', end.isoformat()], ['Накладных с маркировкой', report['documents']],
           ['Накладных с данными в сводной', report['included_documents']],
           ['Строк с проблемами', len(report['problems'])],
           ['Итого в сводной, шт.', report['quantity']],
@@ -127,25 +132,28 @@ def export_uploaded_report(content, gtd_content):
 
     groups = parse_bulk(content)
     source, accounting = defaultdict(list), defaultdict(list)
+    marked_invoices = set()
     for group in groups:
         if group['errors']:
             raise WarehouseError(f"InvoiceId {group['invoice_id']}: {group['errors'][0]}")
         for item in group['lines']:
+            # parse_bulk only retains a GTIN for validated «Да» rows.
+            if not item['gtin']:
+                continue
+            marked_invoices.add(group['invoice_id'])
             key = group['org_inn'], group['recipient_inn'], item['good_id']
             source[key].append((group, item))
-    for row in parse_gtd_file(gtd_content):
+    for row in parse_gtd_file(gtd_content, allowed_keys=source.keys()):
         accounting[row['from_inn'], row['to_inn'], row['good_id']].append(row)
 
     totals, daily, detail, problems = Counter(), Counter(), [], []
-    for key in sorted(source.keys() | accounting.keys()):
-        items, rows = source.get(key, []), accounting.get(key, [])
+    for key in sorted(source):
+        items, rows = source[key], accounting.get(key, [])
         expected = sum(item['quantity'] for _, item in items)
         actual = sum(row['quantity'] for row in rows)
         names = {item['pn'] for _, item in items}
         reason = ''
-        if not items:
-            reason = 'Нет позиции в списке для сканирования'
-        elif not rows:
+        if not rows:
             reason = 'Нет позиции в бухгалтерских накладных'
         elif expected != actual:
             reason = 'Расхождение количества'
@@ -162,18 +170,18 @@ def export_uploaded_report(content, gtd_content):
         for row in rows:
             amount, declaration = row['quantity'], row['declaration']
             day = row.get('document_date', '')
-            totals[sender, pn, declaration] += amount
-            daily[sender, day, pn, declaration] += amount
+            totals[sender, pn, declaration, good_id] += amount
+            daily[sender, day, pn, declaration, good_id] += amount
             detail.append([row['number'], sender, recipient, pn, amount, declaration,
                            good_id, day, row['source_sheet'], row['source_row']])
 
     return _workbook([
-        ('Сводная', ['PN', 'Количество, шт.', 'ГТД', 'ИНН отправителя'],
-         [[pn, qty, decl, sender] for (sender, pn, decl), qty in sorted(totals.items())],
-         [48, 20, 38, 22]),
-        ('Сводная по дням', ['PN', 'Количество, шт.', 'ГТД', 'Дата бух. накладной', 'ИНН отправителя'],
-         [[pn, qty, decl, day, sender] for (sender, day, pn, decl), qty in sorted(daily.items())],
-         [48, 20, 38, 25, 22]),
+        ('Сводная', ['PN', 'Количество, шт.', 'ГТД', 'ИНН отправителя', 'GoodId'],
+         [[pn, qty, decl, sender, good] for (sender, pn, decl, good), qty in sorted(totals.items())],
+         [48, 20, 38, 22, 18]),
+        ('Сводная по дням', ['PN', 'Количество, шт.', 'ГТД', 'Дата бух. накладной', 'ИНН отправителя', 'GoodId'],
+         [[pn, qty, decl, day, sender, good] for (sender, day, pn, decl, good), qty in sorted(daily.items())],
+         [48, 20, 38, 25, 22, 18]),
         ('Отгрузки', ['Бух. накладная', 'ИНН отправителя', 'ИНН получателя', 'PN',
                       'Количество, шт.', 'ГТД', 'GoodId', 'Дата бух. накладной',
                       'Лист бух. файла', 'Строка'], detail, [24, 22, 22, 48, 20, 38, 18, 25, 24, 12]),
@@ -181,8 +189,8 @@ def export_uploaded_report(content, gtd_content):
                       'Причина исключения', 'Накладные', 'Бух. накладные'],
          problems, [22, 22, 18, 18, 24, 48, 42, 42]),
         ('Параметры', ['Параметр', 'Значение'],
-         [['Полнота', 'Неполный отчёт — см. лист «Проблемы»' if problems else 'Количество совпадает'],
-          ['Накладных в списке', len(groups)], ['Групп с расхождениями', len(problems)],
+         [['Полнота', 'Неполный отчёт — см. лист «Проблемы»' if problems else ('Количество совпадает' if source else 'Нет маркируемых позиций')],
+          ['Накладных с маркировкой', len(marked_invoices)], ['Групп с расхождениями', len(problems)],
           ['Итого в сводной, шт.', sum(totals.values())],
           ['Источник ГТД и количества', 'Declaration и Amount одной строки бухгалтерской накладной'],
           ['Дата', 'Пусто, если дата бух. накладной отсутствует или не распознана']],

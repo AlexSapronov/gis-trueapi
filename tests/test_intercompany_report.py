@@ -43,7 +43,7 @@ def test_period_sender_grouping_and_exclusions(store):
     seed(store, 'samples', mode='samples')
     seed(store, 'deleted', deleted='2026-12-02')
     result = build_report(store, '111', DAY, DAY)
-    assert result['rows'] == [['000PN', 120, 'DT1'], ['000PN', 80, 'DT2']]
+    assert result['rows'] == [['000PN', 120, 'DT1', '1'], ['000PN', 80, 'DT2', '1']]
     assert result['documents'] == 2 and result['quantity'] == 200
     assert {row[1] for row in result['detail']} == {'a','b'}
     assert not result['problems']
@@ -58,10 +58,10 @@ def test_daily_summary_and_exact_mark_timestamp(store):
     seed(store, 'c', shipped='2026-12-01T21:00:00+00:00')
     end = date(2026, 12, 2)
     report = build_report(store, '111', DAY, end)
-    assert report['rows'] == [['000PN', 180, 'DT1'], ['000PN', 120, 'DT2']]
+    assert report['rows'] == [['000PN', 180, 'DT1', '1'], ['000PN', 120, 'DT2', '1']]
     assert report['daily'] == [
-        ['000PN', 120, 'DT1', '2026-12-01'], ['000PN', 80, 'DT2', '2026-12-01'],
-        ['000PN', 60, 'DT1', '2026-12-02'], ['000PN', 40, 'DT2', '2026-12-02']]
+        ['000PN', 120, 'DT1', '2026-12-01', '1'], ['000PN', 80, 'DT2', '2026-12-01', '1'],
+        ['000PN', 60, 'DT1', '2026-12-02', '1'], ['000PN', 40, 'DT2', '2026-12-02', '1']]
     wb = openpyxl.load_workbook(io.BytesIO(export_report(report, '111', DAY, end)))
     assert wb['Сводная по дням']['D2'].value == datetime(2026, 12, 1)
     assert wb['Сводная по дням']['D4'].value == datetime(2026, 12, 2)
@@ -77,14 +77,14 @@ def test_missing_or_mismatched_gtd_is_not_guessed(store):
     seed(store, 'legacy', items=[], rows=[])
     seed(store, 'ok', items=[('4','gtin','=literal',3)], rows=[('4','gtin',3,'001/02')])
     report = build_report(store, '111', DAY, DAY)
-    assert report['rows'] == [['=literal', 3, '001/02']]
-    assert report['documents'] == 3 and report['included_documents'] == 1
-    assert len(report['problems']) == 4
+    assert report['rows'] == [['=literal', 3, '001/02', '4']]
+    assert report['documents'] == 2 and report['included_documents'] == 1
+    assert len(report['problems']) == 3
     workbook = openpyxl.load_workbook(io.BytesIO(export_report(report, '111', DAY, DAY)))
-    assert list(workbook['Сводная'].values) == [('PN','Количество, шт.','ГТД'), ('=literal',3,'001/02')]
+    assert list(workbook['Сводная'].values) == [('PN','Количество, шт.','ГТД','GoodId'), ('=literal',3,'001/02','4')]
     assert workbook['Сводная']['A2'].data_type == 's'
     assert workbook['Сводная']['C2'].data_type == 's'
-    assert workbook['Проблемы'].max_row == 5
+    assert workbook['Проблемы'].max_row == 4
 
 
 def test_admin_report_requires_authentication(monkeypatch):
@@ -109,8 +109,8 @@ def test_upload_preserves_accounting_rows(monkeypatch, reverse):
     page = client.get('/admin/intercompany-report')
     assert '/static/intercompany-report.js' in page.text and 'name="gtd_file"' in page.text
     headers = {'X-Admin-Request': '1'}
-    a = row(quantity=30, gtin='', flag='Нет')
-    b = row(invoice=2, quantity=70, gtin='', flag='Нет')
+    a = row(quantity=30)
+    b = row(invoice=2, quantity=70)
     c = row(invoice=3, org='333')
     gtd = make_xlsx({'ГТД': [
         ['Number', 'GoodId', 'Amount', 'Declaration', 'FromINN', 'ToINN', 'Date'],
@@ -123,7 +123,7 @@ def test_upload_preserves_accounting_rows(monkeypatch, reverse):
     assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
     book = openpyxl.load_workbook(io.BytesIO(response.content))
     assert sorted(list(book['Сводная'].values)[1:]) == sorted([
-        ('PN', 50, '001', a[7]), ('PN', 50, '002', a[7]), ('PN', 100, '001', '333')])
+        ('PN', 50, '001', a[7], '10'), ('PN', 50, '002', a[7], '10'), ('PN', 100, '001', '333', '10')])
     headings, *details = book['Отгрузки'].values
     assert 'InvoiceId' not in headings and 'Накладная' not in headings
     assert len(details) == 3
@@ -145,5 +145,41 @@ def test_uploaded_discrepancies_excluded_by_party_and_good():
         gtd_row(a, 99), gtd_row(row(good=11, recipient='other')), gtd_row(c)))
     assert incomplete
     book = openpyxl.load_workbook(io.BytesIO(data))
-    assert book['Проблемы'].max_row == 4
-    assert list(book['Сводная'].values)[1:] == [('PN', 100, 'DECL-3-12', a[7])]
+    assert book['Проблемы'].max_row == 3
+    assert list(book['Сводная'].values)[1:] == [('PN', 100, 'DECL-3-12', a[7], '12')]
+
+
+def test_marked_only_with_same_pn_and_declaration():
+    from test_shipment_bulk import excel, row, gtd_row, gtd_book
+    from intercompany_report import export_uploaded_report
+
+    a, b = row(), row(good=22, quantity=40)
+    plain = row(good=33, gtin='', flag='Нет')
+    unknown = row(invoice=2, good=44, flag='??')
+    extra = row(invoice=3, good=55)
+    ignored = gtd_row(plain)
+    ignored[3] = None
+    data, incomplete = export_uploaded_report(excel(a,b,plain,unknown), gtd_book(
+        gtd_row(a, declaration='DT'), gtd_row(b, declaration='DT'), ignored,
+        gtd_row(unknown), gtd_row(extra), gtd_row(row(recipient='other'))))
+    book = openpyxl.load_workbook(io.BytesIO(data))
+    assert not incomplete
+    assert list(book['Сводная'].values)[1:] == [
+        ('PN',100,'DT',a[7],'10'), ('PN',40,'DT',a[7],'22')]
+    assert book['Сводная по дням'].max_row == book['Отгрузки'].max_row == 3
+    assert book['Проблемы'].max_row == 1
+    assert dict(book['Параметры'].values)['Накладных с маркировкой'] == 1
+
+
+def test_plain_only_does_not_create_problems(store):
+    from test_shipment_bulk import excel, row, gtd_row, gtd_book
+    from intercompany_report import export_uploaded_report
+
+    plain = row(gtin='', flag='Нет')
+    data, incomplete = export_uploaded_report(excel(plain), gtd_book(gtd_row(plain)))
+    assert not incomplete
+    book = openpyxl.load_workbook(io.BytesIO(data))
+    assert all(sheet.max_row == 1 for sheet in book.worksheets[:4])
+    seed(store, 'plain', items=[('1','','PN',100)], rows=[])
+    report = build_report(store, '111', DAY, DAY)
+    assert not report['problems'] and not report['documents'] and not report['quantity']

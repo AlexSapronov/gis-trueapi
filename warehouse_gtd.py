@@ -68,7 +68,7 @@ def withdrawal_metadata(cells, epoch):
     return result
 
 
-def parse_gtd_file(content: bytes) -> list[dict]:
+def parse_gtd_file(content: bytes, *, allowed_keys=None) -> list[dict]:
     if not content or len(content) > MAX_FILE_SIZE:
         raise WarehouseError('Файл разбивки ГТД должен быть XLSX размером до 10 МБ')
     try:
@@ -81,6 +81,7 @@ def parse_gtd_file(content: bytes) -> list[dict]:
     except Exception as exc:
         raise WarehouseError('Не удалось прочитать XLSX с разбивкой ГТД') from exc
     result = []
+    filtered = False
     try:
         for sheet in book:
             header_row = None
@@ -99,6 +100,11 @@ def parse_gtd_file(content: bytes) -> list[dict]:
                 if all(cell.value is None for cell in cells.values()):
                     continue
                 try:
+                    if allowed_keys is not None:
+                        key = tuple(identifier(cells[k].value, k) for k in ('FromINN','ToINN','GoodId'))
+                        if key not in allowed_keys:
+                            filtered = True
+                            continue
                     if any(cells[key].data_type == 'f' for key in REQUIRED):
                         raise ValueError('Формулы в ключевых полях не поддерживаются')
                     invoice_number = str(cells['Number'].value or '').strip() if 'Number' in cells else ''
@@ -113,7 +119,7 @@ def parse_gtd_file(content: bytes) -> list[dict]:
                                         **withdrawal_metadata(cells,book.epoch)))
                 except (ValueError, WarehouseError) as exc:
                     raise WarehouseError(f'Разбивка ГТД, лист «{sheet.title}», строка {number}: {exc}') from exc
-        if not result:
+        if not result and not filtered:
             raise WarehouseError('Не найдены столбцы FromINN, ToINN, GoodId, Amount и Declaration')
         return result
     finally:
