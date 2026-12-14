@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/static/admin.css?v={{ build_id }}">
 <script src="/static/theme.js?v={{ build_id }}"></script>
 <script defer src="/static/admin-nav.js?v={{ build_id }}"></script>
+<script defer src="/static/intercompany-report.js?v={{ build_id }}"></script>
 </head>
 <body class="warehouse-page" data-admin="true">
 <header class="wh-header"><div><span class="wh-eyebrow">Честный ЗНАК · Администрирование</span><h1>Межфирменные продажи</h1></div><button id="theme-btn" class="icon-btn" type="button" aria-label="Тема">☾</button></header>
@@ -16,12 +17,13 @@
 <div class="admin-content"><section class="wh-card">
 <h2>Сводная по двум файлам</h2>
 <p>Загрузите выгрузки за один и тот же период. Задания на сканирование не создаются. Отметка «Отгружено» не требуется.</p>
-<form action="/api/admin/intercompany-report.xlsx" method="post" enctype="multipart/form-data">
+<form id="report-upload" action="/api/admin/intercompany-report.xlsx" method="post" enctype="multipart/form-data">
 <p><label>1. Список накладных для сканирования <input type="file" name="file" accept=".xlsx" required></label></p>
 <p><label>2. Список бухгалтерских накладных с ГТД <input type="file" name="gtd_file" accept=".xlsx" required></label></p>
-<button class="btn primary" type="submit">Скачать Excel</button>
+<button class="btn primary" type="submit" disabled>Скачать Excel</button>
 </form>
-{% if upload_error %}<p class="wh-bad" role="alert">{{ upload_error }}</p>{% endif %}
+<noscript>Включите JavaScript для скачивания отчёта.</noscript>
+<p id="report-error" class="wh-bad" role="alert" hidden></p>
 <p>XLSX до 10 МБ каждый. Сводная по PN и ГТД формируется отдельно для каждого отправителя.
 ГТД и количество берутся из одной строки бухгалтерской накладной без распределения.
 Список для сканирования используется для определения PN и сверки количества по ИНН сторон и GoodId, включая немаркируемые товары.

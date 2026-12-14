@@ -105,7 +105,10 @@ def test_upload_preserves_accounting_rows(monkeypatch, reverse):
     monkeypatch.setattr(main.settings, 'admin_key', 'test-key')
     client = TestClient(main.app)
     path = '/api/admin/intercompany-report.xlsx'
-    headers = {'X-Admin-Key': 'test-key'}
+    assert client.post('/api/admin/session', json={'key': 'test-key'}).status_code == 200
+    page = client.get('/admin/intercompany-report')
+    assert '/static/intercompany-report.js' in page.text and 'name="gtd_file"' in page.text
+    headers = {'X-Admin-Request': '1'}
     a = row(quantity=30, gtin='', flag='Нет')
     b = row(invoice=2, quantity=70, gtin='', flag='Нет')
     c = row(invoice=3, org='333')
@@ -130,7 +133,7 @@ def test_upload_preserves_accounting_rows(monkeypatch, reverse):
     assert book['Проблемы'].max_row == 1
     files['file'] = ('bad.xlsx', b'bad')
     response = client.post(path, files=files, headers=headers)
-    assert 'Не удалось прочитать' in response.text and 'name="gtd_file"' in response.text
+    assert response.status_code == 422 and 'Не удалось прочитать' in response.json()['detail']
 
 
 def test_uploaded_discrepancies_excluded_by_party_and_good():
