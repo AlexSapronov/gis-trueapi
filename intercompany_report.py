@@ -121,7 +121,7 @@ def _workbook(sheets):
 
 
 def export_uploaded_report(content, gtd_content):
-    """Reconcile complete party/product groups before assigning accounting rows FIFO."""
+    """Use the scan list for PN and validation only. Keep accounting rows intact."""
     from shipment_bulk import parse_bulk
     from warehouse_gtd import parse_gtd_file
 
@@ -157,26 +157,15 @@ def export_uploaded_report(content, gtd_content):
                              ', '.join(dict.fromkeys(r['number'] for r in rows))])
             continue
 
-        # Exact totals and positive quantities guarantee both lists end together.
         sender, recipient, good_id = key
-        index, remaining = 0, rows[0]['quantity']
-        for group, item in items:
-            left, pn = item['quantity'], item['pn']
-            while left:
-                row = rows[index]
-                amount = min(left, remaining)
-                declaration, day = row['declaration'], row.get('document_date', '')
-                totals[sender, pn, declaration] += amount
-                daily[sender, day, pn, declaration] += amount
-                detail.append([group['number'], row['number'], sender, recipient, pn, amount,
-                               declaration, good_id, group['invoice_id'], day,
-                               row['source_sheet'], row['source_row']])
-                left -= amount
-                remaining -= amount
-                if not remaining:
-                    index += 1
-                    if index < len(rows):
-                        remaining = rows[index]['quantity']
+        pn, = names
+        for row in rows:
+            amount, declaration = row['quantity'], row['declaration']
+            day = row.get('document_date', '')
+            totals[sender, pn, declaration] += amount
+            daily[sender, day, pn, declaration] += amount
+            detail.append([row['number'], sender, recipient, pn, amount, declaration,
+                           good_id, day, row['source_sheet'], row['source_row']])
 
     return _workbook([
         ('Сводная', ['PN', 'Количество, шт.', 'ГТД', 'ИНН отправителя'],
@@ -185,9 +174,9 @@ def export_uploaded_report(content, gtd_content):
         ('Сводная по дням', ['PN', 'Количество, шт.', 'ГТД', 'Дата бух. накладной', 'ИНН отправителя'],
          [[pn, qty, decl, day, sender] for (sender, day, pn, decl), qty in sorted(daily.items())],
          [48, 20, 38, 25, 22]),
-        ('Отгрузки', ['Накладная', 'Бух. накладная', 'ИНН отправителя', 'ИНН получателя', 'PN',
-                      'Количество, шт.', 'ГТД', 'GoodId', 'InvoiceId', 'Дата бух. накладной',
-                      'Лист бух. файла', 'Строка'], detail, [24, 24, 22, 22, 48, 20, 38, 18, 18, 25, 24, 12]),
+        ('Отгрузки', ['Бух. накладная', 'ИНН отправителя', 'ИНН получателя', 'PN',
+                      'Количество, шт.', 'ГТД', 'GoodId', 'Дата бух. накладной',
+                      'Лист бух. файла', 'Строка'], detail, [24, 22, 22, 48, 20, 38, 18, 25, 24, 12]),
         ('Проблемы', ['ИНН отправителя', 'ИНН получателя', 'GoodId', 'Список, шт.', 'Бухгалтерия, шт.',
                       'Причина исключения', 'Накладные', 'Бух. накладные'],
          problems, [22, 22, 18, 18, 24, 48, 42, 42]),
@@ -195,6 +184,6 @@ def export_uploaded_report(content, gtd_content):
          [['Полнота', 'Неполный отчёт — см. лист «Проблемы»' if problems else 'Количество совпадает'],
           ['Накладных в списке', len(groups)], ['Групп с расхождениями', len(problems)],
           ['Итого в сводной, шт.', sum(totals.values())],
-          ['Распределение', 'По порядку в файлах внутри пары ИНН и GoodId'],
+          ['Источник ГТД и количества', 'Declaration и Amount одной строки бухгалтерской накладной'],
           ['Дата', 'Пусто, если дата бух. накладной отсутствует или не распознана']],
          [36, 80])]), bool(problems)

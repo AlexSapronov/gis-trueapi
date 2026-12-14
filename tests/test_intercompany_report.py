@@ -97,7 +97,8 @@ def test_admin_report_requires_authentication(monkeypatch):
     assert response.status_code == 200 and 'Межфирменные продажи' in response.text
 
 
-def test_upload_reconciles_fifo_without_warehouse(monkeypatch):
+@pytest.mark.parametrize('reverse', [False, True])
+def test_upload_preserves_accounting_rows(monkeypatch, reverse):
     from test_shipment_bulk import flarp_excel, row, gtd_row
     from warehouse_excel import make_xlsx
 
@@ -113,17 +114,19 @@ def test_upload_reconciles_fifo_without_warehouse(monkeypatch):
         ['БУХ-1', *gtd_row(a, 50, '001')[1:], '01.12.2026'],
         ['БУХ-2', *gtd_row(a, 50, '002')[1:], '02.12.2026'],
         gtd_row(c, 100, '001')]})
-    files = {'file': ('list.xlsx', flarp_excel(a, b, c)), 'gtd_file': ('acc.xlsx', gtd)}
+    files = {'file': ('list.xlsx', flarp_excel(b, a, c) if reverse else flarp_excel(a, b, c)), 'gtd_file': ('acc.xlsx', gtd)}
     assert client.post(path, files=files).status_code == 403
     response = client.post(path, files=files, headers=headers)
     assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
     book = openpyxl.load_workbook(io.BytesIO(response.content))
     assert sorted(list(book['Сводная'].values)[1:]) == sorted([
         ('PN', 50, '001', a[7]), ('PN', 50, '002', a[7]), ('PN', 100, '001', '333')])
-    details = [r for r in list(book['Отгрузки'].values)[1:] if r[2] == a[7]]
-    assert [(r[0], r[1], r[5]) for r in details] == [
-        ('INV-1', 'БУХ-1', 30), ('INV-2', 'БУХ-1', 20), ('INV-2', 'БУХ-2', 50)]
-    assert details[0][9] == datetime(2026, 12, 1)
+    headings, *details = book['Отгрузки'].values
+    assert 'InvoiceId' not in headings and 'Накладная' not in headings
+    assert len(details) == 3
+    assert [r for r in details if r[1] == a[7]] == [
+        ('БУХ-1', a[7], a[8], 'PN', 50, '001', '10', datetime(2026, 12, 1), 'ГТД', 2),
+        ('БУХ-2', a[7], a[8], 'PN', 50, '002', '10', datetime(2026, 12, 2), 'ГТД', 3)]
     assert book['Проблемы'].max_row == 1
     files['file'] = ('bad.xlsx', b'bad')
     response = client.post(path, files=files, headers=headers)
