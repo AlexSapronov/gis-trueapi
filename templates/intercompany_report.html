@@ -14,7 +14,20 @@
 <main class="wh-main"><div class="admin-layout">
 {% include '_admin_nav.html' %}
 <div class="admin-content"><section class="wh-card">
-<h2>Сводная по отгрузкам</h2>
+<h2>Сводная по двум файлам</h2>
+<p>Загрузите выгрузки за один и тот же период. Задания на сканирование не создаются. Отметка «Отгружено» не требуется.</p>
+<form action="/api/admin/intercompany-report.xlsx" method="post" enctype="multipart/form-data">
+<p><label>1. Список накладных для сканирования <input type="file" name="file" accept=".xlsx" required></label></p>
+<p><label>2. Список бухгалтерских накладных с ГТД <input type="file" name="gtd_file" accept=".xlsx" required></label></p>
+<button class="btn primary" type="submit">Скачать Excel</button>
+</form>
+{% if upload_error %}<p class="wh-bad" role="alert">{{ upload_error }}</p>{% endif %}
+<p>XLSX до 10 МБ каждый. Сводная по PN и ГТД формируется отдельно для каждого отправителя.
+ГТД и количество берутся из одной строки бухгалтерской накладной без распределения.
+Список для сканирования используется для определения PN и сверки количества по ИНН сторон и GoodId, включая немаркируемые товары.
+При расхождениях вся спорная группа попадает только на лист «Проблемы».</p>
+</section><section class="wh-card">
+<details {% if report is not none or error %}open{% endif %}><summary>Сводная по отгрузкам из базы за период</summary>
 <p>Выберите юридическое лицо-отправителя и период. Учитываются накладные с отметкой «Отгружено» по дате этой отметки (МСК, обе границы включительно). Образцы исключены.</p>
 <form action="/admin/intercompany-report" method="get">
 <label>Юридическое лицо <select name="org_inn" required>
@@ -38,4 +51,4 @@
 <div class="wh-table" tabindex="0"><table><thead><tr><th>Дата</th><th>Накладная</th><th>ИНН получателя</th><th>PN</th><th>GoodId</th><th>Количество</th><th>Причина</th></tr></thead>
 <tbody>{% for row in report.problems %}<tr>{% for cell in row %}<td>{{ cell if cell is not none else '' }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></details>{% endif %}
 {% endif %}
-</section></div></div></main></body></html>
+</details></section></div></div></main></body></html>

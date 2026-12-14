@@ -95,3 +95,52 @@ def test_admin_report_requires_authentication(monkeypatch):
     assert client.get(path).status_code == 403
     response = client.get('/admin/intercompany-report', headers={'X-Admin-Key':'test-intercompany-key'})
     assert response.status_code == 200 and 'Межфирменные продажи' in response.text
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_upload_preserves_accounting_rows(monkeypatch, reverse):
+    from test_shipment_bulk import flarp_excel, row, gtd_row
+    from warehouse_excel import make_xlsx
+
+    monkeypatch.setattr(main.settings, 'admin_key', 'test-key')
+    client = TestClient(main.app)
+    path = '/api/admin/intercompany-report.xlsx'
+    headers = {'X-Admin-Key': 'test-key'}
+    a = row(quantity=30, gtin='', flag='Нет')
+    b = row(invoice=2, quantity=70, gtin='', flag='Нет')
+    c = row(invoice=3, org='333')
+    gtd = make_xlsx({'ГТД': [
+        ['Number', 'GoodId', 'Amount', 'Declaration', 'FromINN', 'ToINN', 'Date'],
+        ['БУХ-1', *gtd_row(a, 50, '001')[1:], '01.12.2026'],
+        ['БУХ-2', *gtd_row(a, 50, '002')[1:], '02.12.2026'],
+        gtd_row(c, 100, '001')]})
+    files = {'file': ('list.xlsx', flarp_excel(b, a, c) if reverse else flarp_excel(a, b, c)), 'gtd_file': ('acc.xlsx', gtd)}
+    assert client.post(path, files=files).status_code == 403
+    response = client.post(path, files=files, headers=headers)
+    assert response.status_code == 200 and response.headers['cache-control'] == 'no-store'
+    book = openpyxl.load_workbook(io.BytesIO(response.content))
+    assert sorted(list(book['Сводная'].values)[1:]) == sorted([
+        ('PN', 50, '001', a[7]), ('PN', 50, '002', a[7]), ('PN', 100, '001', '333')])
+    headings, *details = book['Отгрузки'].values
+    assert 'InvoiceId' not in headings and 'Накладная' not in headings
+    assert len(details) == 3
+    assert [r for r in details if r[1] == a[7]] == [
+        ('БУХ-1', a[7], a[8], 'PN', 50, '001', '10', datetime(2026, 12, 1), 'ГТД', 2),
+        ('БУХ-2', a[7], a[8], 'PN', 50, '002', '10', datetime(2026, 12, 2), 'ГТД', 3)]
+    assert book['Проблемы'].max_row == 1
+    files['file'] = ('bad.xlsx', b'bad')
+    response = client.post(path, files=files, headers=headers)
+    assert 'Не удалось прочитать' in response.text and 'name="gtd_file"' in response.text
+
+
+def test_uploaded_discrepancies_excluded_by_party_and_good():
+    from test_shipment_bulk import excel, row, gtd_row, gtd_book
+    from intercompany_report import export_uploaded_report
+
+    a, b, c = row(), row(invoice=2, good=11), row(invoice=3, good=12)
+    data, incomplete = export_uploaded_report(excel(a, b, c), gtd_book(
+        gtd_row(a, 99), gtd_row(row(good=11, recipient='other')), gtd_row(c)))
+    assert incomplete
+    book = openpyxl.load_workbook(io.BytesIO(data))
+    assert book['Проблемы'].max_row == 4
+    assert list(book['Сводная'].values)[1:] == [('PN', 100, 'DECL-3-12', a[7])]
