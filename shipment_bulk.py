@@ -4,7 +4,6 @@ from __future__ import annotations
 import io
 import zipfile
 from datetime import datetime
-from collections import Counter
 from zoneinfo import ZoneInfo
 
 import openpyxl
@@ -12,7 +11,8 @@ import openpyxl
 from organizations import registry
 from warehouse_excel import MAX_FILE_SIZE, MAX_ROWS, positive_integer, shipment_gtin_cell
 from warehouse_store import WarehouseError
-from warehouse_gtd import parse_gtd_file, GtdAllocator
+from warehouse_gtd import parse_gtd_file
+from shipment_binding import ImportPlan, conflicts, signature
 
 BASE_COLUMNS = ('InvoiceId', 'GoodId', 'Наименование', 'Количество шт.',
             'Номер накладной', 'GTIN', 'Требуется маркировка')
@@ -133,13 +133,16 @@ def import_bulk(store, content, gtd_content=None, *, samples=False):
         raise WarehouseError("Для образцов бухгалтерская накладная не используется")
     groups = parse_bulk(content, samples=samples)
     gtd_rows = parse_gtd_file(gtd_content) if gtd_content else None
-    allocator = GtdAllocator(gtd_rows) if gtd_rows is not None else None
+    with store.database.atomic_import() as db:
+        return _apply_bulk(store, db, groups, gtd_rows, samples)
+
+
+def _apply_bulk(store, db, groups, gtd_rows, samples):
+    from shipment_report import latest_accounting_items
+    previous_accounting = latest_accounting_items(db) if not samples else {}
+    plan = ImportPlan(db,groups,gtd_rows,previous_accounting) if gtd_rows else None
+    allocator = plan.pool if plan else None
     report = []
-    previous_accounting = {}
-    if allocator is None and not samples:
-        from shipment_report import latest_accounting_items
-        with store.connection() as connection:
-            previous_accounting = latest_accounting_items(connection)
     for group in groups:
         base = dict(invoice_id=group['invoice_id'], number=group['number'],
                     recipient_name=group['recipient_name'], recipient_inn=group['recipient_inn'], org_inn=group['org_inn'],
@@ -175,7 +178,11 @@ def import_bulk(store, content, gtd_content=None, *, samples=False):
             if gtd_rows is None:
                 gtd = dict(state=None, rows=None, message=None)
             else:
-                gtd, taken = allocator.plan(group)
+                known = plan.document(group)
+                if known and not known['shipped_at'] and conflicts(
+                        previous_accounting.get(known['id'], {}), plan.closed):
+                    raise WarehouseError('УПД уже связан с отгруженным заданием. Нужна адресная сверка.',409)
+                gtd, taken = plan.plan(group)
             source_items = []
             source_map = {}
             for item in group['lines']:
@@ -190,26 +197,24 @@ def import_bulk(store, content, gtd_content=None, *, samples=False):
                 source_items=source_items, gtd_rows=gtd['rows'],
                 gtd_state=gtd['state'], gtd_message=gtd['message'])
             current = store.get(result['document_id']) if result.get('document_id') else None
-            accounting_metadata_only = bool(allocator and current and current.get('shipped_at')
-                and result['status']=='skipped' and gtd['state']=='ready' and current['gtd_state']=='ready'
-                and (current['org_inn'],current['recipient_inn'],current['number']) == (group['org_inn'],group['recipient_inn'],group['number'])
-                and Counter((str(x['good_id']),x['gtin'],x['pn'],x['quantity']) for x in current['shipment_items']) ==
-                    Counter((str(x['good_id']),x['gtin'],x['pn'],x['quantity']) for x in source_items)
-                and Counter((str(x['good_id']),x['gtin'],x['quantity'],x['declaration']) for x in current['gtd_rows']) ==
-                    Counter((str(x['good_id']),x['gtin'],x['quantity'],x['declaration']) for x in gtd['rows']))
             accounting_links = []
-            if allocator and (result['status'] in ('created', 'updated', 'unchanged') or accounting_metadata_only):
+            if allocator and (result['status'] in ('created', 'updated', 'unchanged')):
                 accounting_links = [dict(number=gtd_rows[i]['number'], good_id=gtd_rows[i]['good_id'],
                                          declaration=gtd_rows[i]['declaration'], quantity=quantity,
                                          **{key:gtd_rows[i][key] for key in ('from_inn','to_inn','document_date','unit_price','rub_unit_price','currency','is_return','withdrawal_error') if key in gtd_rows[i]})
                                     for i, quantity in taken]
-                allocator.commit(taken)
+                old = previous_accounting.get(result['document_id'], {}).get('accounting_links', [])
+                if result['status'] == 'unchanged' and signature(old) != signature(accounting_links):
+                    db.execute('UPDATE warehouse_documents SET revision=revision+1 WHERE id=?',
+                               (result['document_id'],))
+                if result['document_id'] not in plan.reserved and group['invoice_id'] not in plan.exact:
+                    allocator.commit(taken)
             elif allocator is None and not samples and current and result['status'] == 'unchanged':
                 from shipment_report import matching_accounting_links
                 accounting_links = matching_accounting_links(current, previous_accounting.get(current['id']))
             report.append({**base, **result, 'accounting_links': accounting_links,
                            'accounting_file_uploaded': allocator is not None,
-                           'accounting_metadata_only': accounting_metadata_only,
+                           'accounting_metadata_only': False,
                            'marking_policy': current['marking_policy'] if current else None,
                            'gtd_state': current['gtd_state'] if current else 'none',
                            'gtd_message': current['gtd_message'] if current else result.get('message', '')})
@@ -225,7 +230,8 @@ def import_bulk(store, content, gtd_content=None, *, samples=False):
     report_id = store.save_bulk_report(result)
     if allocator:
         from paper_withdrawal import backfill_legacy_accounting
-        result['accounting_refreshed'] = backfill_legacy_accounting(
-            store,allocator,{item['document_id'] for item in report if item.get('document_id')})
+        excluded = {item['document_id'] for item in report if item.get('document_id')}
+        plan.release_for_backfill(excluded)
+        result['accounting_refreshed'] = backfill_legacy_accounting(store,allocator,excluded)
     result['report_url'] = '/api/admin/warehouse/shipment-invoices/reports/' + report_id
     return result

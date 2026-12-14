@@ -265,10 +265,10 @@ async def test_accounting_metadata_reload_does_not_unship_or_reopen_checked_invo
     before=store.get(doc_id)
     report=import_bulk(store,excel(values),accounting(values,number='NEW-UPD',price=7.27))
     assert report['results'][0]['status']=='skipped'
-    assert report['results'][0]['accounting_metadata_only']
+    assert not report['results'][0]['accounting_metadata_only']
     assert store.get(doc_id)==before
     preview=backend.view(doc_id)['preview']
-    assert preview['number']=='NEW-UPD' and preview['rows'][0]['price']==727
+    assert preview['number']=='PAPER-1' and preview['rows'][0]['price']==5124
 
 
 @pytest.mark.parametrize('representation',[

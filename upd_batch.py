@@ -11,6 +11,7 @@ import zipfile
 from upd_xml import parse_xml, parties, inspect_xml, decimal, check_document
 from upd_prepare import prepare_output
 from warehouse_store import WarehouseError
+from shipment_binding import closed_numbers, conflicts
 from warehouse_status import attention_blocked
 
 
@@ -24,11 +25,21 @@ def check_source(doc):
 
 def validate_sources(store,c,selection):
     documents=[]
+    from shipment_report import latest_accounting_items
+    latest = latest_accounting_items(c)
+    closed = closed_numbers(c)
     for item in selection:
         doc=store._snapshot(c,item['document_id'],include_deleted=True)
         if [doc['version'],doc['revision']]!=[item['version'],item['revision']]:
             raise WarehouseError('Отгрузка № '+doc['number']+' изменилась. Повторите загрузку пакета.',409)
         check_source(doc)
+        binding = latest.get(doc['id'], {})
+        if conflicts(binding, closed) or any((doc['org_inn'], doc['recipient_inn'], n) in closed
+                                             for n in item.get('xml_numbers', [])):
+            raise WarehouseError('УПД уже связан с отгруженным заданием',409)
+        if binding.get('accounting_links') and not set(item.get('xml_numbers', [])) <= {
+                x.get('number') for x in binding['accounting_links']}:
+            raise WarehouseError('Изменилась связь с УПД. Загрузите пакет заново.',409)
         if item.get('policy_action') is not None and item['policy_action']!=(doc.get('marking_policy') or {}).get('action'):
             raise WarehouseError('Сценарий работы с КМ покупателя изменился. Повторите загрузку пакета.',409)
         if not set(item['scan_ids']) <= {s['id'] for s in doc['scans']}:
@@ -149,6 +160,7 @@ def analyse(store,content,manual_ids=None):
             "SELECT id FROM warehouse_documents WHERE kind='shipment' AND org_inn=? AND recipient_inn=? ORDER BY created_at,id",(seller,buyer))]
         from shipment_report import latest_accounting_items
         latest=latest_accounting_items(c)
+        closed=closed_numbers(c)
     linked=defaultdict(list)
     for doc_id,item in latest.items():
         if (item.get('accounting_links')
@@ -160,12 +172,27 @@ def analyse(store,content,manual_ids=None):
         except WarehouseError:pass
     candidates=[dict(id=d['id'],number=d['number'],date=d['date'],codes=len(d['scans'])) for d in ready]
     base=dict(number=number,seller_inn=seller,buyer_inn=buyer,candidates=candidates,selection=[],info=None)
+    number = number.strip()
+    if (seller,buyer,number) in closed:
+        if manual_ids is not None:
+            raise WarehouseError('УПД уже связан с отгруженным заданием',409)
+        return {**base,'message':'УПД уже связан с отгруженным заданием. Проверьте историю привязок.'}
     selected=[];method=''
     if manual_ids is not None:
         if not manual_ids or len(set(manual_ids))!=len(manual_ids):raise WarehouseError('Выберите отгрузки без повторов')
         by_id={d['id']:d for d in ready}
         if any(i not in by_id for i in manual_ids):raise WarehouseError('Выбранная отгрузка недоступна или ИНН сторон не совпадают',409)
-        selected=[selection(by_id[i]) for i in manual_ids];method='Выбрано вручную'
+        owners = {key for key,items in linked.items() if any(
+            x.get('number') == number for v in items for x in v['accounting_links'])}
+        if owners and owners != set(manual_ids):
+            raise WarehouseError('Выбранные задания не соответствуют связям этого УПД',409)
+        for i in manual_ids:
+            links = latest.get(i,{}).get('accounting_links',[])
+            mapped = accounting_parts(by_id[i],links) if links else None
+            if links and (not mapped or number not in mapped):
+                raise WarehouseError('Номер УПД не соответствует выбранной отгрузке',409)
+            selected.append(selection(by_id[i],mapped[number] if links else None))
+        method='Выбрано вручную'
     else:
         parts={};blocked=set()
         for doc in documents:
@@ -175,7 +202,10 @@ def analyse(store,content,manual_ids=None):
                             (str(l['good_id']),l['declaration'],l['quantity']) for l in item['accounting_links'])):
                     blocked.add(doc['number']);break
                 mapped=accounting_parts(doc,item['accounting_links'])
-                if mapped is None:continue
+                if mapped is None:
+                    if any(l.get('number')==number for l in item['accounting_links']):
+                        blocked.add(doc['number'])
+                    continue
                 if number in mapped:
                     if doc not in ready:blocked.add(doc['number'])
                     else:parts[doc['id']]=mapped[number]
@@ -200,6 +230,8 @@ def analyse(store,content,manual_ids=None):
             if len(matches)==1:selected=matches[0];method='Состав, количество и ИНН'
             elif len(matches)>1:return {**base,'message':'Несколько отгрузок с одинаковым составом. Выберите нужную.'}
             else:return {**base,'message':'Автоматическое совпадение не найдено. Выберите отгрузки и сопоставьте строки.'}
+    for source in selected:
+        source['xml_numbers'] = [number]
     docs=[d for d in ready if d['id'] in {item['document_id'] for item in selected}]
     virtual=virtual_document(docs,selected);info=inspection(content,virtual,aliases,docs)
     policy=virtual.get('marking_policy') or {}
@@ -256,7 +288,8 @@ def download_batch(store,batch_id):
         for source in item['meta']['selection']:
             if source['document_id'] in documents and [documents[source['document_id']][key] for key in ('version','revision')]!=[source[key] for key in ('version','revision')]:
                 raise WarehouseError('Версии исходной отгрузки различаются',409)
-            documents[source['document_id']]=dict(source)
+            entry = documents.setdefault(source['document_id'],dict(source,xml_numbers=[]))
+            entry['xml_numbers'].append(item['meta']['number'].strip())
         for claim in item['claims']:used[claim['document_id']].add(claim['scan_id'])
     for key,item in documents.items():item['scan_ids']=sorted(used[key])
     with store.connection(True) as c:

@@ -15,7 +15,7 @@ def ready_for_xml(document):
     """The accounting queue follows packing readiness until admin shipment."""
     from warehouse_status import stage, attention_blocked
     if (document.get('shipment_mode') == 'samples' or document.get('kind') != 'shipment' or document.get('deleted_at')
-            or document.get('shipped_at')):
+            or document.get('shipped_at') or document.get('archived_at')):
         return False
     try:
         if date.fromisoformat(document['date']) < XML_READY_FROM:
@@ -109,12 +109,14 @@ def current_report(store, report_id):
             raise WarehouseError('Отчёт загрузки не найден', 404)
         report = json.loads(saved['report'])
         report['xml_ready_shipments'] = []
+        from shipment_binding import closed_numbers, conflicts
+        closed = closed_numbers(connection)
         latest = latest_accounting_items(connection)
         candidates = {row['id'] for row in connection.execute("""SELECT id FROM warehouse_documents
-            WHERE kind='shipment' AND deleted_at IS NULL AND shipped_at IS NULL
+            WHERE kind='shipment' AND deleted_at IS NULL AND archived_at IS NULL AND shipped_at IS NULL
               AND date>=? AND status IN ('active','completed')""", (XML_READY_FROM.isoformat(),))}
         for document_id, item in latest.items():
-            if document_id not in candidates or not item.get('has_marked_goods', True):
+            if document_id not in candidates or conflicts(item,closed) or not item.get('has_marked_goods', True):
                 continue
             try:
                 document = store._snapshot(connection, document_id, include_deleted=True)
