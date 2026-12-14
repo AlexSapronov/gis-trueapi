@@ -24,13 +24,13 @@
 </form>
 <noscript>Включите JavaScript для скачивания отчёта.</noscript>
 <p id="report-error" class="wh-bad" role="alert" hidden></p>
-<p>XLSX до 10 МБ каждый. Сводная по PN и ГТД формируется отдельно для каждого отправителя.
+<p>XLSX до 10 МБ каждый. Сводная по PN, GoodId и ГТД формируется отдельно для каждого отправителя.
 ГТД и количество берутся из одной строки бухгалтерской накладной без распределения.
-Список для сканирования используется для определения PN и сверки количества по ИНН сторон и GoodId, включая немаркируемые товары.
+Учитываются только позиции с признаком «Требуется маркировка = Да» и GTIN в складской выгрузке. Бухгалтерские строки отбираются по GoodId и ИНН обеих сторон.
 При расхождениях вся спорная группа попадает только на лист «Проблемы».</p>
 </section><section class="wh-card">
 <details {% if report is not none or error %}open{% endif %}><summary>Сводная по отгрузкам из базы за период</summary>
-<p>Выберите юридическое лицо-отправителя и период. Учитываются накладные с отметкой «Отгружено» по дате этой отметки (МСК, обе границы включительно). Образцы исключены.</p>
+<p>Выберите юридическое лицо-отправителя и период. Учитываются накладные с отметкой «Отгружено» по дате этой отметки (МСК, обе границы включительно). Учитываются только позиции с GTIN. Образцы исключены.</p>
 <form action="/admin/intercompany-report" method="get">
 <label>Юридическое лицо <select name="org_inn" required>
 <option value="">Выберите организацию</option>
@@ -43,11 +43,11 @@
 </form>
 {% if error %}<p class="wh-bad" role="alert">{{ error }}</p>{% endif %}
 {% if report is not none %}
-<p>Накладных в периоде: {{ report.documents }} · Накладных с данными: {{ report.included_documents }} · Строк в сводной: {{ report.rows|length }} · Итого: {{ report.quantity }} шт.</p>
-{% if report.problems %}<p class="wh-bad" role="alert">Отчёт неполный: {{ report.problems|length }} проблемных строк. Не используйте его как полный перечень до сверки. Немаркируемые позиции без сохранённого ГТД также перечислены в проблемах.</p>{% endif %}
-<div class="wh-table" tabindex="0" aria-label="Сводная по PN и ГТД"><table>
-<thead><tr><th>PN</th><th>Количество, шт.</th><th>ГТД</th></tr></thead>
-<tbody>{% for row in report.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="3">Нет данных для сводной за выбранный период</td></tr>{% endfor %}</tbody>
+<p>Накладных с маркировкой: {{ report.documents }} · Накладных с данными: {{ report.included_documents }} · Строк в сводной: {{ report.rows|length }} · Итого: {{ report.quantity }} шт.</p>
+{% if report.problems %}<p class="wh-bad" role="alert">Отчёт неполный: {{ report.problems|length }} проблемных строк. Не используйте его как полный перечень до сверки. </p>{% endif %}
+<div class="wh-table" tabindex="0" aria-label="Сводная по PN, GoodId и ГТД"><table>
+<thead><tr><th>PN</th><th>Количество, шт.</th><th>ГТД</th><th>GoodId</th></tr></thead>
+<tbody>{% for row in report.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="4">Нет данных для сводной за выбранный период</td></tr>{% endfor %}</tbody>
 </table></div>
 {% if report.problems %}<details open><summary>Проблемы ({{ report.problems|length }})</summary>
 <div class="wh-table" tabindex="0"><table><thead><tr><th>Дата</th><th>Накладная</th><th>ИНН получателя</th><th>PN</th><th>GoodId</th><th>Количество</th><th>Причина</th></tr></thead>
