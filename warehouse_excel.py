@@ -103,11 +103,7 @@ def text_cell(cell, label, required=True, strings=None):
 
 
 def shipment_gtin_cell(cell, strings=None):
-    """Read Excel text/numeric GTIN and normalize GTIN-13 to canonical GTIN-14.
-
-    Excel drops a leading zero from numeric cells. Restore it for 13-digit
-    values, but never guess missing digits or alter a supplied 14-digit GTIN.
-    """
+    """Restore up to two leading zeros lost in Excel and validate GTIN-14."""
     if cell.data_type == 'f':
         raise ValueError('GTIN: формулы не допускаются')
     value = strings.get(getattr(cell, 'coordinate', None), cell.value) if strings is not None else cell.value
@@ -120,11 +116,11 @@ def shipment_gtin_cell(cell, strings=None):
             raise ValueError('GTIN должен быть целым числом без дробной части')
         digits = str(int(value))
     else:
-        raise ValueError('GTIN должен содержать 13 или 14 цифр (текст или число Excel)')
+        raise ValueError('GTIN должен содержать 12, 13 или 14 цифр (текст или число Excel)')
     if not digits:
         return ''
-    if not re.fullmatch(r'[0-9]{13,14}', digits):
-        raise ValueError('GTIN должен содержать 13 или 14 цифр (текст или число Excel)')
+    if not re.fullmatch(r'[0-9]{12,14}', digits):
+        raise ValueError('GTIN должен содержать 12, 13 или 14 цифр (текст или число Excel)')
     gtin = digits.zfill(14)
     if not gtin_checksum_valid(gtin):
         raise ValueError('GTIN: ошибка контрольной цифры')
