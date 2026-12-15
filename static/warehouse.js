@@ -1332,24 +1332,27 @@
     }); };
     $('bulk-shipment-form').onsubmit = e => { e.preventDefault(); action(async () => {
       const file = $('bulk-shipment-file').files[0];
-      if (!file) return;
+      const gtdFile = $('bulk-gtd-file').files[0];
+      if (!file && !gtdFile) throw new Error('Выберите складскую или бухгалтерскую выгрузку');
       const button = $('bulk-shipment-form').querySelector('button');
       if (button.disabled) return;
       button.disabled = true;
       try {
-        const form = new FormData(); form.set('file', file);
-        const gtdFile = $('bulk-gtd-file').files[0];
+        const form = new FormData();
+        if (file) form.set('file', file);
         if (gtdFile) form.set('gtd_file', gtdFile);
         const report = await json(apiBase + '/shipment-invoices', {method:'POST', body:form});
         const labels = {created:'Создано', updated:'Обновлено', unchanged:'Без изменений', skipped:'Пропущено', error:'Ошибка'};
         const gtdLabels = {ready:'Готово',pending:'Бухгалтерская накладная не готова',invalid:'Ошибка данных',none:'Не требуется'};
-        $('bulk-shipment-report').innerHTML = '<p>' + Object.entries(report.counts).map(([key, count]) => `${labels[key]}: ${count}`).join(' · ') + '</p>'
+        const accounting = {corrected:'Уточнены ГТД', linked_existing:'Привязано вне списка Фларпа', ambiguous:'Неоднозначно', waiting:'Ожидают', conflict:'Конфликты', invalid:'Ошибки разбивки', linked:'Привязано'};
+        $('bulk-shipment-report').innerHTML = '<p>Склад · ' + Object.entries(report.warehouse_counts || report.counts).map(([key, count]) => `${labels[key]}: ${count}`).join(' · ') + '</p>'
+          + '<p>Бухгалтерия · ' + Object.entries(report.accounting_counts || {}).map(([k,n]) => `${accounting[k]}: ${n}`).join(' · ') + '</p>'
           + '<div class="wh-table"><table><thead><tr><th>InvoiceId</th><th>Накладная</th><th>Результат</th><th>ГТД</th><th>Пояснение</th></tr></thead><tbody>'
-          + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.status])}</td><td>${esc(gtdLabels[r.gtd_state] || r.gtd_state || '—')}</td><td>${esc(r.gtd_message || r.message)}${r.marking_policy ? `<br><span class="${r.marking_policy.warning ? 'wh-stale' : ''}">${esc(r.marking_policy.warning || r.marking_policy.label)}</span>` : ''}</td></tr>`).join('') + '</tbody></table></div>';
+          + report.results.map(r => `<tr><td>${esc(r.invoice_id)}</td><td>${esc(r.number)}</td><td>${esc(labels[r.warehouse_status] || (r.warehouse_status === null ? 'Вне списка' : labels[r.status]))}</td><td>${esc(accounting[r.accounting_status] || gtdLabels[r.gtd_state] || r.gtd_state || '—')}</td><td>${esc(r.gtd_message || r.message)}${r.marking_policy ? `<br><span class="${r.marking_policy.warning ? 'wh-stale' : ''}">${esc(r.marking_policy.warning || r.marking_policy.label)}</span>` : ''}</td></tr>`).join('') + '</tbody></table></div>';
         if (report.report_url) {
           const downloadButton = document.createElement('button');
           downloadButton.className = 'btn primary'; downloadButton.type = 'button';
-          downloadButton.textContent = 'Скачать отчёт Excel — 3 вкладки';
+          downloadButton.textContent = 'Скачать отчёт Excel';
           downloadButton.onclick = () => action(() => download(report.report_url, 'shipment-import-report.xlsx'));
           $('bulk-shipment-report').prepend(downloadButton);
         }

@@ -85,7 +85,7 @@ def inspect_changes(db, groups, rows, fixes):
             (doc['org_inn'], doc['recipient_inn'], old) in plan.closed,
             f'{task}: старая связь не подтверждена как использованная',
         )
-        require(invoice in plan.exact, f'{task}: нет однозначного полного совпадения')
+        require(plan.is_exact(g), f'{task}: нет однозначного полного совпадения')
         result, taken = plan.plan(g)
         require(
             result['state'] == 'ready'

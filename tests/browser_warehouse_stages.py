@@ -121,6 +121,14 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(admin.locator('[data-export-select]:checked')).to_have_count(2)
             assert admin.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert page.locator('#flarp-selection').count()==0
+            admin.locator('#flarp-clear-selection').click()
+            admin.locator('#new-document').click()
+            admin.locator('#bulk-gtd-file').set_input_files({
+                'name': 'customs.xlsx',
+                'mimeType': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'buffer': customs})
+            admin.locator('#bulk-shipment-form button[type=submit]').click()
+            expect(admin.locator('#bulk-shipment-report')).to_contain_text('Привязано вне списка Фларпа: 2')
             admin.close()
             response=context.request.post(base+'/api/admin/warehouse/shipment-invoices',
                 headers={'X-Admin-Request':'1'},multipart={

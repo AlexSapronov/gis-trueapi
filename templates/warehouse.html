@@ -129,9 +129,9 @@
       <h3>Задания на отгрузку</h3>
       <p>Загрузите выгрузку Фларпа с колонками «ИНН отправителя» и «ИНН получателя». Повторная загрузка находит задание по ИНН отправителя и InvoiceId, сохраняет сканы и обновляет изменившийся состав.</p>
       <form id="bulk-shipment-form">
-        <label>Список накладных Excel <input id="bulk-shipment-file" type="file" accept=".xlsx" required></label>
-        <label>Разбивка строк по ГТД <span class="wh-optional">необязательно</span><input id="bulk-gtd-file" type="file" accept=".xlsx"></label>
-        <p class="wh-muted">Дополнительный файл содержит уже разделённые строки по декларациям. Он используется для контроля FIFO и распределения физических КМ по строкам отгрузки.</p>
+        <label>Список накладных Excel <input id="bulk-shipment-file" type="file" accept=".xlsx"></label>
+        <label>Бухгалтерские накладные с разбивкой по ГТД <input id="bulk-gtd-file" type="file" accept=".xlsx"></label>
+        <p class="wh-muted">Выберите один или оба файла. Бухгалтерскую выгрузку можно загрузить отдельно. Система проверит открытые задания, включая отсутствующие в списке Фларпа.</p>
         <button class="btn primary" type="submit">Создать / обновить задания</button>
       <button class="btn" type="reset">Очистить ввод</button></form>
       <div id="bulk-shipment-report" role="status" aria-live="polite"></div>

@@ -572,9 +572,9 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return xlsx_response(content, 'shipment-import-report.xlsx')
 
     @admin.post('/shipment-invoices')
-    async def import_shipment_invoices(file: UploadFile = File(...),
+    async def import_shipment_invoices(file: UploadFile | None = File(None),
                                        gtd_file: UploadFile | None = File(None)):
-        content = await file.read(MAX_FILE_SIZE + 1)
+        content = await file.read(MAX_FILE_SIZE + 1) if file is not None else None
         gtd_content = None
         if gtd_file is not None:
             if not (gtd_file.filename or '').lower().endswith('.xlsx'):

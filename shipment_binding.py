@@ -68,14 +68,17 @@ class ImportPlan:
             FROM warehouse_shipment_sources s JOIN warehouse_documents d ON d.id=s.document_id""")}
         # A closed invoice cannot be reopened by a larger or reordered workbook.
         by_line = defaultdict(list)
+        by_invoice = defaultdict(list)
         for i, r in enumerate(rows):
             if (
-                r.get('is_return', '0') not in ('0', '0.0', 'False')
+                not r['number']
+                or r.get('is_return', '0') not in ('0', '0.0', 'False')
                 or (r['from_inn'], r['to_inn'], r['number']) in self.closed
             ):
                 self.pool.remaining[i] = 0
             else:
                 by_line[(*identity(r), r['number'], r['declaration'])].append(i)
+                by_invoice[r['from_inn'], r['to_inn'], r['number']].append(i)
 
         # Reserve even when the owner is absent from the current warehouse list.
         self.reserved = defaultdict(list)
@@ -101,6 +104,35 @@ class ImportPlan:
                 if left:
                     self.partial.add(doc)
 
+        # A corrected declaration belongs to the same owner only if the
+        # complete quantities still agree and the invoice was never shared.
+        owners = defaultdict(set)
+        for doc, item in latest.items():
+            for number in numbers(item):
+                owners[item['org_inn'], item['recipient_inn'], number].add(doc)
+        self.revised = set()
+        for doc in self.partial:
+            item = latest[doc]
+            for number in numbers(item):
+                key = item['org_inn'], item['recipient_inn'], number
+                indices = by_invoice.get(key, [])
+                if not indices:
+                    continue
+                for i in indices:
+                    self.pool.remaining[i] = 0
+                if owners[key] != {doc} or len(numbers(item)) != 1:
+                    continue
+                expected, actual = Counter(), Counter()
+                for link in item['accounting_links']:
+                    expected[str(link['good_id'])] += link['quantity']
+                marked = [i for i in indices if rows[i]['good_id'] in expected]
+                for i in marked:
+                    actual[rows[i]['good_id']] += rows[i]['quantity']
+                if expected == actual:
+                    self.reserved[doc] = [(i, rows[i]['quantity']) for i in marked]
+                    self.revised.add(doc)
+        self.partial -= self.revised
+
         self.exact = {}
         self.demand = Counter()
         self._match_documents(groups, rows)
@@ -108,8 +140,8 @@ class ImportPlan:
         for g in groups:
             doc = self.document(g)
             if (
-                g['errors']
-                or g['invoice_id'] in self.exact
+                g['errors'] or g.get('preserve')
+                or self.is_exact(g)
                 or (doc and (doc['shipped_at'] or doc['deleted_at'] or doc['id'] in self.reserved))
             ):
                 continue
@@ -127,12 +159,13 @@ class ImportPlan:
                     rows[i].get('document_date'),
                     rows[i].get('unit_price'),
                     rows[i].get('rub_unit_price'),
+                    rows[i].get('currency'),
                 )
                 for i in available
             }
-            if qty > self.demand[key] or (
+            if available and (qty > self.demand[key] or (
                 self.owners[key] > 1 and (len(choices) > 1 or qty < self.demand[key])
-            ):
+            )):
                 self.ambiguous.add(key)
 
     def _match_documents(self, groups, rows):
@@ -150,7 +183,7 @@ class ImportPlan:
         sources = defaultdict(list)
         for g in groups:
             doc = self.document(g)
-            if g['errors'] or (
+            if g['errors'] or g.get('preserve') or (
                 doc and (doc['shipped_at'] or doc['deleted_at'] or doc['id'] in self.reserved)
             ):
                 continue
@@ -173,16 +206,19 @@ class ImportPlan:
             ]
             if len(available) == 1:
                 indices = available[0]
-                self.exact[group['invoice_id']] = indices
+                self.exact[group['org_inn'], group['invoice_id']] = indices
                 for i in indices:
                     self.pool.remaining[i] = 0
 
     def release_for_backfill(self, excluded):
         # Metadata refresh checks exact previous ownership, after the allocation pass.
         for doc, reserved in self.reserved.items():
-            if doc not in excluded:
+            if doc not in excluded and doc not in self.revised:
                 for i, qty in reserved:
                     self.pool.remaining[i] += qty
+
+    def is_exact(self, g):
+        return (g['org_inn'], g['invoice_id']) in self.exact
 
     def document(self, g):
         return self.docs.get((g['org_inn'], g['invoice_id']))
@@ -200,8 +236,8 @@ class ImportPlan:
         required = self.required(g)
         if doc and doc['shipped_at']:
             return dict(state=None, rows=None, message=None), []
-        if g['invoice_id'] in self.exact:
-            indices = self.exact[g['invoice_id']]
+        if self.is_exact(g):
+            indices = self.exact[g['org_inn'], g['invoice_id']]
             result, taken = GtdAllocator([self.pool.rows[i] for i in indices]).plan(g)
             return result, [(indices[i], q) for i, q in taken]
         if doc and doc['id'] in self.reserved:
@@ -219,21 +255,34 @@ class ImportPlan:
                 )
                 result, taken = replay.plan(g)
                 return result, [(reserved[i][0], q) for i, q in taken]
-            return self.invalid()
-        if self.ambiguous.intersection(required):
-            return self.invalid()
+            return self.invalid('Неполная прежняя привязка. Проверьте количество и ГТД.', 'conflict')
+        for key in sorted(required):
+            indices = self.pool.indices.get(key, [])
+            if not indices:
+                return dict(state='pending', rows=[], reason='waiting', message=(
+                    f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
+                    f'нужно {required[key]} шт. Груз пока не упаковывать.')), []
+            if not any(self.pool.rows[i]['number'] for i in indices):
+                return self.invalid(f'GoodId {key[2]}: в бухгалтерской выгрузке нет Number.', 'invalid')
+            available = sum(self.pool.remaining[i] for i in indices)
+            if available < required[key] and any(
+                self.pool.remaining[i] < self.pool.rows[i]['quantity'] for i in indices
+            ):
+                blocked = sorted({self.pool.rows[i]['number'] for i in indices
+                                  if self.pool.remaining[i] < self.pool.rows[i]['quantity']})
+                return self.invalid(
+                    f"GoodId {key[2]}: нужно {required[key]} шт., доступно {available}. "
+                    f"Занятые, закрытые или возвратные строки: {', '.join(blocked)}.", 'conflict')
+            if key in self.ambiguous:
+                return self.invalid(
+                    f'GoodId {key[2]}: неоднозначная связь. Заданий: {self.owners[key]}, '
+                    f'нужно всего {self.demand[key]} шт., доступно {available}. '
+                    'Сверьте состав, номера и ГТД.', 'ambiguous')
         return self.pool.plan(g)
 
     @staticmethod
-    def invalid():
-        return (
-            dict(
-                state='invalid',
-                rows=[],
-                message='Неоднозначная связь с бух. накладной. Сверьте номера, ГТД и количества. Загрузите отдельную пару выгрузок.',
-            ),
-            [],
-        )
+    def invalid(message, reason):
+        return dict(state='invalid', rows=[], message=message, reason=reason), []
 
 
 def check_single_xml(store, doc, content):
