@@ -5,6 +5,42 @@
   const host = window.WarehouseHost;
   document.body?.classList.add('wh-native');
   let listeners = {}, current = null, lastContext = null;
+  const screen = window.ScanScreen;
+  let supportsLive=false, modeKey='', selected=true, lastFailure='';
+  function liveMode(doc) {
+    const option=document.getElementById('live-option'), box=document.getElementById('check-on-scan');
+    const required=doc.check_on_scan || doc.receipt_mode==='pn';
+    const key='warehouse-live-v1-'+doc.id;
+    if(modeKey!==key) {
+      modeKey=key;
+      selected=true;
+      try { selected=localStorage.getItem(key)!=='off'; } catch (_) { /* session only */ }
+    }
+    if(option.hidden!==!supportsLive)option.hidden=!supportsLive;
+    const disabled=!supportsLive || required || doc.status!=='active' || !!doc.split_locked || !!doc.checking;
+    if(box.disabled!==disabled)box.disabled=disabled;
+    box.checked=required || (supportsLive && selected);
+    box.onchange=()=>{
+      selected=box.checked;
+      try { localStorage.setItem(key,selected ? 'on' : 'off'); } catch (_) { /* session only */ }
+      listeners.sync?.();
+    };
+    document.getElementById('scan-mode').textContent=required ? 'Обязательная проверка для этого задания.'
+      : box.checked ? 'Для этого задания на этом ТСД.' : 'После сканирования нажмите «Проверить».';
+    if(supportsLive)doc.mobile_live_check=box.checked;
+  }
+  function failure(row) {
+    if(!row || lastFailure===row.id || screen?.blocked())return;
+    lastFailure=row.id;
+    if(row.state==='pending') {
+      screen?.error('Скан остался в очереди. Не сканируйте эту упаковку повторно.',
+        row.attempts>=5 ? 'Сверьте задание и повторите отправку.' : 'Дождитесь отправки после восстановления связи.', 'Нет подтверждения');
+    } else {
+      const msg=row.result?.message || row.error;
+      const help=window.WarehouseGuide?.explain(screen?.reason(msg),row.result?.code);
+      screen?.error(help?.title || 'Сверьте задание.',help?.action || 'Отложите упаковку. Проверьте очередь.', 'КМ не добавлен');
+    }
+  }
   const mobile = window.WarehouseMobile = {
     available: true, device: '', rows: [],
     post(type, data = {}) { host.postMessage(JSON.stringify({v:1,type,data})); },
@@ -12,6 +48,8 @@
     capture(raw) { this.post('enqueue', {raw}); },
     captureSelected(raw, document) { this.post('enqueue', {raw,document}); },
     context(document, allowed) {
+      if(document?.lines) liveMode(document);
+      if(current?.id!==document?.id) { this.rows=[];lastFailure='';screen?.hide(); }
       current = document;
       const serialized=JSON.stringify({document,allowed});
       if(serialized===lastContext)return;
@@ -24,14 +62,16 @@
       const target = document.getElementById('pending');
       if (!target) return;
       target.replaceChildren();
-      const states = {pending:'Ожидает отправки',sending:'Отправляется',saved:'Сохранено сервером; ожидает проверки',verified:'Проверено',duplicate:'Повтор',rejected:'Отклонено',action:'Требуется действие',discarded:'Снято с отправки'};
+      const states = {pending:'Ожидает отправки',sending:'Отправляется',action:'Требуется действие'};
       for (const [state,label] of Object.entries(states)) {
         const count = this.rows.filter(r=>r.state===state).length;
         if (count) { const p=document.createElement('p'); p.textContent=label+': '+count; target.append(p); }
       }
       const first=this.rows.find(r=>['pending','action'].includes(r.state));
       if (first) {
-        const p=document.createElement('p');p.textContent=first.error || 'Очередь надёжно хранится на устройстве';target.append(p);
+        if(first.state==='pending' && first.attempts>0) {
+          const p=document.createElement('p');p.textContent='Не сканируйте эту упаковку повторно.';target.append(p);
+        }
         if (first.state==='action' || first.attempts>=5) {
           const button=document.createElement('button');button.className='btn';button.textContent='Сверить и повторить первый скан';
           button.onclick=async()=>{
@@ -47,24 +87,62 @@
   host.onmessage=async event=>{
     let m;try {m=JSON.parse(event.data);}catch(_){return;}
     if(m.v!==1)return;
-    if(m.type==='hello') {mobile.device=m.device; if(window.WarehouseGuide) WarehouseGuide.device=m.device;}
-    if(m.type==='queue') {mobile.rows=m.rows || [];mobile.render();listeners.queueUpdated?.();}
-    if(m.type==='lookup') listeners.lookup?.(m.raw);
-    if(m.type==='local') listeners.notice?.('Считано устройством. Сохранено локально; подтверждение сервера ещё не получено.');
-    if(m.type==='refresh') await listeners.refresh?.();
-    if(m.type==='result' && m.document===current?.id) {
-      const b=m.body || {};
-      if(m.status===422 && ['gtin_not_in_document','pn_selection_required'].includes(b.code)) {
-        const mapping=await listeners.selectPn?.(b.message);
-        if(mapping) mobile.post('retry',{id:m.id,mapping});
-      } else {
-        listeners.notice?.(b.message || ({verified:'КМ проверен и сохранён',saved:'Сохранено сервером. Проверка ещё требуется.',duplicate:'Повтор. Второй раз не учтён.',rejected:'КМ отклонён. Изымите позицию и подтвердите на экране.',action:'Требуется действие. Сверьте задание и очередь.'}[m.state] || 'Ожидает подтверждения сервера'), ['action','rejected'].includes(m.state));
-        if(m.state==='verified') window.WarehouseGuide?.signal('accepted');
-        else if(['rejected','action'].includes(m.state)) window.WarehouseGuide?.signal('error');
-        else if(m.state==='duplicate') window.WarehouseGuide?.signal('duplicate');
-      }
-      await listeners.refresh?.();
+    if(m.type==='hello') {
+      mobile.device=m.device; supportsLive=m.liveCheck===true;
+      if(window.WarehouseGuide) window.WarehouseGuide.device=m.device;
+      if(current)listeners.sync?.();
     }
+    if(m.type==='queue' && (!m.document || m.document===current?.id)) {
+      mobile.rows=m.rows || [];listeners.queueUpdated?.();
+      const first=mobile.rows.find(r=>['pending','sending','action'].includes(r.state));
+      if(first?.state==='pending' && first.attempts && first.error) failure(first);
+      if(first?.state==='action' && !first.result?.code && !first.result?.message && first.error) failure(first);
+      if(!first)lastFailure='';
+    }
+    if(m.type==='lookup' && !screen?.blocked())listeners.lookup?.(m.raw);
+    if(m.type==='refresh') { lastContext=null;await listeners.refresh?.(); }
+    if(!current || m.document!==current.id)return;
+    if(m.type==='reading' || m.type==='local') {
+      screen?.waiting(m.id,current.mobile_live_check || current.check_on_scan ? 'Проверяем…' : 'Сохраняем…');
+      return;
+    }
+    if(m.type==='write-error') {
+      screen?.error('Не удалось сохранить скан. Проверьте очередь.', 'Обратитесь к ответственному за «Честный знак».');
+      return;
+    }
+    if(m.type!=='result')return;
+    const b=m.body || {};
+    // Android pauses delivery after each final reply. Even a duplicate or
+    // reopening the queue needs a new context when the snapshot is identical.
+    if(m.status===422 && ['gtin_not_in_document','pn_selection_required'].includes(b.code)) {
+      screen?.hide();
+      const mapping=await listeners.selectPn?.(b.message);
+      if(mapping)mobile.post('retry',{id:m.id,mapping});
+      else failure({id:m.id,state:'action',result:b});
+    } else if(m.state==='pending' || m.state==='action') {
+      failure({...m,result:b});
+    } else if(m.state==='duplicate') {
+      window.WarehouseGuide?.signal('duplicate');
+      screen?.show('repeat','Повтор','Второй раз не учтён',
+        'Та же упаковка? Сканируйте следующую. Если упаковка другая, отложите её и позовите ответственного.',{block:true,button:'ОК, продолжить'});
+    } else if(m.state==='rejected') {
+      window.WarehouseGuide?.signal('error');
+      screen?.show('error','КМ не добавлен',screen.reason(b.rejection?.message),'Отложите упаковку',{ms:5000});
+    } else if(m.state==='saved') {
+      if(b.scan)screen?.show('saved','Сохранено','КМ ждёт проверки','После сканирования нажмите «Проверить».',{ms:2100});
+      else screen?.show('saved','Код получен','','Проверьте задание',{ms:1700});
+    } else if(m.state==='verified') {
+      window.WarehouseGuide?.signal('accepted');
+      const qty=b.mobile?.quantity;
+      screen?.show('good','Проверено',Number.isInteger(qty) ? 'Добавлено '+qty+' шт.' : 'КМ добавлен','',{ms:1500});
+    }
+    await listeners.refresh?.();
+    lastContext=null;
+    listeners.sync?.();
+    if(m.document!==current?.id)return;
+    if(m.state==='rejected')screen?.hide();
+    if(m.state==='rejected' && !current.scan_rejection)
+      screen?.error('Отложите упаковку. Обновите задание.', 'Подтвердите изъятие после восстановления связи.', 'КМ не добавлен');
   };
   document.addEventListener('click', e=>{
     const link=e.target.closest('a[href]');
@@ -73,6 +151,7 @@
     }
   },true);
   new MutationObserver(()=>{
+    screen?.sync();
     if(current) listeners.sync?.();
   }).observe(document.documentElement,{attributes:true,subtree:true,attributeFilter:['open','disabled','hidden']});
   mobile.post('hello');

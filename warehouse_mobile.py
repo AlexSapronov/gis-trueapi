@@ -69,6 +69,11 @@ def finish(c: sqlite3.Connection, document_id: str, result: dict[str, Any]) -> d
         return result
     doc = c.execute('SELECT version,revision FROM warehouse_documents WHERE id=?', (document_id,)).fetchone()
     result = {**result, 'mobile': {'request_id': request.request_id, 'version': doc['version'], 'revision': doc['revision']}}
+    if result.get('validated') and result.get('scan'):
+        verification = c.execute('SELECT result FROM warehouse_scan_verifications WHERE scan_id=?',
+                                 (result['scan']['id'],)).fetchone()
+        if verification:
+            result['mobile']['quantity'] = json.loads(verification['result']).get('quantity')
     c.execute('''INSERT INTO warehouse_mobile_requests VALUES (?,?,?,?,?)
               ON CONFLICT(device,request_id) DO UPDATE SET result=excluded.result''',
               (request.device, request.request_id, request.fingerprint, document_id,
@@ -101,6 +106,9 @@ def prepare(store, body, device):
     if body.instance_id != instance_id(store):
         raise WarehouseError('Другой экземпляр сервера. Очередь оставлена на устройстве.', 409, 'mobile_instance_changed')
     payload = body.model_dump()
+    # Preserve fingerprints of queued and already committed protocol-1 requests.
+    if payload['live_check'] is None:
+        del payload['live_check']
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
                                             separators=(',', ':')).encode('utf-8')).hexdigest()
     return ScanRequest(body.request_id, device, fingerprint, body.document_id,

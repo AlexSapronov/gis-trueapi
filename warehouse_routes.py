@@ -39,6 +39,7 @@ class ScanBody(BaseModel):
 
 
 class MobileScanBody(ScanBody):
+    live_check: bool | None = None
     protocol: Literal[1]
     instance_id: str = Field(min_length=36, max_length=36)
     request_id: str = Field(pattern=r'^[0-9a-fA-F-]{36}$')
@@ -216,7 +217,7 @@ def install_warehouse(app, service_getter, store_getter, templates):
         return {'protocol': 1, 'min_apk': 1, 'instance_id': instance_id(store_getter()),
                 'environment': settings.environment, 'mode': settings.mode,
                 'queue_owner': 'native', 'scan_endpoint': '/api/warehouse/mobile/scans',
-                'discovery_protocol': 1}
+                'discovery_protocol': 1, 'live_check': True}
 
     @router.post('/api/warehouse/mobile/scans')
     async def mobile_scan(body: MobileScanBody, request: Request):
@@ -239,7 +240,8 @@ def install_warehouse(app, service_getter, store_getter, templates):
             await run_local(preflight)
             await run_local(visible, body.document_id)
             result = await add_warehouse_scan(store, service_getter(), body.document_id, body.code,
-                                              body.document_gtin, body.pn_confirmed, body.pn_line_id)
+                                              body.document_gtin, body.pn_confirmed, body.pn_line_id,
+                                              live_check=bool(body.live_check))
             if 'mobile' not in result:
                 result = await run_local(remember, result)
             return result

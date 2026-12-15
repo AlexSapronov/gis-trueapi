@@ -6,8 +6,8 @@ android {
         applicationId = "ru.gistrueapi.warehouse"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.1"
+        versionCode = 8
+        versionName = "0.5.0"
         buildConfigField("String", "OFFICE_HTTP_ORIGIN", "\"\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -84,13 +84,13 @@ val bundleInspectionModule by tasks.registering(Sync::class) {
     into(inspectionAssets)
     filteringCharset="UTF-8"
     from(rootProject.file("../../static")) {
-        include("style.css", "theme.js", "scanner-focus.js", "api-request.js", "app.js", "inspection-mobile.js", "inspection-mobile.css", "operator-input-lock.js")
+        include("style.css", "theme.js", "scanner-focus.js", "api-request.js", "app.js", "inspection-mobile.js", "inspection-mobile.css", "operator-input-lock.js", "scan-screen.js", "scan-screen.css")
         into("inspection/static")
     }
     from(rootProject.file("../../templates/index.html")) {
         into("inspection")
         filter { line: String -> line.replace("{% include '_mode_nav.html' %}", "").replace("{{ build_id }}", "apk")
-            .replace("<head>", "<head><link rel=\"stylesheet\" href=\"/static/inspection-mobile.css\"><script src=\"/static/inspection-mobile.js\"></script>") }
+            .replace("<head>", "<head><link rel=\"stylesheet\" href=\"/static/scan-screen.css\"><script src=\"/static/scan-screen.js\"></script><link rel=\"stylesheet\" href=\"/static/inspection-mobile.css\"><script src=\"/static/inspection-mobile.js\"></script>") }
     }
 }
 android.sourceSets.getByName("main").assets.srcDir(inspectionAssets)

@@ -114,3 +114,27 @@ def test_pn_changes_need_new_request_uuid_even_after_selection_error(client, sto
     accepted=send(client,selected)
     assert accepted.status_code==200 and accepted.json()['validated'] is True, accepted.text
     assert send(client,selected).json()==accepted.json()
+
+
+@pytest.mark.parametrize('requested,required,validated', [(True,False,True),(False,False,False),(False,True,True)])
+def test_terminal_live_check_is_additive_and_pinned(client, store, requested, required, validated):
+    doc = document(store, quantity=200)
+    if required:
+        doc = store.set_check_on_scan(doc['id'], True)
+    payload = dict(body(store, doc), live_check=requested)
+    response = send(client, payload)
+    assert response.status_code == 200, response.text
+    assert response.json()['validated'] is validated
+    if validated:
+        assert response.json()['mobile']['quantity'] == 100
+    assert store.get(doc['id'])['check_on_scan'] is required
+    assert send(client, payload).json() == response.json()
+    assert send(client, dict(payload, live_check=not requested)).status_code == 409
+
+
+def test_terminal_live_rejection_does_not_add_scan(client, store):
+    doc = document(store)
+    payload = dict(body(store, doc, code('EMITTEDQ100BAD')), live_check=True)
+    assert send(client, payload).json()['rejected']
+    assert store.get(doc['id'])['scan_rejection']
+    assert not store.get(doc['id'])['scans']
