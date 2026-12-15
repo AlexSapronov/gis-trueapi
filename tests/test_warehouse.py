@@ -633,6 +633,13 @@ def test_shipment_gtin_restores_leading_zero_from_text_or_number(value):
     assert expected == []
 
 
+@pytest.mark.parametrize('gtin', ['00400002192176', '00123456789012'])
+def test_shipment_gtin_restores_two_leading_zeroes(gtin):
+    for value in (gtin, gtin[1:], gtin[2:], int(gtin), float(gtin)):
+        _, lines, _ = import_xlsx(workbook(rows=[['PN', value, 25]]), 'shipment')
+        assert lines[0]['gtin'] == gtin
+
+
 @pytest.mark.parametrize('value', ['12345678901231', 12345678901231])
 def test_shipment_gtin_without_leading_zero_is_preserved(value):
     _, lines, _ = import_xlsx(workbook(rows=[['PN-14', value, 25]]), 'shipment')
@@ -653,8 +660,10 @@ def test_shipment_mixed_numeric_and_text_gtins_merge_to_same_product():
 
 
 @pytest.mark.parametrize('value,reason', [
-    (123456789012, '13 или 14'),
-    ('123456789012', '13 или 14'),
+    (12345678901, '12, 13 или 14'),
+    ('12345678901', '12, 13 или 14'),
+    (400002192177, 'контрольной'),
+    ('400002192177', 'контрольной'),
     ('123456789012345', '13 или 14'),
     (123456789012345, '13 или 14'),
     ('4.640638345218E12', '13 или 14'),

@@ -47,6 +47,21 @@ def gtd_book(*rows):
     return make_xlsx({'ГТД': [['Number', 'GoodId', 'Amount', 'Declaration', 'FromINN', 'ToINN'], *rows]})
 
 
+def test_bulk_numeric_gtin_reimport_preserves_two_zeroes_and_scans(store):
+    gtin = '00400002192176'
+    accounting = gtd_book(gtd_row(row()))
+    result = import_bulk(store, excel(row(gtin=400002192176)), accounting)
+    key = result['results'][0]['document_id']
+    store.add_scan(key, scan_data(code().replace(GTIN, gtin)))
+    before = store.get(key)
+    for field in ('lines', 'shipment_items', 'gtd_rows', 'scans'):
+        assert before[field][0]['gtin'] == gtin
+    for value in (gtin, '400002192176'):
+        repeat = import_bulk(store, excel(row(gtin=value)), accounting)
+        assert repeat['results'][0]['status'] == 'unchanged'
+        assert store.get(key) == before
+
+
 def test_gtd_header_can_start_after_empty_cell():
     # Real exports put an empty cell before Number; openpyxl returns EmptyCell in read-only mode.
     content = make_xlsx({'ГТД': [[None, 'Number', 'FromINN', 'ToINN', 'GoodId', 'Amount', 'Declaration'],

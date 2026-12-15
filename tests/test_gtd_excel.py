@@ -64,6 +64,11 @@ def run(store,content=None,api=None):
     return result,load_book(result['output'])
 
 
+def test_catalog_restores_two_leading_zeroes():
+    content = make_xlsx({'Catalog': [['GoodID', 'GTIN'], [123, 400002192176], [456, '400002192176']]})
+    assert read_catalog(content) == {'123': '00400002192176', '456': '00400002192176'}
+
+
 def test_catalog_accepts_numeric_ids_and_13_digit_gtin(store):
     content=make_xlsx({'Catalog':[['GoodID','GTIN'],[123,GTIN[1:]],['000123',GTIN]]})
     mapping=read_catalog(content)
