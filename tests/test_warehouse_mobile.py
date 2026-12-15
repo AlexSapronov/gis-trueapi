@@ -114,3 +114,54 @@ def test_pn_changes_need_new_request_uuid_even_after_selection_error(client, sto
     accepted=send(client,selected)
     assert accepted.status_code==200 and accepted.json()['validated'] is True, accepted.text
     assert send(client,selected).json()==accepted.json()
+
+
+@pytest.mark.parametrize('requested,required,validated', [(True,False,True),(False,False,False),(False,True,True)])
+def test_terminal_live_check_is_additive_and_pinned(client, store, requested, required, validated):
+    doc = document(store, quantity=200)
+    if required:
+        doc = store.set_check_on_scan(doc['id'], True)
+    payload = dict(body(store, doc), live_check=requested)
+    response = send(client, payload)
+    assert response.status_code == 200, response.text
+    assert response.json()['validated'] is validated
+    if validated:
+        assert response.json()['mobile']['quantity'] == 100
+    assert store.get(doc['id'])['check_on_scan'] is required
+    assert send(client, payload).json() == response.json()
+    assert send(client, dict(payload, live_check=not requested)).status_code == 409
+
+
+def test_terminal_live_rejection_does_not_add_scan(client, store):
+    doc = document(store)
+    payload = dict(body(store, doc, code('EMITTEDQ100BAD')), live_check=True)
+    assert send(client, payload).json()['rejected']
+    assert store.get(doc['id'])['scan_rejection']
+    assert not store.get(doc['id'])['scans']
+
+
+def test_active_task_snapshot_only_lists_visible_active_jobs(client, store):
+    a = document(store)
+    b = document(store, 'receipt')
+    document(store, start=False)
+    hidden = document(store)
+    with store.connection(True) as c:
+        c.execute("UPDATE warehouse_documents SET worker_hidden_at='hidden' WHERE id=?", (hidden['id'],))
+    data = client.get('/api/warehouse/mobile/active-tasks').json()
+    assert data['instance_id'] == instance_id(store)
+    assert {row['id'] for row in data['tasks']} == {a['id'], b['id']}
+    assert all(set(row) == {'id','number','kind'} for row in data['tasks'])
+
+
+def test_inspection_gets_model_and_quantity_without_guessing(client, svc, monkeypatch):
+    def scan():
+        return client.post('/api/scan', headers={'X-Warehouse-Device':'pilot'}, json={'code':code()}).json()
+    result = scan()
+    assert result['pn'] == 'MOCK-PN-04640638345218'
+    assert result['quantity_in_pack'] == 100
+
+    async def ambiguous(gtins, token):
+        return [{'gtin':gtins[0], 'model':m} for m in ('A','B')]
+    monkeypatch.setattr(svc.client, 'product_info', ambiguous)
+    assert scan()['pn'] is None
+    assert 'pn' not in client.post('/api/scan', json={'code':code()}).json()

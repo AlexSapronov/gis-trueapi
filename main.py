@@ -181,9 +181,12 @@ def api_status():
 
 
 @app.post("/api/scan")
-async def api_scan(req: ScanRequest):
+async def api_scan(req: ScanRequest, request: Request):
     result = await svc.scan(req.code, req.org_inn)
-    return result.as_dict()
+    data = result.as_dict()
+    if request.headers.get("X-Warehouse-Device"):
+        data["pn"] = await svc.inspection_pn(result, req.org_inn)
+    return data
 
 
 @app.post("/api/scan_batch")

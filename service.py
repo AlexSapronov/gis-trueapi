@@ -472,6 +472,25 @@ class Service:
             if details.get("gtin") == cis[2:16]:
                 (await run_local(self._add_sql_declaration, rows[cis], details.get("declaration_number"), details.get("declaration_date")))
 
+    async def inspection_pn(self, result: ScanResult, org_inn: Optional[str]) -> Optional[str]:
+        """Use a confirmed model only. A missing catalogue must not fail the scan."""
+        model = (result.raw_api or {}).get("model")
+        if isinstance(model, str) and model.strip():
+            return model.strip()
+        if not result.gtin or result.verdict not in ("ok", "warning"):
+            return None
+        try:
+            async with asyncio.timeout(2):
+                inn = await run_local(self._pick_org_inn, org_inn)
+                token = await run_local(self._org_token, inn)
+                records = await self.client.product_info([result.gtin], token)
+                models = {row["model"].strip() for row in records if isinstance(row, dict)
+                          and row.get("gtin") == result.gtin and isinstance(row.get("model"), str)
+                          and row["model"].strip()}
+                return next(iter(models)) if len(models) == 1 else None
+        except (TrueApiError, AppError, TimeoutError, ValueError, httpx.HTTPError, OSError):
+            return None
+
     async def _add_sql_articles(self, rows: dict[str, dict], codes: list[str], gtins: list[str], token: str) -> None:
         try:
             timeout = 20 * ceil(len(gtins) / MAX_INFO_BATCH)

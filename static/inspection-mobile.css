@@ -4,4 +4,11 @@
 #scan-result { scroll-margin-top:8px; }
 input,textarea,[contenteditable] { caret-color:transparent; }
 body { touch-action:manipulation; }
+body #session-stats, body #scan-result .details-toggle, body .status-detail {display:none}
+body #scan-result:empty::before {
+  content:"Сканируйте КМ";display:block;text-align:center;font-size:26px;font-weight:bold;margin-top:25vh
+}
+body #scan-result:empty::after {
+  content:"Проверка без добавления в задание";display:block;text-align:center;margin:10px;color:var(--muted)
+}
 button { min-height:48px; }

@@ -605,7 +605,7 @@ async def select_split_source(store, service, document_id, raw_code, selection_i
 
 
 @timed_async('warehouse.scan', id_arg=2)
-async def add_warehouse_scan(store, service, document_id, raw_code, document_gtin=None, pn_confirmed=False, pn_line_id=None):
+async def add_warehouse_scan(store, service, document_id, raw_code, document_gtin=None, pn_confirmed=False, pn_line_id=None, *, live_check=False):
     requested_gtin,requested_confirmation=document_gtin,pn_confirmed
     for attempt in range(2):
         document_gtin,pn_confirmed=requested_gtin,requested_confirmation
@@ -615,10 +615,12 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
             return await add_pn_receipt_scan(store,service,doc,raw_code,pn_line_id)
         if doc.get('scan_rejection'):
             raise warehouse_store.WarehouseError('Подтвердите изъятие ошибочной позиции для проверки.',409,code='isolation_required')
+        # A terminal may request an extra check, never relax document policy.
+        immediate = doc['check_on_scan'] or live_check
         if (doc['kind']=='shipment' and not doc['runtime_settings']['values']['worker_confirm_shipment_pn']):
             try:parsed=scan_data(raw_code)
             except warehouse_store.WarehouseError as exc:
-                if doc['check_on_scan']:return (await run_local(store.reject_scan, document_id,raw_code,exc.message))
+                if immediate:return (await run_local(store.reject_scan, document_id,raw_code,exc.message))
                 raise
             marked={line['gtin'] for line in doc['lines'] if line['gtin']}
             remembered=(await run_local(store.remembered_shipment_pn, document_id,parsed['gtin']))
@@ -627,7 +629,7 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
                     'Отложите упаковку отдельно и обратитесь к администратору.',409,code='pn_approval_required')
             if document_gtin and parsed['gtin'] not in marked and remembered and document_gtin!=remembered['document_gtin']:
                 raise warehouse_store.WarehouseError('Используйте утверждённое ответственным соответствие PN.',409,code='pn_approval_required')
-        if not doc['check_on_scan']:
+        if not immediate:
             return (await run_local(store.add_scan, document_id,scan_data(raw_code),document_gtin,pn_confirmed))
         added = None
         try:

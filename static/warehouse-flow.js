@@ -59,6 +59,13 @@ window.WarehouseFlow = {
       button.hidden=native || choosingTask || resolving || dialog || (!retry && (blocked || document.activeElement===input));
       button.textContent=retry ? 'Повторить отправку' : 'Продолжить сканирование';
       button.dataset.action=retry ? 'retry' : 'focus';
+      if(native) {
+        if(!queueCount && !checking && !pendingCheck)$('scanner-sync').textContent='';
+        if(!dialog && !offline && !blocked && !queueCount && doc)$('scanner-state').textContent='Сканируйте КМ';
+        if(queueCount && !dialog)$('scanner-state').textContent='В очереди: '+queueCount+' · дождитесь отправки';
+      }
+      if(native)$('warehouse-live-status').classList.toggle('wh-quiet',
+        !!doc && !dialog && !offline && !blocked && !queueCount && !checking && !pendingCheck);
       $('warehouse-live-status').dataset.state=s.queueError || doc?.scan_rejection ? 'error' : offline || pendingCheck || s.queue.length ? 'pending' : 'ready';
     }
     function render() {
@@ -73,6 +80,7 @@ window.WarehouseFlow = {
     async function resolve(code,page=1) {
       if(!code || resolving || getState().current)return;
       const serial=++lookupSerial,kind=getState().kind;
+      window.ScanScreen?.waiting('lookup','Ищем задания…');
       resolving=true;$('document-scan').value='';$('document-scan').disabled=true;$('document-scan-form').querySelector('button').disabled=true;
       $('document-scan-choices').innerHTML='';$('document-scan-feedback').textContent='Ищем задания…';renderStatus();
       try {
@@ -84,6 +92,8 @@ window.WarehouseFlow = {
           $('document-scan').value='';await openDocument(data.documents[0]);
         } else {
           const product=data.type==='product';
+          if(window.ScanScreen && !data.total && product)
+            window.ScanScreen.error('Товар не ожидается в активных заданиях.', 'Проверьте упаковку и выбранную операцию.', 'Заданий нет');
           document.body.classList.toggle('wh-discovery-results',product);
           $('document-scan-feedback').textContent=product
             ? `GTIN ${data.gtin} · активных заданий: ${data.total}. `+(data.total ? data.can_add ? 'Выберите документ.' : 'Для добавления нужен полный КМ.' : 'КМ не добавлен: этот GTIN не ожидается.')
@@ -102,12 +112,12 @@ window.WarehouseFlow = {
             const choice=event.target.closest('[data-found-index]');if(!choice || getState().current)return;
             if(choosing)return;choosing=true;choice.disabled=true;
             try {$('document-scan').value='';await openDocument(data.documents[Number(choice.dataset.foundIndex)],product && data.can_add ? code : null);}
-            catch(error){$('document-scan-feedback').textContent=error.message;}
+            catch(error){$('document-scan-feedback').textContent=error.message;window.ScanScreen?.error(error.message);}
             finally {choosing=false;choice.disabled=false;}
           };
         }
-      } catch(error) {document.body.classList.remove('wh-discovery-results');$('document-scan-feedback').textContent=error.code==='network' ? 'Нет связи с сервером. Накладная не открыта. Повторите поиск после восстановления связи.' : error.message;}
-      finally {resolving=false;$('document-scan').disabled=false;$('document-scan-form').querySelector('button').disabled=false;renderStatus();listFocus.focus();}
+      } catch(error) {window.ScanScreen?.error(error.code==='network' ? 'Нет связи' : error.message,'Повторите поиск.');document.body.classList.remove('wh-discovery-results');$('document-scan-feedback').textContent=error.code==='network' ? 'Нет связи с сервером. Накладная не открыта. Повторите поиск после восстановления связи.' : error.message;}
+      finally {window.ScanScreen?.clearWaiting('lookup');resolving=false;$('document-scan').disabled=false;$('document-scan-form').querySelector('button').disabled=false;renderStatus();listFocus.focus();}
     }
     const listFocus=ScannerFocus.create({input:$('document-scan'),active:()=>!getState().current && !resolving,submit:resolve,resume:refresh});
     $('document-scan-form').onsubmit=event=>{event.preventDefault();resolve($('document-scan').value);};

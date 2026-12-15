@@ -42,6 +42,9 @@
     $('notice').textContent = '';
     const help=!admin && current && error ? WarehouseGuide.explain(s,code) : null;
     target.textContent=help ? [help.title,help.action].filter(Boolean).join('\n') : s;
+    if(mobile && error && s && !window.ScanScreen?.blocked()) {
+      window.ScanScreen?.error(help?.title || s,help?.action || 'Проверьте задание.');
+    }
     if(!admin) {$('scan-diagnostics').hidden=!help?.detail;$('scan-diagnostics-text').textContent=help?.detail || '';}
     flow?.render();
     target.className = error ? 'wh-bad' : 'wh-good';
@@ -143,15 +146,17 @@
     queue.shift(); savePending(); pendingState();
   }
   function pendingState() {
-    if (mobile) { mobile.render(); return; }
     if (admin) return;
-    if (queue.length && queueError && !flushing) {
+    const pending=mobile ? mobile.pending() : queue.length;
+    if (mobile) mobile.render();
+    else if (queue.length && queueError && !flushing) {
       $('pending').innerHTML = `Ожидают сохранения: ${queue.length} <button class="btn" id="retry-pending">Повторить отправку</button> <button class="btn" id="discard-pending">Удалить первый неподтверждённый код</button>`;
       $('retry-pending').onclick = () => { queueError=false; flush(); };
       $('discard-pending').onclick = () => { if (confirm('Удалить первый код из очереди? На сервер он не подтверждён.')) { const item=queue[0];acknowledgePending();flow?.record(item,{discarded:true}); queueError = false; pendingState(); flush(); } };
     } else $('pending').textContent = queue.length ? `Ожидают сохранения на сервере: ${queue.length}` : '';
-    $('check').disabled = !current || current.status !== 'active' || current.split_locked || current.scan_rejection || current.checking || queue.length > 0 || flushing;
-    $('complete').disabled = !current?.can_complete || queue.length > 0 || flushing || !!input.value;
+    $('check').disabled = !current || current.status !== 'active' || current.split_locked || current.scan_rejection || current.checking || pending > 0 || flushing;
+    $('complete').disabled = !current?.can_complete || pending > 0 || flushing || !!input.value;
+    if(mobile)$('hide-packed-document').disabled=!current?.packing_allowed || pending > 0;
     flow?.render();
   }
   const settingsEditor = admin ? AdminSettings.create({json, action, message, onSaved:config=>{defaultReceiptOrg=config.runtime.values.receipt_default_org;}}) : null;
@@ -534,6 +539,12 @@
         throw new Error('Не удалось восстановить очередь сканов. Не очищайте данные браузера. '+e.message);
       }
     }
+    if(mobile) {
+      $('connection').textContent='Подключено'; $('connection').dataset.state='online';
+      $('worker-device-settings').open=false;
+      $('worker-remaining').querySelector('details').open=false;
+      $('last-scan').querySelector('details').open=false;
+    }
     render(); showSection(); window.scrollTo(0,0); focus?.focus();
     if (queue.length) flush();
   }
@@ -607,6 +618,11 @@
       state = d.checking ? 'Проверяем КМ…' : !result ? '' : !d.check_current ? 'Есть изменения. Проверьте ещё раз.' : result.ok ? 'Всё совпадает.' : incompleteReceipt ? 'Продолжайте сканирование.' : 'Есть ошибки в КМ. Проверьте результат ниже.';
       $('worker-org').textContent = d.org_name + (d.recipient_name || d.recipient_inn ? ' → '+(d.recipient_name || d.recipient_inn) : '');
       const progress=WarehouseGuide.summary(d);
+      if(mobile) {
+        $('worker-meter').hidden=!progress.total;
+        $('worker-meter').max=progress.total || 1;
+        $('worker-meter').value=progress.quantity;
+      }
       $('worker-quantity').textContent=`${progress.quantity} / ${progress.total} шт.`;
       $('worker-verification').textContent=progress.pending ? `Ожидают проверки количества: ${progress.pending} упаковок` : progress.errors ? `Ошибочных упаковок: ${progress.errors}` : '';
       $('worker-plan').textContent = d.receipt_mode==='pn' ? `Позиций PN: ${d.lines.length}` : d.kind === 'receipt' ? `По документу: ${d.expected.length} КМ` : `Товаров: ${d.lines.length}`;
@@ -675,6 +691,8 @@
       $('worker-result').hidden = !result;
       $('worker-result-label').textContent = !d.check_current ? 'Предыдущая проверка' : verificationPending ? `Ожидают проверки ЧЗ: ${verificationPending} КМ` : errors ? `Ошибочные КМ: ${errors}` : missing ? `Ещё не считано: ${missing} КМ` : 'Результат проверки';
       const resultKey = d.id + ':' + d.result_at;
+      if(mobile && d.check_current && errors && !d.scan_rejection && workerResultSeen!==resultKey)
+        window.ScanScreen?.error('Ошибочных КМ: '+errors,'Откройте «Список КМ» и включите «Только ошибки».','Есть ошибки');
       if (workerResultSeen !== resultKey) { $('worker-result').open = !!(errors || ownerWarnings); workerResultSeen = resultKey; }
       if (errors) $('check-errors').insertAdjacentHTML('afterbegin', `<button class="btn wh-danger" data-show-errors>Показать ошибочные КМ (${errors})</button>`);
     }
@@ -722,16 +740,18 @@
       if(d.check_current && d.result?.ok && $('scan-feedback').textContent==='КМ сохранён на сервере. Проверка ещё требуется.') $('scan-feedback').textContent='Маркировка проверена.';
       input.disabled = d.status !== 'active' || d.warehouse_state==='packing_ready' || (d.split_locked && !d.split_rescan_allowed);
       input.disabled = input.disabled || !!d.scan_rejection || selectingSplit || scanSettingsSaving;
-      $('check-on-scan').checked = !!d.check_on_scan;
-      $('check-on-scan').disabled=true;
-      $('scan-mode').textContent=d.check_on_scan ? 'Каждый КМ проверяется сразу. Режим задаёт администратор.' : 'КМ сохраняются для пакетной проверки. Режим задаёт администратор.';
+      if (!mobile) {
+        $('check-on-scan').checked = !!d.check_on_scan;
+        $('check-on-scan').disabled=true;
+        $('scan-mode').textContent=d.check_on_scan ? 'Каждый КМ проверяется сразу. Режим задаёт администратор.' : 'КМ сохраняются для пакетной проверки. Режим задаёт администратор.';
+      }
       const scanLabel=$('scan-form').querySelector('label');
       if (scanLabel) scanLabel.textContent=d.split_selection ? 'Считайте выбранный исходный КМ' : 'Сканируйте КМ';
       if (d.scan_rejection) {
         const target=d.id+':'+d.scan_rejection.id;
         if (isolationTarget!==target) { $('isolation-confirm').checked=false; $('isolation-acknowledge').disabled=true; }
         isolationTarget=target;
-        $('isolation-message').textContent=d.scan_rejection.message;
+        $('isolation-message').textContent=mobile ? window.ScanScreen.reason(d.scan_rejection.message) : d.scan_rejection.message;
         $('isolation-help').hidden=d.runtime_settings?.values.report_issues===false;
         if (!$('isolation-dialog').open && !$('report-dialog').open) $('isolation-dialog').showModal();
       } else {
@@ -781,7 +801,12 @@
         $('connection').textContent = 'Документ недоступен'; $('connection').dataset.state='pending'; return;
       }
       if(e.status===403 && admin){$('connection').textContent='Сессия завершена — войдите снова';$('connection').dataset.state='pending';}
-      else {$('connection').textContent='Синхронизация недоступна: '+e.message;$('connection').dataset.state='offline';flow?.render();}
+      else {
+        if(mobile && $('connection').dataset.state!=='offline' && !document.querySelector('dialog[open]'))
+          window.ScanScreen?.error('Не удалось обновить задание.', 'Проверьте Wi-Fi и очередь.', 'Нет связи');
+        $('connection').textContent=mobile ? 'Нет связи' : 'Синхронизация недоступна: '+e.message;
+        $('connection').dataset.state='offline';flow?.render();
+      }
     }
   }
   function enqueue(code) {
@@ -820,10 +845,10 @@
       && !busy && !selectingSplit && !document.querySelector('dialog[open]') && !current.scan_rejection);
   }
   if (mobile) mobile.bind({
-    refresh: async()=>{await refresh();syncMobileContext();},
+    refresh: async()=>{await refresh(true);syncMobileContext();},
     sync:syncMobileContext,
-    queueUpdated:()=>flow?.render(),
-    notice:message,
+    queueUpdated:pendingState,
+
     lookup:code=>{if(!current)flow?.resolve(code);},
     selectPn:async text=>{
       const lines=current.receipt_mode==='pn' ? current.lines : current.kind==='shipment' ? current.lines.filter(l=>l.gtin && l.pn) : [];
@@ -938,7 +963,7 @@
   function completionCurrent() {
     return completionTarget && current?.id === completionTarget.id && current.can_complete &&
       current.version === completionTarget.version && current.result_at === completionTarget.resultAt &&
-      !queue.length && !input.value && !flushing;
+      !mobile?.pending() && !queue.length && !input.value && !flushing;
   }
   function updateCompletionPrompt() {
     if (admin) return;
@@ -950,7 +975,7 @@
     $('complete-later').disabled = completionBusy;
   }
   function promptCompletion() {
-    if (!current?.can_complete || queue.length || input.value || flushing) return;
+    if (!current?.can_complete || mobile?.pending() || queue.length || input.value || flushing) return;
     completionTarget = {id:current.id, version:current.version, resultAt:current.result_at};
     const operation = current.kind === 'receipt' ? 'приёмку' : 'сборку';
     $('complete-dialog').querySelector('h2').textContent = current.lines.some(l => l.gtin) ? 'Всё совпадает' : 'Проверка КМ не требуется';
@@ -1026,12 +1051,23 @@
   $('list-refresh').onclick = () => action(refresh);
   if (!admin) {
     $('worker-task-qr').onclick=()=>action(()=>download('/api/warehouse/documents/'+current.id+'/task-label.pdf','QR-задания.pdf'));
+    if(mobile) {
+      for (const id of ['worker-remaining','last-scan']) {
+        const section=$(id), details=document.createElement('details'), title=document.createElement('summary');
+        title.textContent=id==='last-scan' ? 'Последние сканы' : 'Осталось по товарам';
+        details.className='wh-disclosure';
+        section.querySelector('h3').remove();
+        details.append(title,...section.childNodes);
+        section.append(details);
+      }
+      $('document-meta').after($('worker-device-settings'));
+    }
     $('warehouse-device').textContent='ТСД: '+WarehouseGuide.identity();
     try { $('warehouse-sound').checked=localStorage.getItem('warehouse-sound')==='true'; } catch (_) {}
     document.addEventListener('pointerdown',()=>WarehouseGuide.enableSound($('warehouse-sound').checked),{once:true});
     $('warehouse-sound').onchange=()=>WarehouseGuide.enableSound($('warehouse-sound').checked);
     $('hide-packed-document').onclick=()=>action(async()=>{
-      if(queue.length || flushing || input?.value) throw new Error('Сначала сохраните все ожидающие сканы.');
+      if(mobile?.pending() || queue.length || flushing || input?.value) throw new Error('Сначала сохраните все ожидающие сканы.');
       const target=current;
       await json('/api/warehouse/documents/'+target.id+'/hide-packed',{method:'POST',body:{version:target.version,revision:target.revision}});
       await returnToDocuments('Передано в упаковку. Накладная убрана из списка склада.',target);
@@ -1067,7 +1103,7 @@
     $('scan-form').onsubmit = e => { e.preventDefault(); submitScan(); };
     input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submitScan(); } });
     $('check').onclick = () => action(async () => {
-      if (queue.length || input.value) throw new Error('Сначала сохраните все КМ и завершите ввод.');
+      if (mobile?.pending() || queue.length || input.value) throw new Error('Сначала сохраните все КМ и завершите ввод.');
       $('check').disabled = true; $('check-state').textContent = 'Проверка выполняется…';
       await json('/api/warehouse/documents/' + current.id + '/check', {method:'POST'}); await refresh(true);
       if(current?.kind==='receipt') promptCompletion();

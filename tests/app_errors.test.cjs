@@ -14,7 +14,7 @@ function setup() {
   let written = '';
   const S = { opsInFlight: 0 };
   const scanResult = { set innerHTML(v) { written = v; }, get innerHTML() { return written; } };
-  const sandbox = { S, scanResult, GisApi: { request: () => {} } };
+  const sandbox = { S, scanResult, nativeInspection: null, GisApi: { request: () => {} } };
   vm.runInNewContext(slice, sandbox);
   return sandbox;
 }
@@ -58,5 +58,10 @@ function setup() {
   assert.ok(!s.scanResult.innerHTML.includes('<img src=x'), 'raw markup leaked');
   assert.ok(!s.scanResult.innerHTML.includes('<b>'), 'retry not escaped');
   assert.ok(s.scanResult.innerHTML.includes('&lt;b&gt; повторите &lt;/b&gt;'), 'retry escaped wrongly');
-  console.log('esc/showScanError escaping OK');
+  let popup;
+  s.nativeInspection = {};
+  s.window = {ScanScreen:{error(value){popup=value;}}};
+  s.showScanError('Нет связи');
+  assert.equal(popup, 'Нет связи');
+  console.log('esc/showScanError escaping and native popup OK');
 })().catch(e => { console.error(e); process.exitCode = 1; });

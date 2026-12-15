@@ -16,7 +16,7 @@ class ScanOnlyWebView(context: Context) : WebView(context) {
 /** The existing scanner HTML/CSS/JS is packaged from its source at build time. */
 object InspectionPage {
     const val PATH = "/mobile/inspection"
-    private val files=setOf("style.css","theme.js","scanner-focus.js","api-request.js","app.js","inspection-mobile.js","inspection-mobile.css","operator-input-lock.js")
+    private val files=setOf("style.css","theme.js","scanner-focus.js","api-request.js","app.js","inspection-mobile.js","inspection-mobile.css","operator-input-lock.js", "scan-screen.js", "scan-screen.css")
     fun response(context: Context, uri: Uri): WebResourceResponse? {
         val path=uri.path ?: return null
         val asset=if(path==PATH) "inspection/index.html" else {

@@ -326,3 +326,53 @@ body[data-admin="false"] { padding-bottom:100px; }
 .wh-badge[data-status=receipt_completed] {color:var(--ok);background:var(--ok-bg)}
 .wh-receipt-scanning {margin:8px 0;padding:12px}
 .wh-receipt-scanning p {margin:6px 0 0}
+
+/* Embedded worker view. The native bar already has Operations and Queue. */
+body.wh-native {padding-bottom:84px;background:var(--bg)}
+.wh-native .wh-header {background:var(--bg);padding:2px 10px;border:0}
+.wh-native .wh-header .icon-btn {width:44px;height:44px}
+.wh-native #connection[data-state=online] {color:var(--ok)}
+.wh-native .wh-view-switch,.wh-native .wh-filter-number,.wh-native #list-tools label,
+.wh-native .wh-doc-extra,.wh-native .wh-doc-scans .wh-muted,.wh-native #document-scan-form,
+.wh-native #document-finder:not(:has(#document-scan-feedback:not(:empty))),
+.wh-native #worker-plan,.wh-native #warehouse-device,.wh-native #scan-diagnostics,
+.wh-native #scan-details label:first-child,.wh-native #wh-scan,.wh-native #scan-feedback:empty,
+.wh-native #worker-verification:empty,.wh-native #issue-state:empty,
+.wh-native #pending:empty,.wh-native #notice:empty {display:none!important}
+.wh-native #list-heading {margin:0 4px 8px}
+.wh-native #list-heading .wh-eyebrow {display:none}
+.wh-native #document-filters {padding:0;border:0;background:none;box-shadow:none}
+.wh-native #worker-extra-filters {width:100%;margin:0}
+.wh-native #list-tools {margin:4px}
+.wh-native .wh-list .wh-doc {gap:6px;padding:12px}
+.wh-native .wh-doc-identity b {font-size:19px}
+.wh-native .wh-doc-parties {font-size:15px}
+body.wh-native.wh-worker-document #document {padding:0 14px 12px;margin:0;border:0;box-shadow:none;border-radius:14px}
+.wh-native .wh-task-summary {position:static;border:0;padding:12px 0 4px}
+.wh-native .wh-worker-heading {display:flex;align-items:center;gap:10px}
+.wh-native #worker-org {font-size:13px;line-height:1.3;margin:4px 0}
+.wh-native #doc-title {font-size:19px;line-height:1.2}
+.wh-native #back {min-height:46px;padding:8px;font-size:14px}
+.wh-native .wh-worker-progress {display:grid;grid-template-columns:1fr auto;align-items:center;padding:4px 0;gap:5px}
+.wh-native .wh-worker-progress #worker-quantity {font-size:28px;letter-spacing:-.03em;grid-row:2;grid-column:1/-1;margin:0}
+.wh-native .wh-worker-progress #doc-count,.wh-native .wh-progress-label {font-size:14px;margin:0;color:var(--muted)}
+.wh-native #worker-meter {width:100%;height:12px;grid-column:1/-1;accent-color:var(--ok)}
+.wh-native .wh-scan {border:none;text-align:center;margin:10px 0;background:var(--neutral-bg);padding:14px}
+.wh-native .wh-scan label {font-weight:750;font-size:21px;color:var(--primary)}
+.wh-native #scan-feedback {white-space:pre-line}
+.wh-native .wh-worker-actions {display:flex;gap:8px;flex-wrap:wrap}
+.wh-native .wh-worker-actions .btn {flex:1 1 115px;min-height:50px;padding:8px;font-size:16px}
+.wh-native #hide-packed-document,.wh-native #complete {flex-basis:100%}
+.wh-native #last-scan,.wh-native #worker-remaining {padding:0;background:transparent;border:0;margin:0}
+.wh-native .wh-disclosure {margin:0;padding:0;border:0;border-radius:0;border-top:1px solid var(--border)}
+.wh-native .wh-disclosure summary {padding:14px 0;min-height:48px;font-size:16px}
+.wh-native #worker-device-settings label {min-height:52px;display:flex;align-items:center;gap:12px;font-size:16px}
+.wh-native #worker-device-settings input {width:26px;height:26px;flex:none;accent-color:var(--primary)}
+.wh-native .wh-live-status {min-height:50px}
+.wh-native .wh-live-status strong {font-size:16px}
+.wh-native #scanner-sync:empty {display:none}
+.wh-native #pending .btn {width:100%;min-height:48px;margin-bottom:8px;white-space:normal}
+.wh-native #warehouse-live-status.wh-quiet {display:none}
+.wh-native .wh-worker-progress #worker-meter {height:10px;border:0;border-radius:5px;overflow:hidden}
+.wh-native #worker-meter::-webkit-progress-bar {background:var(--surface-2)}
+.wh-native #worker-meter::-webkit-progress-value {background:var(--ok)}

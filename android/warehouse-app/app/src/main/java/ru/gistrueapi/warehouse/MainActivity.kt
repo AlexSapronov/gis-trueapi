@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     @Volatile private var screenGeneration = 0
     private var resumedTask: String? = null
     private var adminSettings = false
+    private lateinit var alerts: TaskAlerts
     private val tick = object : Runnable {
         override fun run() { if (foreground && ready) io.execute { drain() }; main.postDelayed(this, 2000) }
     }
@@ -56,15 +57,28 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        dark = prefs.getBoolean("dark", (resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES)
         if (KioskPolicy.managed(this)) prefs.edit().putBoolean("androidMaintenance", false).commit()
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN
         origin = prefs.getString("origin", null) ?: BuildConfig.OFFICE_HTTP_ORIGIN.also {
             if (it.isNotEmpty()) prefs.edit().putString("origin", it).commit()
         }
+        device // Initialize installation identity on the activity thread.
+        alerts = TaskAlerts(this, { origin }, { device }) { message ->
+            if (!foreground || nativeDialogOpen || issue != null || adminSettings || isFinishing || isDestroyed) false
+            else {
+                info(message, "Новые задания")
+                true
+            }
+        }
         io.execute { dao.recoverSending(); runOnUiThread { home() } }
         main.post(tick)
     }
-    override fun onResume() { super.onResume(); main.removeCallbacks(restoreKiosk); KioskPolicy.begin(this); foreground = true; diagnostic("resume"); startScanner() }
+    override fun onResume() { super.onResume(); main.removeCallbacks(restoreKiosk); KioskPolicy.begin(this); foreground = true
+        if (web != null && lookupReady) { ready = true; emit("refresh") }
+        diagnostic("resume"); startScanner(); alerts.resumed()
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         this.intent = intent
@@ -77,16 +91,64 @@ class MainActivity : Activity() {
         if (KioskPolicy.managed(this)) main.postDelayed(restoreKiosk, 400)
     }
     override fun onRestart() { super.onRestart(); home("Подтвердите продолжение после возврата") }
-    override fun onDestroy() { screenGeneration++; clearInspection(); main.removeCallbacks(tick); main.removeCallbacks(restoreKiosk); adapter?.stop(); destroyWeb(); io.shutdown(); inspectionIo.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { alerts.close(); screenGeneration++; clearInspection(); main.removeCallbacks(tick); main.removeCallbacks(restoreKiosk); adapter?.stop(); destroyWeb(); io.shutdown(); inspectionIo.shutdownNow(); super.onDestroy() }
 
-    private fun layout(): LinearLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 12, 16, 12); setBackgroundColor(Color.WHITE) }
-    private fun text(parent: LinearLayout, value: String): TextView = TextView(this).also { it.text = value; it.textSize = 17f; it.setTextColor(Color.BLACK); it.setPadding(0, 8, 0, 8); parent.addView(it) }
-    private fun button(parent: LinearLayout, title: String, action: () -> Unit) { parent.addView(Button(this).apply { text = title; minHeight = 56; setOnClickListener { action() } }) }
-    private fun info(value: String) { runOnUiThread { Toast.makeText(this, value, Toast.LENGTH_LONG).show() } }
-    private fun nativeStatus(value: String) { runOnUiThread { queueText?.text = (if (BuildConfig.HOME_TEST) "ТЕСТ · " else "") + value } }
+    private var webBar: LinearLayout? = null
+    private var issue: AlertDialog? = null
+    private var dark = false
+    private val backgroundColor get() = Color.parseColor(if (dark) "#080f18" else "#eef1f5")
+    private val ink get() = Color.parseColor(if (dark) "#f8fafc" else "#111827")
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun layout() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        setBackgroundColor(backgroundColor)
+    }
+    private fun text(parent: LinearLayout, value: String): TextView = TextView(this).also {
+        it.text = value; it.textSize = 17f; it.setTextColor(ink)
+        it.setPadding(0, dp(4), 0, dp(4)); parent.addView(it)
+    }
+    private fun styleButton(b: Button, primary: Boolean = false) {
+        val fill = if (primary) (if (dark) "#80b7ff" else "#075ad3") else (if (dark) "#243449" else "#ffffff")
+        b.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor(fill))
+        b.setTextColor(if (primary) backgroundColor else ink)
+        b.isAllCaps = false
+    }
+    private fun button(parent: LinearLayout, title: String, action: () -> Unit) {
+        parent.addView(Button(this).apply {
+            text = title; textSize = 17f; minHeight = dp(54)
+            styleButton(this, title == "Приёмка" || title == "Сборка отгрузки")
+            setOnClickListener { action() }
+        })
+    }
+    private fun presentation(data: JSONObject) {
+        dark = data.optBoolean("dark")
+        prefs.edit().putBoolean("dark", dark).apply()
+        webBar?.let { bar ->
+            bar.visibility = if (data.optBoolean("full")) View.GONE else View.VISIBLE
+            (bar.parent as? View)?.setBackgroundColor(backgroundColor)
+            for (i in 0 until bar.childCount) styleButton(bar.getChildAt(i) as Button)
+        }
+        web?.setBackgroundColor(backgroundColor)
+        queueText?.setTextColor(ink)
+    }
+    private fun popup() = AlertDialog.Builder(this, if (dark) android.R.style.Theme_Material_Dialog_Alert
+        else android.R.style.Theme_Material_Light_Dialog_Alert)
+    private fun info(value: String, title: String = "Внимание") = runOnUiThread {
+        if (!isDestroyed && !isFinishing && issue == null) {
+            adapter?.stop()
+            issue = popup().setTitle(title).setMessage(value)
+                .setCancelable(false).setPositiveButton("Понятно", null)
+                .setOnDismissListener { issue = null; if (!isDestroyed) startScanner() }.show()
+        }
+    }
+    private fun connectionError(reason: String) { home(); info(reason) }
+    private fun pageReady() {
+        queueText?.apply { text = "ТЕСТ"; visibility = if (BuildConfig.HOME_TEST) View.VISIBLE else View.GONE }
+    }
     private fun api() = Api(origin, device)
     private fun destroyWeb() {
-        reply = null
+        reply = null; webBar = null
         val previous=web;web=null
         if(previous!=null) {
             previous.stopLoading()
@@ -96,15 +158,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun home(note: String = "Сканируйте КМ — найдём задания для этого товара. Или выберите операцию.") {
+    private fun home(note: String = "Сканируйте КМ для поиска задания или выберите операцию.") {
         operatorKeyboard(); clearInspection()
         screenGeneration++; homeVisible = true; lookupReady = false; pendingLookup = null; queueText = null
         ready = false; allowed = false; task = null; resumedTask = null; adapter?.stop(); destroyWeb()
         diagnostic("home")
+        alerts.resumed()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val root = layout(); val scroll=ScrollView(this);scroll.addView(root);setContentView(scroll)
-        text(root, if (BuildConfig.HOME_TEST) "ТЕСТ · склад · только mock" else "Склад")
-        text(root, prefs.getString("name", "ТСД") ?: "ТСД")
+        val root = layout(); val scroll=ScrollView(this);scroll.setBackgroundColor(backgroundColor);scroll.addView(root);setContentView(scroll)
+        val name = prefs.getString("name", "ТСД")
+        text(root, if (BuildConfig.HOME_TEST) "ТЕСТ · $name" else "Склад · $name").apply {
+            textSize = 23f; setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
         text(root, note)
         if (origin.isEmpty()) text(root, "Сначала настройте сервер")
         button(root, "Проверка кода") { openInspection() }
@@ -115,10 +180,17 @@ class MainActivity : Activity() {
         startScanner()
         io.execute {
             val saved = dao.tasks().filter { it.origin == origin }
-            val rows = dao.all().filter { it.state in setOf("pending", "sending", "action", "rejected") }
+            val openRejections = saved.mapNotNull {
+                JSONObject(it.snapshot).optJSONObject("scan_rejection")?.optString("id")
+            }.toSet()
+            val rows = dao.all().filter {
+                val unresolved = it.state == "rejected" && it.result.isNotEmpty() &&
+                    JSONObject(it.result).optJSONObject("rejection")?.optString("id") in openRejections
+                it.origin == origin && (unresolved || it.state in setOf("pending", "sending", "action"))
+            }
             runOnUiThread {
                 if (homeVisible && web == null && !ready) {
-                    text(root, if (rows.isEmpty()) "Несохранённых сканов нет" else "Незавершённых сканов: ${rows.size}. Выберите задание для продолжения.")
+                    if (rows.isNotEmpty()) text(root, "Требуют внимания: ${rows.size}")
                     saved.filter { s -> rows.any { it.document == s.document && it.origin == s.origin && it.instance == s.instance } }.forEach { s ->
                         val d = JSONObject(s.snapshot)
                         button(root, "Продолжить: ${d.optString("number")} · ${if (s.operation == "receipt") "приёмка" else "сборка"}") { connect(s.operation, s.document) }
@@ -177,7 +249,7 @@ class MainActivity : Activity() {
                 origin = ServerPolicy.origin(origin, BuildConfig.HOME_TEST)
                 val r = api().json("/api/warehouse/mobile/capabilities")
                 if (r.status == 404 || (r.status == 200 && !ServerPolicy.compatible(r.body, BuildConfig.HOME_TEST))) {
-                    runOnUiThread { if (screenGeneration == generation) home("Сервер несовместим с этой версией приложения. Обновите сервер и проверьте тестовый/рабочий режим. Очередь сохранена.") }
+                    runOnUiThread { if (screenGeneration == generation) connectionError("Не удалось открыть задания. Обратитесь к ответственному за «Честный знак».") }
                     return@execute
                 }
                 check(r.status == 200) { "Сервер недоступен" }
@@ -190,7 +262,7 @@ class MainActivity : Activity() {
                 }
             } catch (error: Exception) {
                 diagnostic("connection failed: ${error.javaClass.simpleName}")
-                runOnUiThread { if (screenGeneration == generation) home("Нет связи или несовместимое окружение. Очередь сохранена. Проверьте сервер и повторите сканирование.") }
+                runOnUiThread { if (screenGeneration == generation) connectionError("Нет связи. Проверьте Wi-Fi и повторите действие. Очередь сохранена.") }
             }
         }
     }
@@ -200,11 +272,11 @@ class MainActivity : Activity() {
         operatorKeyboard()
         destroyWeb()
         homeVisible = false; lookupReady = false
-        val root = layout(); setContentView(root)
-        val bar = LinearLayout(this)
+        val root = layout().apply { setPadding(0, 0, 0, 0) }; setContentView(root)
+        val bar = LinearLayout(this); webBar = bar
         fun navigation(title: String, action: () -> Unit) {
             bar.addView(Button(this).apply {
-                text = title; textSize = 14f; minHeight = (48 * resources.displayMetrics.density).toInt()
+                styleButton(this); text = title; textSize = 16f; minHeight = (48 * resources.displayMetrics.density).toInt()
                 setOnClickListener { action() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
@@ -214,7 +286,7 @@ class MainActivity : Activity() {
         queueText = text(root, (if (BuildConfig.HOME_TEST) "ТЕСТ · " else "") + "Загружаем рабочую страницу…").apply {
             textSize=12f; setPadding(0,0,0,4); maxLines=2
         }
-        val view = ScanOnlyWebView(this); web = view
+        val view = ScanOnlyWebView(this); web = view; view.setBackgroundColor(backgroundColor)
         view.isLongClickable=false;view.setOnLongClickListener { true }
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -226,7 +298,7 @@ class MainActivity : Activity() {
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            home("Обновите Android System WebView: безопасный bridge не поддерживается"); return
+            connectionError("Обновите Android System WebView: безопасный bridge не поддерживается"); return
         }
         WebViewCompat.addWebMessageListener(view, "WarehouseHost", setOf(origin)) { sourceView, message, source, isMain, proxy ->
             if (sourceView !== web || !isMain || !ServerPolicy.sameOrigin(source.toString(), origin)) return@addWebMessageListener
@@ -234,9 +306,9 @@ class MainActivity : Activity() {
             try { handle(JSONObject(message.data ?: "{}")) } catch (_: Exception) { info("Сообщение приложения не распознано") }
         }
         val inputLock=assets.open("inspection/static/operator-input-lock.js").bufferedReader().use { it.readText() }
-        if(BuildConfig.DEBUG) view.webChromeClient=object : WebChromeClient() {
+        view.webChromeClient=object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                if(message.messageLevel()==ConsoleMessage.MessageLevel.ERROR) android.util.Log.e("WarehouseWeb",message.message())
+                if(BuildConfig.DEBUG && message.messageLevel()==ConsoleMessage.MessageLevel.ERROR) android.util.Log.e("WarehouseWeb",message.message())
                 return true
             }
         }
@@ -258,11 +330,11 @@ class MainActivity : Activity() {
                 return r.isForMainFrame && u.path != (if(inspection) InspectionPage.PATH else "/warehouse")
             }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, error: WebResourceError) {
-                if (r.isForMainFrame) home("Соединение прервано. Очередь сохранена на устройстве.")
+                if (web === v && r.isForMainFrame) connectionError("Соединение прервано. Очередь сохранена на устройстве.")
             }
             override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: android.net.http.SslError) { handler.cancel() }
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
-                home("WebView остановлен. Очередь сохранена. Выберите задание заново.")
+                if (web === v) connectionError("Очередь сохранена. Выберите задание заново.")
                 return true
             }
         }
@@ -274,7 +346,7 @@ class MainActivity : Activity() {
         ready = true; startScanner()
         diagnostic("web opened")
         main.postDelayed({
-            if (web === view && !lookupReady) home("Рабочая страница не загрузилась. Очередь сохранена. Повторите подключение; если ошибка повторяется, обновите Android System WebView.")
+            if (web === view && !lookupReady) connectionError("Не удалось загрузить задание. Проверьте связь и повторите действие.")
         }, 15000)
     }
 
@@ -285,9 +357,10 @@ class MainActivity : Activity() {
     private fun handle(m: JSONObject) {
         if (m.optInt("v") != 1) return
         val d = m.optJSONObject("data") ?: JSONObject()
+        if (m.optString("type") == "presentation") { presentation(d); return }
         if(inspectionVisible) {
             when(m.optString("type")) {
-                "inspection-ready" -> {lookupReady=true;nativeStatus("Сканируйте КМ для проверки")}
+                "inspection-ready" -> {lookupReady=true;pageReady()}
                 "inspection-request" -> inspectionRequest(d)
             }
             return
@@ -295,10 +368,10 @@ class MainActivity : Activity() {
         when (m.optString("type")) {
             "lookup-ready" -> {
                 lookupReady = true
-                if (task == null) nativeStatus("Сканируйте КМ или выберите задание")
+                pageReady()
                 pendingLookup?.let { pendingLookup = null; emit("lookup", JSONObject().put("raw", it)) }
             }
-            "hello" -> emit("hello", JSONObject().put("device", device).put("name", prefs.getString("name", "ТСД")).put("instance", instance))
+            "hello" -> emit("hello", JSONObject().put("liveCheck", true).put("device", device).put("name", prefs.getString("name", "ТСД")).put("instance", instance))
             "context" -> {
                 val next = d.optJSONObject("document")
                 task = next
@@ -324,7 +397,7 @@ class MainActivity : Activity() {
 
     private fun startScanner() {
         adapter?.stop()
-        if (!foreground || nativeDialogOpen || (!ready && !inspectionVisible && !(homeVisible && origin.isNotEmpty()))) return
+        if (!foreground || issue != null || nativeDialogOpen || (!ready && !inspectionVisible && !(homeVisible && origin.isNotEmpty()))) return
         val channel = prefs.getString("channel", "broadcast")
         adapter = if (channel == "emulator" && BuildConfig.HOME_TEST) EmulatorScannerAdapter()
         else if (channel == "broadcast") MertechBroadcastAdapter(this,
@@ -336,8 +409,9 @@ class MainActivity : Activity() {
     }
     private fun receive(raw: String, selectedDocument: String? = null) {
         diagnostic("scanner event")
-        if (!foreground || nativeDialogOpen || raw.isEmpty()) return
+        if (!foreground || issue != null || nativeDialogOpen || raw.isEmpty()) return
         if (inspectionVisible) {
+            if (inspectionBusy) { info("Предыдущая проверка ещё идёт. Считайте последнюю упаковку ещё раз после результата."); return }
             if(lookupReady) emit("inspect",JSONObject().put("raw",raw)) else info("Экран загружается. Повторите сканирование.")
             return
         }
@@ -356,31 +430,35 @@ class MainActivity : Activity() {
         // Sending still waits for allowed=true and the normal server rules.
         if (!allowed && selectedDocument == null) { info("Скан не принят. Выполните действие на экране и повторите сканирование."); return }
         val captured = JSONObject(d.toString())
+        val id = UUID.randomUUID().toString()
+        emit("reading", JSONObject().put("id", id).put("document", captured.getString("id")))
         val capturedOrigin = origin; val capturedInstance = instance
         io.execute {
             try {
-                val id = UUID.randomUUID().toString()
                 val request = JSONObject().put("protocol", 1).put("instance_id", capturedInstance).put("request_id", id)
                     .put("document_id", captured.getString("id")).put("operation", captured.getString("kind"))
                     .put("version", captured.getInt("version")).put("revision", captured.getInt("revision")).put("code", raw)
+                if (captured.has("mobile_live_check")) request.put("live_check", captured.getBoolean("mobile_live_check"))
                 val selection = captured.optJSONObject("split_selection")
                 if (selection != null) request.put("selection_id", selection.getString("id"))
                 dao.insert(QueuedScan(id=id, device=device, origin=capturedOrigin, instance=capturedInstance,
                     document=captured.getString("id"), operation=captured.getString("kind"), raw=raw,
                     createdAt=System.currentTimeMillis(), request=request.toString()))
                 emit("local", JSONObject().put("id", id).put("document", captured.getString("id")))
-                nativeStatus("Считано устройством · надёжно сохранено локально")
                 publishQueue(); drain()
-            } catch (_: Exception) { info("Не удалось записать скан. Повторите его после освобождения памяти.") }
+            } catch (_: Exception) {
+                emit("write-error", JSONObject().put("id", id).put("document", captured.getString("id")))
+            }
         }
     }
 
     private fun publishQueue() {
-        val rows = dao.all().filter { it.origin == origin && it.instance == instance && it.document == task?.optString("id") }
+        val active = task?.optString("id") ?: return
+        val rows = dao.all().filter { it.origin == origin && it.instance == instance && it.document == active }
         val a = JSONArray()
         rows.forEach { a.put(JSONObject().put("id", it.id).put("state", it.state).put("error", it.error)
             .put("attempts", it.attempts).put("result", if (it.result.isEmpty()) JSONObject() else JSONObject(it.result))) }
-        emit("queue", JSONObject().put("rows", a))
+        emit("queue", JSONObject().put("document", active).put("rows", a))
     }
 
     private var nextAttemptAt = 0L
@@ -395,6 +473,10 @@ class MainActivity : Activity() {
             if (caps.status != 200 || !ServerPolicy.compatible(caps.body, BuildConfig.HOME_TEST) || caps.body.optString("instance_id") != row.instance) {
                 dao.update(row.copy(state="action", error="Несовместимая версия, окружение или экземпляр сервера. Отправка остановлена.")); publishQueue(); return
             }
+            if (JSONObject(row.request).optBoolean("live_check") && !caps.body.optBoolean("live_check")) {
+                dao.update(row.copy(state="action", error="Для проверки требуется обновление сервера."))
+                publishQueue(); return
+            }
             dao.update(row.copy(state="sending", attempts=row.attempts+1)); publishQueue()
             val body = JSONObject(row.request)
             val split = body.has("selection_id")
@@ -406,7 +488,6 @@ class MainActivity : Activity() {
             val saved = row.copy(state=state, attempts=row.attempts+1, result=response.body.toString(),
                 error=response.body.optString("message", if (response.status in 200..299) "" else "Проверьте задание и повторите явно"))
             dao.update(saved)
-            nativeStatus(ScanOutcome.label(state))
             if (state != "pending") allowed = false // Wait for a fresh web scenario/context, including isolation/PN gates.
             if (state == "pending") nextAttemptAt = System.currentTimeMillis() + (2000L shl row.attempts.coerceAtMost(5))
             else nextAttemptAt = 0
@@ -456,9 +537,16 @@ class MainActivity : Activity() {
         allowed = false; nativeDialogOpen = true; adapter?.stop()
         io.execute {
             val rows = dao.all()
+            val numbers = dao.tasks().associate { it.key to JSONObject(it.snapshot).optString("number") }
+            val contents = rows.asReversed().joinToString("\n\n") {
+                val kind = if (it.operation == "receipt") "Приёмка" else "Сборка"
+                val number = numbers[it.instance + "/" + it.document].orEmpty()
+                val time = android.text.format.DateFormat.format("dd.MM HH:mm", it.createdAt)
+                "$kind № $number · $time\n${ScanOutcome.label(it.state)}"
+            }
             runOnUiThread {
-                val contents = rows.joinToString("\n\n") { "${it.operation} · ${it.document.take(8)}\n${it.origin}\n${ScanOutcome.label(it.state)} · попыток ${it.attempts}\n${it.error}" }
-                AlertDialog.Builder(this).setTitle("Очередь: ${rows.size}").setMessage(contents.ifEmpty { "Нет сохранённых сканов" })
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                popup().setTitle("Очередь: ${rows.size}").setMessage(contents.ifEmpty { "Нет сохранённых сканов" })
                     .setPositiveButton("Закрыть", null)
                     .setOnDismissListener { nativeDialogOpen = false; emit("refresh"); startScanner() }.show()
             }
@@ -504,20 +592,20 @@ class MainActivity : Activity() {
     private fun unlockSettings() {
         allowed = false; nativeDialogOpen = true; adapter?.stop()
         val first = !prefs.contains("pin")
-        val keypad=layout();val field=TextView(this).apply { textSize=24f;gravity=Gravity.CENTER;minHeight=48 }
+        val keypad=layout();val field=TextView(this).apply { setTextColor(ink);textSize=24f;gravity=Gravity.CENTER;minHeight=48 }
         keypad.addView(field);val entered=StringBuilder()
         fun showPin() {field.text="●".repeat(entered.length)}
         listOf(listOf("1","2","3"),listOf("4","5","6"),listOf("7","8","9"),listOf("Очистить","0","⌫")).forEach { row ->
             val bar=LinearLayout(this)
             row.forEach { key -> bar.addView(Button(this).apply {
-                text=key;minHeight=(48*resources.displayMetrics.density).toInt()
+                styleButton(this);text=key;minHeight=(48*resources.displayMetrics.density).toInt()
                 setOnClickListener {
                     when(key) {"Очистить" -> entered.clear();"⌫" -> if(entered.isNotEmpty())entered.deleteCharAt(entered.lastIndex);else -> if(entered.length<32)entered.append(key)}
                     showPin()
                 }
             },LinearLayout.LayoutParams(0,-2,1f)) };keypad.addView(bar)
         }
-        AlertDialog.Builder(this).setTitle(if (first) "Первичная настройка" else "Защищённые настройки").setView(keypad)
+        popup().setTitle(if (first) "Первичная настройка" else "Защищённые настройки").setView(keypad)
             .setPositiveButton("Продолжить") { _, _ ->
                 val pin = entered.toString()
                 if (first && pin.length >= 6) {
@@ -532,10 +620,10 @@ class MainActivity : Activity() {
     private fun settings() {
         adminSettings=true;window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         screenGeneration++; ready = false; homeVisible = false; destroyWeb(); adapter?.stop()
-        val root = layout(); val scroll = ScrollView(this); scroll.addView(root); setContentView(scroll)
+        val root = layout(); val scroll = ScrollView(this); scroll.setBackgroundColor(backgroundColor); scroll.addView(root); setContentView(scroll)
         text(root, "Настройки администратора · очередь остаётся на своём сервере")
         fun field(label: String, key: String, default: String): EditText {
-            text(root, label); return EditText(this).also { it.setText(prefs.getString(key, default)); it.setSingleLine(true); root.addView(it) }
+            text(root, label); return EditText(this).also { it.setTextColor(ink); it.setText(prefs.getString(key, default)); it.setSingleLine(true); root.addView(it) }
         }
         val url = field("URL сервера", "origin", "")
         val name = field("Имя устройства", "name", "Склад-03")

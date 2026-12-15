@@ -26,7 +26,7 @@ class CodeInspectionTest {
     private fun caps()=JSONObject().put("protocol",1).put("min_apk",1).put("queue_owner","native")
         .put("discovery_protocol",1).put("environment","test").put("mode","mock")
     private fun answer()=JSONObject().put("verdict","ok").put("api_checked",true)
-        .put("product_name","ТЕСТОВЫЙ ТОВАР").put("quantity_in_pack",60).put("status","INTRODUCED")
+        .put("pn","M-123").put("product_name","ТЕСТОВЫЙ ТОВАР").put("quantity_in_pack",60).put("status","INTRODUCED")
         .put("ours",true).put("our_org_name","Тестовая организация")
 
     @Test fun exactPayloadAndOnlyTheOriginalReadEndpoint() {
@@ -97,7 +97,9 @@ class CodeInspectionTest {
             db=Room.databaseBuilder(context,QueueDatabase::class.java,"warehouse.db").build()
             val queue=db.queue().all();val documents=db.queue().tasks()
             val button=awaitText("Проверка кода");inst.runOnMainSync{(button as Button).performClick()}
-            awaitText((if(BuildConfig.HOME_TEST) "ТЕСТ · " else "")+"Сканируйте КМ для проверки")
+            // pageReady keeps a test marker in the host. The scan hint now lives in WebView.
+            awaitText("ТЕСТ")
+            assertEquals("true",js("!!window.ScanScreen && !!window.NativeInspection"))
             inst.runOnMainSync {
                 val view=web(activity!!.window.decorView)!!
                 assertNull(view.onCreateInputConnection(EditorInfo()))
@@ -112,6 +114,11 @@ class CodeInspectionTest {
             var shown=false
             repeat(150){if(!shown && js("document.getElementById('scan-result').innerText.includes('ТЕСТОВЫЙ ТОВАР')")=="true")shown=true;if(!shown)Thread.sleep(100)}
             assertTrue("Original module did not render the result",shown)
+            assertEquals("true",js("""(()=>{
+              const screen=document.querySelector('.scan-screen[data-kind="good"]');
+              return !!screen && screen.innerText.includes('Проверено') &&
+                screen.innerText.includes('M-123') && screen.innerText.includes('60 шт.') && screen.offsetHeight===innerHeight;
+            })()"""))
             failure?.let {throw AssertionError("Read server failed",it)}
             val writes=requests.filter {it.second!=null};assertEquals(listOf("/api/scan"),writes.map{it.first})
             assertEquals(raw,writes.single().second!!.getString("code"));assertEquals(1,writes.single().second!!.length())
