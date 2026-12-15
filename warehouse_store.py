@@ -505,6 +505,22 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                           (gtd_message or '', document_id))
         return changed
 
+    def _shipment_gtd_changed(self, c, document_id, gtd_state, gtd_message):
+        if c.execute("""UPDATE warehouse_documents SET status='active',completed_at=NULL
+                        WHERE id=? AND status='completed' AND archived_at IS NULL""", (document_id,)).rowcount:
+            self._event(c, document_id, 'reopened', {'reason':'shipment_gtd_changed'}, actor='system')
+        self._bump(c, document_id)
+        self._event(c, document_id, 'shipment_gtd_updated',
+                    {'gtd_state': gtd_state, 'gtd_message': gtd_message}, actor='admin')
+
+    def apply_shipment_gtd(self, c, document_id, gtd):
+        """Accounting pass inside atomic_import. Never rewrite source items or scans."""
+        changed = self._replace_shipment_gtd(c, document_id, gtd_rows=gtd['rows'],
+                                             gtd_state=gtd['state'], gtd_message=gtd['message'])
+        if changed:
+            self._shipment_gtd_changed(c, document_id, gtd['state'], gtd['message'])
+        return changed
+
     def sync_shipment_invoice(self, invoice_id, header, lines, *, source_items=None, gtd_rows=None, gtd_state=None, gtd_message=None):
         """One invoice per write transaction: scan/check operations serialize with sync."""
         with self.connection(True) as c:
@@ -567,12 +583,7 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                         c.execute('INSERT INTO warehouse_shipment_sources VALUES (?,?,?)',
                                   (header['org_inn'], invoice_id, document_id))
                     if metadata_changed:
-                        if d['status']=='completed' and not d['archived_at']:
-                            c.execute("UPDATE warehouse_documents SET status='active',completed_at=NULL WHERE id=?",(document_id,))
-                            self._event(c,document_id,'reopened',{'reason':'shipment_gtd_changed'},actor='system')
-                        self._bump(c, document_id)
-                        self._event(c, document_id, 'shipment_gtd_updated',
-                                    {'gtd_state': gtd_state, 'gtd_message': gtd_message}, actor='admin')
+                        self._shipment_gtd_changed(c, document_id, gtd_state, gtd_message)
                     current = self._snapshot(c, document_id)
                     return dict(status='updated' if metadata_changed else 'unchanged',
                                 document_id=document_id, gtd_state=current['gtd_state'],

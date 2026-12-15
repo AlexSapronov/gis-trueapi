@@ -128,11 +128,13 @@ def parse_bulk(content, *, samples=False):
         book.close()
 
 
-def import_bulk(store, content, gtd_content=None, *, samples=False):
-    if samples and gtd_content:
+def import_bulk(store, content=None, gtd_content=None, *, samples=False):
+    if content is None and gtd_content is None:
+        raise WarehouseError('Выберите складскую или бухгалтерскую выгрузку')
+    if samples and gtd_content is not None:
         raise WarehouseError("Для образцов бухгалтерская накладная не используется")
-    groups = parse_bulk(content, samples=samples)
-    gtd_rows = parse_gtd_file(gtd_content) if gtd_content else None
+    groups = parse_bulk(content, samples=samples) if content is not None else []
+    gtd_rows = parse_gtd_file(gtd_content) if gtd_content is not None else None
     with store.database.atomic_import() as db:
         return _apply_bulk(store, db, groups, gtd_rows, samples)
 
@@ -140,8 +142,40 @@ def import_bulk(store, content, gtd_content=None, *, samples=False):
 def _apply_bulk(store, db, groups, gtd_rows, samples):
     from shipment_report import latest_accounting_items
     previous_accounting = latest_accounting_items(db) if not samples else {}
-    plan = ImportPlan(db,groups,gtd_rows,previous_accounting) if gtd_rows else None
-    allocator = plan.pool if plan else None
+    report = _sync_warehouse(store, groups, samples, previous_accounting)
+    warehouse_counts = {k: sum(r['status'] == k for r in report)
+                        for k in ('created', 'updated', 'unchanged', 'skipped', 'error')}
+    plan = None
+    if gtd_rows is not None:
+        plan = _apply_accounting(store, db, report, gtd_rows, previous_accounting)
+    for item in report:
+        if item.get('recipient_inn') and not item.get('marking_policy'):
+            item['marking_policy'] = store._marking_policy(db, {
+                'kind': 'shipment', 'recipient_inn': item['recipient_inn']})
+    result = dict(results=report, counts={key: sum(r['status'] == key for r in report)
+                                       for key in ('created', 'updated', 'unchanged', 'skipped', 'error')})
+    result['warehouse_counts'] = warehouse_counts
+    result['accounting_counts'] = {
+        key: sum(r.get('accounting_status') == key for r in report)
+        for key in ('linked_existing', 'corrected', 'ambiguous', 'waiting', 'conflict', 'invalid')
+    }
+    if not samples and not plan:
+        for item in report:
+            if item.get('gtd_state') == 'pending' and item.get('status') != 'skipped':
+                item['accounting_status'] = 'waiting'
+                result['accounting_counts']['waiting'] += 1
+    report_id = store.save_bulk_report(result)
+    if plan:
+        from paper_withdrawal import backfill_legacy_accounting
+        excluded = {item['document_id'] for item in report if item.get('document_id')}
+        plan.release_for_backfill(excluded)
+        result['accounting_refreshed'] = backfill_legacy_accounting(store, plan.pool, excluded)
+    result['report_url'] = '/api/admin/warehouse/shipment-invoices/reports/' + report_id
+    return result
+
+
+def _sync_warehouse(store, groups, samples, previous_accounting):
+    from shipment_report import matching_accounting_links
     report = []
     for group in groups:
         base = dict(invoice_id=group['invoice_id'], number=group['number'],
@@ -175,14 +209,6 @@ def _apply_bulk(store, db, groups, gtd_rows, samples):
                       recipient_name=group['recipient_name'] or ('Образцы' if samples else ''),
                       shipment_mode='samples' if samples else 'sale')
         try:
-            if gtd_rows is None:
-                gtd = dict(state=None, rows=None, message=None)
-            else:
-                known = plan.document(group)
-                if known and not known['shipped_at'] and conflicts(
-                        previous_accounting.get(known['id'], {}), plan.closed):
-                    raise WarehouseError('УПД уже связан с отгруженным заданием. Нужна адресная сверка.',409)
-                gtd, taken = plan.plan(group)
             source_items = []
             source_map = {}
             for item in group['lines']:
@@ -194,44 +220,101 @@ def _apply_bulk(store, db, groups, gtd_rows, samples):
                 source_map[key]['quantity'] += item['quantity']
             result = store.sync_shipment_invoice(
                 group['invoice_id'], header, list(merged.values()),
-                source_items=source_items, gtd_rows=gtd['rows'],
-                gtd_state=gtd['state'], gtd_message=gtd['message'])
+                source_items=source_items)
             current = store.get(result['document_id']) if result.get('document_id') else None
             accounting_links = []
-            if allocator and (result['status'] in ('created', 'updated', 'unchanged')):
-                accounting_links = [dict(number=gtd_rows[i]['number'], good_id=gtd_rows[i]['good_id'],
-                                         declaration=gtd_rows[i]['declaration'], quantity=quantity,
-                                         **{key:gtd_rows[i][key] for key in ('from_inn','to_inn','document_date','unit_price','rub_unit_price','currency','is_return','withdrawal_error') if key in gtd_rows[i]})
-                                    for i, quantity in taken]
-                old = previous_accounting.get(result['document_id'], {}).get('accounting_links', [])
-                if result['status'] == 'unchanged' and signature(old) != signature(accounting_links):
-                    db.execute('UPDATE warehouse_documents SET revision=revision+1 WHERE id=?',
-                               (result['document_id'],))
-                if result['document_id'] not in plan.reserved and group['invoice_id'] not in plan.exact:
-                    allocator.commit(taken)
-            elif allocator is None and not samples and current and result['status'] == 'unchanged':
-                from shipment_report import matching_accounting_links
+            if not samples and current and result['status'] == 'unchanged':
                 accounting_links = matching_accounting_links(current, previous_accounting.get(current['id']))
             report.append({**base, **result, 'accounting_links': accounting_links,
-                           'accounting_file_uploaded': allocator is not None,
+                           'accounting_file_uploaded': False, 'warehouse_status': result['status'],
                            'accounting_metadata_only': False,
                            'marking_policy': current['marking_policy'] if current else None,
                            'gtd_state': current['gtd_state'] if current else 'none',
                            'gtd_message': current['gtd_message'] if current else result.get('message', '')})
         except WarehouseError as exc:
             report.append({**base, 'status': 'error', 'message': exc.message})
-    with store.connection() as c:
-        for item in report:
-            if item.get('recipient_inn') and not item.get('marking_policy'):
-                item['marking_policy'] = store._marking_policy(c, {
-                    'kind': 'shipment', 'recipient_inn': item['recipient_inn']})
-    result = dict(results=report, counts={key: sum(r['status'] == key for r in report)
-                                       for key in ('created', 'updated', 'unchanged', 'skipped', 'error')})
-    report_id = store.save_bulk_report(result)
-    if allocator:
-        from paper_withdrawal import backfill_legacy_accounting
-        excluded = {item['document_id'] for item in report if item.get('document_id')}
-        plan.release_for_backfill(excluded)
-        result['accounting_refreshed'] = backfill_legacy_accounting(store,allocator,excluded)
-    result['report_url'] = '/api/admin/warehouse/shipment-invoices/reports/' + report_id
-    return result
+    return report
+
+
+def _open_groups(db, uploaded, history):
+    """Use original GoodIds, including unmarked lines merged by the scanner."""
+    groups = {}
+    for row in db.execute("""
+        SELECT d.id,d.number,d.org_inn,d.recipient_inn,d.recipient_name,s.invoice_id,
+               d.gtd_state,i.good_id,i.gtin,i.pn,i.quantity
+        FROM warehouse_documents d
+        JOIN warehouse_shipment_sources s ON s.document_id=d.id AND s.org_inn=d.org_inn
+        JOIN warehouse_shipment_items i ON i.document_id=d.id
+        WHERE d.kind='shipment' AND d.shipment_mode='sale' AND d.gtd_required=1
+          AND d.status IN ('active','completed') AND d.recipient_inn<>''
+          AND d.shipped_at IS NULL AND d.deleted_at IS NULL AND d.archived_at IS NULL
+        ORDER BY d.id,i.good_id,i.gtin"""):
+        # An incremental workbook cannot revoke another task's accepted breakdown.
+        # Its quantities are still reserved from history by ImportPlan.
+        if row['id'] not in groups:
+            groups[row['id']] = dict(
+                preserve=(row['id'] not in uploaded and row['gtd_state'] == 'ready'
+                          and bool(history.get(row['id'], {}).get('accounting_links'))),
+                invoice_id=row['invoice_id'], number=row['number'], org_inn=row['org_inn'],
+                recipient_inn=row['recipient_inn'], recipient_name=row['recipient_name'],
+                lines=[], errors=[])
+        groups[row['id']]['lines'].append({k: row[k] for k in ('good_id','gtin','pn','quantity')})
+    return {key: g for key, g in groups.items() if any(x['gtin'] for x in g['lines'])}
+
+
+def _apply_accounting(store, db, report, rows, history):
+    uploaded = {r['document_id']: r for r in report if r.get('document_id')
+                and r['status'] in ('created', 'updated', 'unchanged')}
+    failed = {(r['org_inn'], r['invoice_id']) for r in report if r['status'] == 'error'}
+    groups = _open_groups(db, uploaded, history)
+    plan = ImportPlan(db, groups.values(), rows, history)
+    for key, item in uploaded.items():
+        doc = plan.document(item)
+        if doc and doc['archived_at'] and (key in plan.partial or key in plan.revised):
+            message = 'Данные ГТД архивного задания изменены. Сначала верните его из архива.'
+            item.update(status='error', message=message, gtd_message=message, accounting_status='conflict')
+    for key, group in groups.items():
+        if group['preserve']:
+            # Only a complete, uniquely owned correction may change an accepted
+            # breakdown outside the warehouse file. Leave manual edits intact.
+            if key not in plan.revised or history[key].get('accounting_metadata_only'):
+                continue
+        item = uploaded.get(key)
+        if item is None:
+            if (group['org_inn'], group['invoice_id']) in failed:
+                continue  # Still counted as a competitor.
+            item = {k: v for k, v in group.items() if k not in ('lines', 'errors', 'preserve')}
+            item.update(document_id=key, has_marked_goods=True, status='unchanged',
+                        warehouse_status=None, accounting_metadata_only=False)
+            report.append(item)
+        old = history.get(key, {})
+        if conflicts(old, plan.closed):
+            item.update(status='error', accounting_status='conflict',
+                        gtd_message='УПД уже связан с отгруженным заданием. Нужна адресная сверка.')
+            item['message'] = item['gtd_message']
+            continue
+        gtd, taken = plan.plan(group)
+        try:
+            store._assert_split_unlocked(db, key)
+        except WarehouseError as exc:
+            item.update(status='error', message=exc.message, gtd_message=exc.message,
+                        accounting_status='conflict')
+            continue
+        changed = store.apply_shipment_gtd(db, key, gtd)
+        links = [dict(number=rows[i]['number'], good_id=rows[i]['good_id'],
+                      declaration=rows[i]['declaration'], quantity=quantity,
+                      **{k: rows[i][k] for k in ('from_inn','to_inn','document_date','unit_price',
+                         'rub_unit_price','currency','is_return','withdrawal_error') if k in rows[i]})
+                 for i, quantity in taken]
+        if not changed and signature(old.get('accounting_links', [])) != signature(links):
+            db.execute('UPDATE warehouse_documents SET revision=revision+1 WHERE id=?', (key,))
+        if key not in plan.reserved and not plan.is_exact(group):
+            plan.pool.commit(taken)
+        if changed and item['status'] == 'unchanged':
+            item['status'] = 'updated'
+        outcome = gtd.get('reason', {'ready': 'linked', 'pending': 'waiting', 'invalid': 'invalid'}[gtd['state']])
+        if links and key not in uploaded:
+            outcome = 'corrected' if group['preserve'] else 'linked_existing'
+        item.update(accounting_links=links, accounting_file_uploaded=True,
+                    accounting_status=outcome, gtd_state=gtd['state'], gtd_message=gtd['message'])
+    return plan

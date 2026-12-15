@@ -162,7 +162,7 @@ def report_sheets(report):
                    item.get('recipient_name') or '', item.get('recipient_inn') or '',
                    item.get('org_inn') or '', link['good_id'], link['declaration'])
             links[key] += link['quantity']
-    return {
+    sheets = {
         'Уточнить действия с КМ': [['Клиент', 'ИНН', 'Статус'],
             *[[name, inn, reason] for (inn, reason), name in clients.items()]],
         'Готовы к XML УПД': [['Бухгалтерская накладная (Number)', 'Складское задание', 'InvoiceId',
@@ -171,6 +171,22 @@ def report_sheets(report):
         'Ожидают бухнакладных': [['Складское задание', 'InvoiceId', 'Клиент', 'ИНН получателя',
             'ИНН отправителя', 'Статус', 'Пояснение'], *missing],
     }
+
+    if 'accounting_counts' in report:
+        warehouse = dict(created='Создано', updated='Обновлено', unchanged='Без изменений',
+                         skipped='Пропущено', error='Ошибка')
+        accounting = dict(corrected='Уточнены ГТД', linked_existing='Привязано вне списка Фларпа', linked='Привязано',
+                          ambiguous='Неоднозначно', waiting='Ожидает', conflict='Конфликт',
+                          invalid='Ошибка разбивки')
+        audit = [['Складское задание', 'InvoiceId', 'Склад', 'Бухгалтерия', 'Номер УПД', 'Пояснение']]
+        for item in report['results']:
+            numbers = sorted({x['number'] for x in item.get('accounting_links', []) if x.get('number')})
+            audit.append([item['number'], item['invoice_id'],
+                          warehouse.get(item.get('warehouse_status', item['status']), 'Вне списка'),
+                          accounting.get(item.get('accounting_status'), '—'), ', '.join(numbers),
+                          item.get('gtd_message') or item.get('message', '')])
+        sheets['Результаты импорта'] = audit
+    return sheets
 
 
 def export_report(report):

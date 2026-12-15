@@ -105,7 +105,7 @@ class DocumentQueries:
             'SELECT * FROM warehouse_expected WHERE document_id=? ORDER BY cis', (document_id,))]
         d['result'] = json.loads(d['result']) if d['result'] else None
         if d['gtd_required'] and d['gtd_state'] == 'pending':
-            d['gtd_message'] = 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'
+            d['gtd_message'] = d['gtd_message'] or 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'
             if d['result'] and (d['result'].get('gtd') or {}).get('state') == 'pending':
                 d['result']['gtd']['message'] = d['gtd_message']
         d['runtime_settings'] = self.store._settings(c)
