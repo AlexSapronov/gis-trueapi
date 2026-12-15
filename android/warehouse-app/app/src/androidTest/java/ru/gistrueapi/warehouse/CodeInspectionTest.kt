@@ -26,7 +26,7 @@ class CodeInspectionTest {
     private fun caps()=JSONObject().put("protocol",1).put("min_apk",1).put("queue_owner","native")
         .put("discovery_protocol",1).put("environment","test").put("mode","mock")
     private fun answer()=JSONObject().put("verdict","ok").put("api_checked",true)
-        .put("product_name","ТЕСТОВЫЙ ТОВАР").put("quantity_in_pack",60).put("status","INTRODUCED")
+        .put("pn","M-123").put("product_name","ТЕСТОВЫЙ ТОВАР").put("quantity_in_pack",60).put("status","INTRODUCED")
         .put("ours",true).put("our_org_name","Тестовая организация")
 
     @Test fun exactPayloadAndOnlyTheOriginalReadEndpoint() {
@@ -117,7 +117,7 @@ class CodeInspectionTest {
             assertEquals("true",js("""(()=>{
               const screen=document.querySelector('.scan-screen[data-kind="good"]');
               return !!screen && screen.innerText.includes('Проверено') &&
-                screen.innerText.includes('60 шт.') && screen.offsetHeight===innerHeight;
+                screen.innerText.includes('M-123') && screen.innerText.includes('60 шт.') && screen.offsetHeight===innerHeight;
             })()"""))
             failure?.let {throw AssertionError("Read server failed",it)}
             val writes=requests.filter {it.second!=null};assertEquals(listOf("/api/scan"),writes.map{it.first})

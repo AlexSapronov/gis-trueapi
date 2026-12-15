@@ -73,7 +73,11 @@ def finish(c: sqlite3.Connection, document_id: str, result: dict[str, Any]) -> d
         verification = c.execute('SELECT result FROM warehouse_scan_verifications WHERE scan_id=?',
                                  (result['scan']['id'],)).fetchone()
         if verification:
-            result['mobile']['quantity'] = json.loads(verification['result']).get('quantity')
+            detail = json.loads(verification['result'])
+            result['mobile']['quantity'] = detail.get('quantity')
+            model = ((detail.get('api') or {}).get('raw_api') or {}).get('model')
+            if isinstance(model, str) and model.strip():
+                result['mobile']['pn'] = model.strip()
     c.execute('''INSERT INTO warehouse_mobile_requests VALUES (?,?,?,?,?)
               ON CONFLICT(device,request_id) DO UPDATE SET result=excluded.result''',
               (request.device, request.request_id, request.fingerprint, document_id,

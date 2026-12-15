@@ -138,3 +138,30 @@ def test_terminal_live_rejection_does_not_add_scan(client, store):
     assert send(client, payload).json()['rejected']
     assert store.get(doc['id'])['scan_rejection']
     assert not store.get(doc['id'])['scans']
+
+
+def test_active_task_snapshot_only_lists_visible_active_jobs(client, store):
+    a = document(store)
+    b = document(store, 'receipt')
+    document(store, start=False)
+    hidden = document(store)
+    with store.connection(True) as c:
+        c.execute("UPDATE warehouse_documents SET worker_hidden_at='hidden' WHERE id=?", (hidden['id'],))
+    data = client.get('/api/warehouse/mobile/active-tasks').json()
+    assert data['instance_id'] == instance_id(store)
+    assert {row['id'] for row in data['tasks']} == {a['id'], b['id']}
+    assert all(set(row) == {'id','number','kind'} for row in data['tasks'])
+
+
+def test_inspection_gets_model_and_quantity_without_guessing(client, svc, monkeypatch):
+    def scan():
+        return client.post('/api/scan', headers={'X-Warehouse-Device':'pilot'}, json={'code':code()}).json()
+    result = scan()
+    assert result['pn'] == 'MOCK-PN-04640638345218'
+    assert result['quantity_in_pack'] == 100
+
+    async def ambiguous(gtins, token):
+        return [{'gtin':gtins[0], 'model':m} for m in ('A','B')]
+    monkeypatch.setattr(svc.client, 'product_info', ambiguous)
+    assert scan()['pn'] is None
+    assert 'pn' not in client.post('/api/scan', json={'code':code()}).json()

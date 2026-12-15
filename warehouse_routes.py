@@ -219,6 +219,18 @@ def install_warehouse(app, service_getter, store_getter, templates):
                 'queue_owner': 'native', 'scan_endpoint': '/api/warehouse/mobile/scans',
                 'discovery_protocol': 1, 'live_check': True}
 
+    @router.get('/api/warehouse/mobile/active-tasks')
+    def active_mobile_tasks():
+        from warehouse_mobile import instance_id
+        store = store_getter()
+        with store.connection() as c:
+            rows = c.execute('''SELECT id,kind,number FROM warehouse_documents
+                WHERE status='active' AND deleted_at IS NULL AND archived_at IS NULL
+                AND shipped_at IS NULL AND worker_hidden_at IS NULL ORDER BY rowid DESC''')
+            tasks = [dict(row) for row in rows]
+        return {'instance_id': instance_id(store), 'environment': settings.environment,
+                'mode': settings.mode, 'tasks': tasks}
+
     @router.post('/api/warehouse/mobile/scans')
     async def mobile_scan(body: MobileScanBody, request: Request):
         from warehouse_mobile import prepare, current_scan, begin, finish, claim, ReplayScan

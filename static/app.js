@@ -487,12 +487,13 @@
     scanResult.innerHTML = html +
       '<div class="last-check">Последняя проверка: ' + nowTime() + '</div>';
     if (nativeInspection && window.ScanScreen) {
-      const product = [d.product_name, d.quantity_in_pack != null ? fmtNum(d.quantity_in_pack)+' шт.' : ''].filter(Boolean).join(' · ');
+      const product = [d.pn ? 'PN · '+d.pn : 'PN не указан',
+        d.quantity_in_pack != null ? fmtNum(d.quantity_in_pack)+' шт.' : 'Количество неизвестно'].join('\n');
       const status = [statusRu(d.status) || d.status, d.ours===false ? 'Другой владелец' : '', d.our_org_name || d.owner_name].filter(Boolean).join(' · ');
       if (verdict==='error') window.ScanScreen.error(d.error_message || d.verdict_message || 'Проверьте этикетку',
         'Код не добавлен в задание.', 'Ошибка проверки');
       else window.ScanScreen.show(verdict==='ok' ? 'good' : 'warning', verdict==='ok' ? 'Проверено' : 'Внимание',
-        product, [status,d.verdict_message].filter(Boolean).join('\n'), {button:'К проверке кодов'});
+        product, [d.product_name!==d.pn && d.product_name,status,d.verdict_message].filter(Boolean).join('\n'), {button:'К проверке кодов'});
     }
     // привязка "Подробнее"
     bindDetails();

@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     @Volatile private var screenGeneration = 0
     private var resumedTask: String? = null
     private var adminSettings = false
+    private lateinit var alerts: TaskAlerts
     private val tick = object : Runnable {
         override fun run() { if (foreground && ready) io.execute { drain() }; main.postDelayed(this, 2000) }
     }
@@ -63,10 +64,21 @@ class MainActivity : Activity() {
         origin = prefs.getString("origin", null) ?: BuildConfig.OFFICE_HTTP_ORIGIN.also {
             if (it.isNotEmpty()) prefs.edit().putString("origin", it).commit()
         }
+        device // Initialize installation identity on the activity thread.
+        alerts = TaskAlerts(this, { origin }, { device }) { message ->
+            if (!foreground || nativeDialogOpen || issue != null || adminSettings || isFinishing || isDestroyed) false
+            else {
+                info(message, "Новые задания")
+                true
+            }
+        }
         io.execute { dao.recoverSending(); runOnUiThread { home() } }
         main.post(tick)
     }
-    override fun onResume() { super.onResume(); main.removeCallbacks(restoreKiosk); KioskPolicy.begin(this); foreground = true; diagnostic("resume"); startScanner() }
+    override fun onResume() { super.onResume(); main.removeCallbacks(restoreKiosk); KioskPolicy.begin(this); foreground = true
+        if (web != null && lookupReady) { ready = true; emit("refresh") }
+        diagnostic("resume"); startScanner(); alerts.resumed()
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         this.intent = intent
@@ -79,7 +91,7 @@ class MainActivity : Activity() {
         if (KioskPolicy.managed(this)) main.postDelayed(restoreKiosk, 400)
     }
     override fun onRestart() { super.onRestart(); home("Подтвердите продолжение после возврата") }
-    override fun onDestroy() { screenGeneration++; clearInspection(); main.removeCallbacks(tick); main.removeCallbacks(restoreKiosk); adapter?.stop(); destroyWeb(); io.shutdown(); inspectionIo.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { alerts.close(); screenGeneration++; clearInspection(); main.removeCallbacks(tick); main.removeCallbacks(restoreKiosk); adapter?.stop(); destroyWeb(); io.shutdown(); inspectionIo.shutdownNow(); super.onDestroy() }
 
     private var webBar: LinearLayout? = null
     private var issue: AlertDialog? = null
@@ -122,10 +134,10 @@ class MainActivity : Activity() {
     }
     private fun popup() = AlertDialog.Builder(this, if (dark) android.R.style.Theme_Material_Dialog_Alert
         else android.R.style.Theme_Material_Light_Dialog_Alert)
-    private fun info(value: String) = runOnUiThread {
+    private fun info(value: String, title: String = "Внимание") = runOnUiThread {
         if (!isDestroyed && !isFinishing && issue == null) {
             adapter?.stop()
-            issue = popup().setTitle("Внимание").setMessage(value)
+            issue = popup().setTitle(title).setMessage(value)
                 .setCancelable(false).setPositiveButton("Понятно", null)
                 .setOnDismissListener { issue = null; if (!isDestroyed) startScanner() }.show()
         }
@@ -151,6 +163,7 @@ class MainActivity : Activity() {
         screenGeneration++; homeVisible = true; lookupReady = false; pendingLookup = null; queueText = null
         ready = false; allowed = false; task = null; resumedTask = null; adapter?.stop(); destroyWeb()
         diagnostic("home")
+        alerts.resumed()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val root = layout(); val scroll=ScrollView(this);scroll.setBackgroundColor(backgroundColor);scroll.addView(root);setContentView(scroll)
         val name = prefs.getString("name", "ТСД")

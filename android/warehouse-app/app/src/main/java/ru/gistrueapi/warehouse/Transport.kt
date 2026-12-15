@@ -45,8 +45,8 @@ class Api(private val origin: String, private val device: String) {
             setRequestProperty("Cache-Control", "no-store")
         }
     }
-    fun json(path: String, body: JSONObject? = null): HttpResult {
-        val c = connection(path)
+    fun json(path: String, body: JSONObject? = null, timeoutMs: Int = 45000): HttpResult {
+        val c = connection(path).apply { readTimeout = timeoutMs; connectTimeout = minOf(7000, timeoutMs) }
         try {
             if (body != null) {
                 c.requestMethod = "POST"; c.doOutput = true

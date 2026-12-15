@@ -29,6 +29,15 @@
       : box.checked ? 'Для этого задания на этом ТСД.' : 'После сканирования нажмите «Проверить».';
     if(supportsLive)doc.mobile_live_check=box.checked;
   }
+  function itemLabel(receipt) {
+    const scan=receipt.scan || {};
+    const prior=current?.scans?.find(item=>item.id===scan.id);
+    const key=scan.document_gtin || prior?.document_gtin || scan.gtin;
+    const line=current?.lines?.find(item=>key && (item.pn_line_id || item.gtin)===key);
+    const pn=scan.confirmed_pn || prior?.confirmed_pn || line?.pn || receipt.mobile?.pn;
+    const qty=receipt.mobile?.quantity ?? prior?.validation?.quantity;
+    return [pn ? 'PN · '+pn : 'PN не указан',Number.isInteger(qty) ? qty+' шт.' : 'Количество уточняется'].join('\n');
+  }
   function failure(row) {
     if(!row || lastFailure===row.id || screen?.blocked())return;
     lastFailure=row.id;
@@ -123,18 +132,17 @@
       failure({...m,result:b});
     } else if(m.state==='duplicate') {
       window.WarehouseGuide?.signal('duplicate');
-      screen?.show('repeat','Повтор','Второй раз не учтён',
-        'Та же упаковка? Сканируйте следующую. Если упаковка другая, отложите её и позовите ответственного.',{block:true,button:'ОК, продолжить'});
+      screen?.show('repeat','Повтор',itemLabel(b),
+        'Второй раз не учтён. Если упаковка другая, отложите её и позовите ответственного.',{block:true,button:'ОК, продолжить'});
     } else if(m.state==='rejected') {
       window.WarehouseGuide?.signal('error');
       screen?.show('error','КМ не добавлен',screen.reason(b.rejection?.message),'Отложите упаковку',{ms:5000});
     } else if(m.state==='saved') {
-      if(b.scan)screen?.show('saved','Сохранено','КМ ждёт проверки','После сканирования нажмите «Проверить».',{ms:2100});
+      if(b.scan)screen?.show('saved','Сохранено',itemLabel(b),'КМ ждёт проверки. В конце нажмите «Проверить».',{ms:2400});
       else screen?.show('saved','Код получен','','Проверьте задание',{ms:1700});
     } else if(m.state==='verified') {
       window.WarehouseGuide?.signal('accepted');
-      const qty=b.mobile?.quantity;
-      screen?.show('good','Проверено',Number.isInteger(qty) ? 'Добавлено '+qty+' шт.' : 'КМ добавлен','',{ms:1500});
+      screen?.show('good','Проверено',itemLabel(b),'КМ добавлен',{ms:2000});
     }
     await listeners.refresh?.();
     lastContext=null;
