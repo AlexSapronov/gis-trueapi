@@ -299,7 +299,7 @@ class ImportPlan:
             for member in ordered_groups:
                 group = group_lookup[member]
                 allocation = []
-                for good_id, quantity in sorted(self.required(group).items()):
+                for (_org, _recipient, good_id), quantity in sorted(self.required(group).items()):
                     left = quantity
                     for i in candidate['indices']:
                         row = rows[i]
