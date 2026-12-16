@@ -441,12 +441,6 @@ class ImportPlan:
                 numberless.append(key)
             if any(self.pool.remaining[i] > 0 for i in indices):
                 available = True
-        if missing:
-            key = missing[0]
-            return dict(state='pending', rows=[], reason='waiting',
-                        missing_good_ids=sorted({value[2] for value in missing}),
-                        message=(f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
-                                 f'нужно {required[key]} шт. Груз пока не упаковывать.')), []
         if numberless:
             key = numberless[0]
             return self.invalid(f'GoodId {key[2]}: в бухгалтерской строке не заполнен Number.', 'invalid')
@@ -461,9 +455,21 @@ class ImportPlan:
                 'по полному составу GoodId и количествам. Проверьте Number и все товарные позиции.'
                 + detail_text,
                 'ambiguous')
+        if missing:
+            key = missing[0]
+            return dict(state='pending', rows=[], reason='waiting',
+                        missing_good_ids=sorted({value[2] for value in missing}),
+                        message=(f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
+                                 f'нужно {required[key]} шт. Груз пока не упаковывать.')), []
+        locked_numbers = sorted({
+            str(self.pool.rows[i].get('number') or '').strip()
+            for key in required for i in self.pool.indices.get(key, [])
+            if self.pool.rows[i].get('number')
+        })
+        suffix = f" Number: {', '.join(locked_numbers)}." if locked_numbers else ''
         return self.invalid(
             'Подходящие бухгалтерские строки уже зарезервированы за исторической привязкой, '
-            'закрытым заданием или другим документом.',
+            'закрытым заданием или другим документом.' + suffix,
             'conflict')
 
     @staticmethod
