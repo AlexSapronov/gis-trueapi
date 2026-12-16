@@ -382,3 +382,66 @@ async def test_busy_restart_retry_and_publication_crash(tmp_path, store, svc, mo
     with store.connection() as db:
         assert db.execute('SELECT state FROM warehouse_transition_exports').fetchone()[0] == 'published'
         assert db.execute("SELECT count(*) FROM warehouse_events WHERE action='legacy_transition_trs' AND json_extract(details,'$.result')='published'").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('historical', [False, True])
+async def test_pbpz5_refresh_preserves_scan_and_legacy_trs(store, svc, monkeypatch, historical):
+    old_gtin, actual = '04630750314414', '00400004233372'
+    initial = row(good=495687, pn='0870-0102', quantity=500, gtin=old_gtin, number='PBPZ5')
+    updated = row(good=495687, pn='0870-0102', quantity=500, gtin=actual, number='PBPZ5')
+    doc_id = import_bulk(store, excel(initial))['results'][0]['document_id']
+    store.add_scan(doc_id, scan_data(code('INTRODUCEDQ500xxxxxx').replace(GTIN, actual)),
+                   document_gtin=old_gtin, pn_confirmed=True)
+    before = store.get(doc_id)['scans'][0]
+    original = svc.client.info
+
+    async def supplier(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            record['cisInfo']['ownerInn'] = '9999999999'
+        return records
+
+    monkeypatch.setattr(svc.client, 'info', supplier)
+    settings = store.application_settings()
+    store.update_settings(settings['revision'], dict(settings['values'], owner_mismatch_until=''))
+    dates(svc, monkeypatch)
+    assert (await check_document(store, svc, doc_id))['can_complete']
+    if historical:
+        with monkeypatch.context() as patch:
+            patch.setattr(store, '_repair_shipment_pn_targets', lambda *args, **kwargs: False)
+            import_bulk(store, excel(updated))
+    else:
+        import_bulk(store, excel(updated))
+    checked = await check_document(store, svc, doc_id)
+    assert checked['can_complete'], checked['result']
+    assert checked['result']['rows'][0]['actual'] == 500
+    scan = checked['scans'][0]
+    for key in ('id', 'raw_code', 'cis', 'gtin', 'scanned_at', 'confirmed_pn', 'pn_confirmed_at'):
+        assert scan[key] == before[key]
+    assert scan['document_gtin'] == actual
+    assert checked['result']['codes'][0]['legacy_owner_warning']
+    store.complete(doc_id)
+    with store.connection() as db:
+        item = json.loads(db.execute('SELECT payload FROM warehouse_transition_exports').fetchone()[0])[0]
+        assert item['GTIN'] == actual and item['QuantityInPack'] == 500 and item['owner_exception']
+        assert db.execute("SELECT count(*) FROM warehouse_events WHERE action='scan_pn_rebound'").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('new_good,new_pn,new_gtin,allowed', [
+    (495687, 'PN', '00400002192176', True),
+    (777, 'PN', '00400002192176', False),
+    (495687, 'OTHER', '00400002192176', False),
+    (495687, 'OTHER', '00400004233372', False),
+])
+async def test_refresh_rebind_requires_same_good_and_pn(store, svc, monkeypatch, new_good, new_pn, new_gtin, allowed):
+    old_gtin, actual = '04630750314414', '00400004233372'
+    doc_id = import_bulk(store, excel(row(good=495687, quantity=500, gtin=old_gtin)))['results'][0]['document_id']
+    store.add_scan(doc_id, scan_data(code('INTRODUCEDQ500xxxxxx').replace(GTIN, actual)),
+                   document_gtin=old_gtin, pn_confirmed=True)
+    import_bulk(store, excel(row(good=new_good, pn=new_pn, quantity=500, gtin=new_gtin)))
+    dates(svc, monkeypatch)
+    checked = await check_document(store, svc, doc_id)
+    assert checked['can_complete'] is allowed, checked['result']
+    assert checked['scans'][0]['document_gtin'] == (new_gtin if allowed else old_gtin)

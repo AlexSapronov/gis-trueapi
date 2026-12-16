@@ -536,6 +536,59 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             self._shipment_gtd_changed(c, document_id, gtd['state'], gtd['message'])
         return changed
 
+    def _repair_shipment_pn_targets(self, c, document_id, previous_items=()):
+        """Repair only a disappeared GTIN with proven product identity.
+
+        Historical tasks can recover an exact scanned GTIN with the same PN.
+        Other replacements require the old and new unambiguous GoodId.
+        Never infer a different product from PN alone or alter raw scans.
+        """
+        if c.execute('SELECT 1 FROM warehouse_splits WHERE document_id=? LIMIT 1', (document_id,)).fetchone():
+            return False
+        lines = {r['gtin']: r['pn'] for r in c.execute(
+            'SELECT gtin,pn FROM warehouse_lines WHERE document_id=?', (document_id,))}
+        items = [dict(r) for r in c.execute(
+            'SELECT good_id,gtin,pn FROM warehouse_shipment_items WHERE document_id=?', (document_id,))]
+        confirmations = c.execute(
+            '''SELECT p.*,s.gtin AS actual_gtin FROM warehouse_scan_pn_confirmations p
+               JOIN warehouse_scans s ON s.id=p.scan_id AND s.document_id=p.document_id
+               WHERE p.document_id=?''', (document_id,)).fetchall()
+        changed = False
+        for row in confirmations:
+            old, actual, pn = row['document_gtin'], row['actual_gtin'], row['pn']
+            if not pn.strip() or old in lines:
+                continue
+            target = None
+            if actual in lines:
+                if lines[actual] == pn:
+                    target = actual
+            else:
+                prior = [i for i in previous_items if i['gtin'] == old and i['pn'] == pn]
+                if len(prior) == 1 and sum(i['gtin'] == old for i in previous_items) == 1:
+                    replacements = [i for i in items if i['good_id'] == prior[0]['good_id']]
+                    if len(replacements) == 1:
+                        candidate = replacements[0]
+                        if (candidate['gtin'] and candidate['pn'] == pn
+                                and lines.get(candidate['gtin']) == pn
+                                and sum(i['gtin'] == candidate['gtin'] for i in items) == 1):
+                            target = candidate['gtin']
+            if not target:
+                continue
+            c.execute('UPDATE warehouse_scan_pn_confirmations SET document_gtin=? WHERE scan_id=?',
+                      (target, row['scan_id']))
+            # Do not overwrite another approval or manufacture a new one.
+            if target == actual:
+                c.execute('DELETE FROM warehouse_shipment_pn_bindings WHERE document_id=? AND gtin=? AND document_gtin=? AND pn=?',
+                          (document_id, actual, old, pn))
+            else:
+                c.execute('UPDATE warehouse_shipment_pn_bindings SET document_gtin=? WHERE document_id=? AND gtin=? AND document_gtin=? AND pn=?',
+                          (target, document_id, actual, old, pn))
+            self._event(c, document_id, 'scan_pn_rebound',
+                        {'scan_id': row['scan_id'], 'gtin': actual, 'before': old,
+                         'after': target, 'pn': pn}, actor='system')
+            changed = True
+        return changed
+
     def sync_shipment_invoice(self, invoice_id, header, lines, *, source_items=None, gtd_rows=None, gtd_state=None, gtd_message=None):
         """One invoice per write transaction: scan/check operations serialize with sync."""
         with self.connection(True) as c:
@@ -626,6 +679,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 c, document_id, source_items, gtd_rows,
                 gtd_state if gtd_state is not None else 'pending',
                 gtd_message if gtd_message is not None else 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.')
+            if d and outcome == 'updated':
+                self._repair_shipment_pn_targets(c, document_id, d['shipment_items'])
             if not source:
                 c.execute('INSERT INTO warehouse_shipment_sources VALUES (?,?,?)',
                           (header['org_inn'], invoice_id, document_id))
@@ -886,6 +941,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 raise WarehouseError('Проверка уже выполняется', 409)
             from warehouse_reservations import require_document_available
             require_document_available(c,d)
+            if invalidate_result and d['kind'] == 'shipment' and self._repair_shipment_pn_targets(c, document_id):
+                self._bump(c, document_id)
+                d = self._doc(c, document_id)
             check_id = uuid.uuid4().hex
             c.execute('UPDATE warehouse_documents SET check_id=?,check_until=?,result_version=CASE WHEN ? THEN NULL ELSE result_version END WHERE id=?',
                       (check_id, time.time() + 600, int(invalidate_result), document_id))
