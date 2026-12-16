@@ -59,6 +59,7 @@ jobs:
       - run: |
           python tests/browser_division.py
           python tests/browser_warehouse_stages.py
+          python tests/browser_legacy_transition.py
           python tests/browser_warehouse_pending.py
           python tests/browser_warehouse_readiness.py
           python tests/browser_warehouse_pagination.py

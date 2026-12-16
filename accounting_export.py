@@ -505,6 +505,16 @@ class AccountingExporter:
             latest = db.execute("SELECT id FROM runs WHERE state='completed' ORDER BY created_at DESC LIMIT 1").fetchone()
             if latest:
                 self._latest(latest['id'])
+        self._reconcile_transitions()
+
+    def _reconcile_transitions(self):
+        if self.kind == 'scans':
+            return
+        from legacy_transition import reconcile
+        with self.db() as db:
+            completed = {row['id']: row['created_at'] for row in db.execute(
+                "SELECT id,created_at FROM runs WHERE state='completed' AND kind!='scans'")}
+        reconcile(self.store_getter(), completed)
 
     def _latest(self, run_id):
         temporary = self.folder / '.latest-new'
@@ -546,14 +556,15 @@ class AccountingExporter:
             now = time.time()
             return now >= self._schedule(db, now)[0]
 
-    def _begin_run(self, scheduled, force_full):
+    def _begin_run(self, scheduled, force_full, transition_only=False):
         with self.db() as db:
             now = time.time()
             next_at, _, daily_due = self._schedule(db, now)
             if scheduled and now < next_at:
                 return None
-            db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (now,))
-            full = force_full or (scheduled and daily_due) or not bool(db.execute('SELECT successful FROM state').fetchone()[0])
+            if not transition_only:
+                db.execute("UPDATE state SET attempted=?,error='' WHERE id=1", (now,))
+            full = False if transition_only else (force_full or (scheduled and daily_due) or not bool(db.execute('SELECT successful FROM state').fetchone()[0]))
             baseline = {r['code']: (r['quantity'], r['declaration']) for r in db.execute(
                 'SELECT b.code,b.quantity,d.declaration FROM baseline b LEFT JOIN baseline_declarations d ON d.code=b.code')}
         return full, baseline
@@ -579,7 +590,7 @@ class AccountingExporter:
         self._latest(run_id)
 
     @timed_async('accounting.export', id_arg=None)
-    async def run(self, *, scheduled=False, force_full=False):
+    async def run(self, *, scheduled=False, force_full=False, transition_only=False):
         if force_full and self.kind == 'scans':
             raise ValueError('Полная актуализация доступна только для остатков')
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -589,7 +600,11 @@ class AccountingExporter:
             except BlockingIOError:
                 return False
             await run_local(self._recover)
-            beginning = await run_local(self._begin_run, scheduled, force_full)
+            from legacy_transition import requests, assigned, failed
+            batch = await run_local(requests, self.store_getter()) if self.kind != 'scans' else []
+            if transition_only and not batch:
+                return False
+            beginning = await run_local(self._begin_run, scheduled, force_full, transition_only)
             if beginning is None:
                 return False
             full, baseline = beginning
@@ -606,18 +621,37 @@ class AccountingExporter:
                     inventory, scans, warnings = await collect(self.store_getter(), self.service_getter(),
                         self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at),
                         auth_refresh=renew if self.signer_enabled else None, strict_external_receipts=full)
-                rows = inventory if full else [r for r in inventory if baseline.get(r['Code']) != (r['QuantityInPack'], r['DeclarationNumber'])]
+                forced = {}
+                for request in batch:
+                    for saved in json.loads(request['payload']):
+                        row = {key: saved[key] for key in ('Code', 'QuantityInPack', 'DeclarationNumber', 'GTIN', 'PN')}
+                        if row['Code'] in forced and forced[row['Code']] != row:
+                            raise ExportError('Несогласованные заявки переходного TRS: ' + row['Code'])
+                        forced[row['Code']] = row
+                # Completion evidence also covers KMs omitted from inventory by
+                # owner filtering. Never change their actual owner to include them.
+                by_code = {row['Code']: row for row in inventory}
+                for code, saved in forced.items():
+                    by_code.setdefault(code, saved)
+                    for field in ('DeclarationNumber', 'PN'):
+                        if not by_code[code].get(field):
+                            by_code[code][field] = saved[field]
+                inventory = [by_code[code] for code in sorted(by_code)]
+                rows = inventory if full else [r for r in inventory if r['Code'] in forced or baseline.get(r['Code']) != (r['QuantityInPack'], r['DeclarationNumber'])]
                 run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
                 OPERATION_LOG.info('accounting run_id=%s operation_id=%s kind=%s', run_id, operation_id.get(), self.kind)
                 staging = self.folder / ('.building-' + run_id)
+                await run_local(assigned, self.store_getter(), batch, run_id)
                 await run_local(self._publish_run, staging, run_id, at, full, rows, scans, inventory, warnings)
                 staging = None
+                await run_local(self._reconcile_transitions)
                 return True
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 safe_failure(LOG, 'Accounting XML export failed')
                 await run_local(self._record_run_failure, exc)
+                await run_local(failed, self.store_getter(), batch, exc)
                 return False
             finally:
                 if staging:
@@ -684,6 +718,10 @@ class AccountingExporter:
             return False
         if await run_local(self._scheduled_due):
             return await self.run(scheduled=True)
+        if self.kind != 'scans':
+            from legacy_transition import requests
+            if await run_local(requests, self.store_getter()):
+                return await self.run(transition_only=True)
         return False
 
     async def close(self):

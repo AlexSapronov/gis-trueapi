@@ -1,0 +1,310 @@
+"""Production transition: real dates, per-position accounting, durable forced TRS."""
+import fcntl
+import json
+import xml.etree.ElementTree as ET
+
+import pytest
+
+import accounting_export as export
+from accounting_export import AccountingExporter
+from gtd import introduced_before_transition
+from legacy_transition import MESSAGE
+from shipment_bulk import import_bulk
+from test_shipment_bulk import row, excel, gtd_book, gtd_row
+from test_warehouse import store, svc, ORG, GTIN, code
+from warehouse_excel import scan_data
+from warehouse_service import check_document
+from warehouse_store import WarehouseStore, WarehouseError
+
+TARGET = '00400002192176'
+OLD = '2026-11-30T23:59:59+03:00'
+
+
+@pytest.fixture(autouse=True)
+def api_owner(svc, monkeypatch):
+    # The generic mock treats every non-demo GTIN as a supplier KM. These
+    # fixtures explicitly model an eligible owner for the production GTIN.
+    original = svc.client.info
+
+    async def info(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            record['cisInfo']['ownerInn'] = ORG
+        return records
+
+    monkeypatch.setattr(svc.client, 'info', info)
+
+
+def add_task(store, *, values=None, accounting=None, serial='INTRODUCEDQ3050xxxxx'):
+    values = values or [row(good=495687, quantity=3050, gtin=TARGET)]
+    report = import_bulk(store, excel(*values), accounting)
+    doc_id = report['results'][0]['document_id']
+    raw = code(serial).replace(GTIN, values[0][5])
+    store.add_scan(doc_id, scan_data(raw))
+    return doc_id
+
+
+def dates(svc, monkeypatch, value=OLD, *, overrides=None):
+    original = svc.client.short_info
+
+    async def short(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            info = record['result']
+            info['specialAttributes'] = {'introducedDate': (overrides or {}).get(info['gtin'], value)}
+        return records[::-1]  # Pair by KI, never response position.
+
+    monkeypatch.setattr(svc.client, 'short_info', short)
+
+
+@pytest.mark.parametrize('value,allowed', [
+    (OLD, True), ('2026-12-01T00:00:00+03:00', False),
+    ('2026-11-30T21:00:00Z', False), ('2026-11-30T20:59:59Z', True),
+    (None, False), ('2026-11-30', False), ('2026-11-30T23:00:00', False),
+    ('garbage', False), (1796072399, False),
+])
+def test_exact_cutoff(value, allowed):
+    assert introduced_before_transition(value) is allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('value,serial,allowed', [
+    (OLD, 'INTRODUCEDQ3050xxxxx', True),
+    ('2026-12-01T00:00:00+03:00', 'INTRODUCEDQ3050xxxxx', False),
+    (None, 'INTRODUCEDQ3050xxxxx', False),
+    (OLD, 'EMITTEDQ3050xxxxxxxx', False),
+    (OLD, 'INTRODUCEDQ3049xxxxx', False),
+])
+async def test_completion_3050(store, svc, monkeypatch, value, serial, allowed):
+    doc_id = add_task(store, serial=serial)
+    dates(svc, monkeypatch, value)
+    checked = await check_document(store, svc, doc_id)
+    assert checked['can_complete'] is allowed
+    assert checked['gtd_state'] == 'pending' and not checked['gtd_rows']
+    if allowed:
+        assert checked['result']['legacy_transition']
+        assert checked['result']['gtd']['message'] == MESSAGE
+        assert checked['shipping_allowed']
+        assert store.documents.page(summary=True)['documents'][0]['warehouse_state'] == 'packing_ready'
+        assert store.documents.page(summary=True)['documents'][0]['legacy_transition']
+        finished = store.complete(doc_id)
+        assert finished['status'] == 'completed'
+        with store.connection() as connection:
+            request = dict(connection.execute('SELECT * FROM warehouse_transition_exports').fetchone())
+            item = json.loads(request['payload'])[0]
+            assert item['GTIN'] == TARGET and item['QuantityInPack'] == 3050
+            assert item['good_id'] == '495687' and item['introduced_date'] == OLD
+            assert item['owner_inn'] == ORG
+            assert connection.execute("SELECT count(*) FROM warehouse_events WHERE action='legacy_transition'").fetchone()[0] == 1
+    else:
+        with pytest.raises(WarehouseError):
+            store.complete(doc_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['api', 'emission_only', 'wrong_ki', 'short_status', 'owner', 'crypto'])
+async def test_fail_closed(store, svc, monkeypatch, failure):
+    doc_id = add_task(store)
+    original = svc.client.short_info
+
+    async def short(cises, token):
+        if failure == 'api':
+            raise RuntimeError('offline')
+        records = await original(cises, token)
+        for record in records:
+            info = record['result']
+            info['specialAttributes'] = {'introducedDate': OLD}
+            if failure == 'emission_only':
+                info['specialAttributes'] = {}
+                info['emissionDate'] = OLD
+            if failure == 'wrong_ki':
+                info['requestedCis'] = 'wrong'
+            if failure == 'short_status':
+                info['status'] = 'EMITTED'
+        return records
+
+    monkeypatch.setattr(svc.client, 'short_info', short)
+    if failure == 'owner':
+        info = svc.client.info
+
+        async def wrong_owner(cises, token):
+            records = await info(cises, token)
+            for record in records:
+                record['cisInfo']['ownerInn'] = '9999999999'
+            return records
+
+        monkeypatch.setattr(svc.client, 'info', wrong_owner)
+        settings = store.application_settings()
+        store.update_settings(settings['revision'], dict(settings['values'], owner_mismatch_until=''))
+    if failure == 'crypto':
+        with store.connection(True) as connection:
+            connection.execute('UPDATE warehouse_scans SET has_crypto=0 WHERE document_id=?', (doc_id,))
+    checked = await check_document(store, svc, doc_id)
+    assert not checked['can_complete']
+
+
+@pytest.mark.asyncio
+async def test_existing_task_recheck_without_removing_scans(store, svc, monkeypatch):
+    doc_id = add_task(store)
+    before = store.get(doc_id)['scans']
+    assert not (await check_document(store, svc, doc_id))['can_complete']
+    restarted = WarehouseStore(store.path)
+    dates(svc, monkeypatch)
+    assert (await check_document(restarted, svc, doc_id))['can_complete']
+    assert restarted.get(doc_id)['scans'] == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('accounting_present,new_date,allowed', [(False, None, False), (False, OLD, True), (True, None, True)])
+async def test_mixed_task(store, svc, monkeypatch, accounting_present, new_date, allowed):
+    old = row(good=495687, quantity=3050, gtin=TARGET)
+    other = row(good=777, quantity=100, gtin=GTIN)
+    doc_id = add_task(store, values=[old, other], accounting=gtd_book(gtd_row(other)) if accounting_present else None)
+    store.add_scan(doc_id, scan_data(code('INTRODUCEDQ100xxxxxx')))
+    dates(svc, monkeypatch, overrides={GTIN: new_date})
+    checked = await check_document(store, svc, doc_id)
+    assert checked['can_complete'] is allowed
+    assert len(checked['gtd_rows']) == int(accounting_present)
+    if accounting_present:
+        # Partial real binding remains stable on reimport, including its reservation.
+        import_bulk(store, excel(old, other), gtd_book(gtd_row(other)))
+        assert store.get(doc_id)['gtd_rows'] == checked['gtd_rows']
+        assert (await check_document(store, svc, doc_id))['can_complete']
+
+
+@pytest.mark.asyncio
+async def test_real_gtd_precedence_and_no_forced_export(store, svc, monkeypatch):
+    values = row(good=495687, quantity=3050, gtin=TARGET)
+    doc_id = add_task(store, values=[values], accounting=gtd_book(gtd_row(values, 3000, 'D1'), gtd_row(values, 50, 'D2')))
+    dates(svc, monkeypatch)
+    checked = await check_document(store, svc, doc_id)
+    assert not checked['can_complete'] and checked['result']['gtd']['split_required']
+    assert not checked['result']['legacy_transition']
+
+
+@pytest.mark.asyncio
+async def test_same_position_old_and_new_km_cannot_bypass(store, svc, monkeypatch):
+    doc_id = add_task(store, values=[row(good=495687, quantity=6100, gtin=TARGET)])
+    store.add_scan(doc_id, scan_data(code('INTRODUCEDQ3050yyyyy').replace(GTIN, TARGET)))
+    original = svc.client.short_info
+
+    async def mixed(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            info = record['result']
+            info['specialAttributes'] = {'introducedDate': OLD if info['cis'].endswith('xxxxx') else '2026-12-01T00:00:00+03:00'}
+        return records[::-1]
+
+    monkeypatch.setattr(svc.client, 'short_info', mixed)
+    checked = await check_document(store, svc, doc_id)
+    assert all(row['remaining'] == 0 for row in checked['result']['rows'])
+    assert not checked['can_complete'] and not checked['result']['legacy_transition']
+
+
+@pytest.mark.asyncio
+async def test_other_accounting_error_not_bypassed(store, svc, monkeypatch):
+    old, other = row(good=495687, quantity=3050, gtin=TARGET), row(good=777)
+    doc_id = add_task(store, values=[old, other], accounting=gtd_book(gtd_row(other, 99)))
+    store.add_scan(doc_id, scan_data(code('INTRODUCEDQ100xxxxxx')))
+    dates(svc, monkeypatch)
+    checked = await check_document(store, svc, doc_id)
+    assert checked['gtd_state'] == 'invalid'
+    assert not checked['can_complete'] and not checked['result']['legacy_transition']
+
+
+@pytest.mark.asyncio
+async def test_real_accounting_completes_without_transition(store, svc, monkeypatch):
+    values = row(good=495687, quantity=3050, gtin=TARGET)
+    doc_id = add_task(store, values=[values], accounting=gtd_book(gtd_row(values)))
+    dates(svc, monkeypatch, None)
+    checked = await check_document(store, svc, doc_id)
+    assert checked['can_complete'] and not checked['result']['legacy_transition']
+    store.complete(doc_id)
+    with store.connection() as db:
+        assert not db.execute('SELECT * FROM warehouse_transition_exports').fetchall()
+
+
+async def finished_task(store, svc, monkeypatch):
+    doc_id = add_task(store)
+    dates(svc, monkeypatch)
+    assert (await check_document(store, svc, doc_id))['can_complete']
+    store.complete(doc_id)
+    with store.connection() as connection:
+        item = json.loads(connection.execute('SELECT payload FROM warehouse_transition_exports').fetchone()[0])[0]
+    return doc_id, {key: item[key] for key in ('Code', 'QuantityInPack', 'DeclarationNumber', 'GTIN', 'PN')}
+
+
+def exporter(tmp_path, store, svc):
+    return AccountingExporter(lambda: store, lambda: svc, tmp_path / 'trs', lambda: [ORG], [28], kind='inventory')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('inventory_present', [True, False])
+async def test_forced_trs_unchanged_baseline_and_idempotence(tmp_path, store, svc, monkeypatch, inventory_present):
+    doc_id, item = await finished_task(store, svc, monkeypatch)
+    e = exporter(tmp_path, store, svc)
+    with e.db() as db:
+        db.execute("UPDATE state SET successful=1,attempted=9999999999")
+        db.execute('INSERT INTO baseline VALUES(?,?)', (item['Code'], 3050))
+        db.execute('INSERT INTO baseline_declarations VALUES(?,?)', (item['Code'], ''))
+
+    async def collect(*args, **kwargs):
+        return [item] if inventory_present else [], [], []
+
+    monkeypatch.setattr(export, 'collect', collect)
+    assert await e.tick()
+    run = e.status()['runs'][0]
+    xml = ET.fromstring(e.file(run['id'], 'inventory.xml').read_bytes())
+    assert xml.attrib['Mode'] == 'delta'
+    assert xml.findtext('Item/GTIN') == TARGET
+    assert xml.findtext('Item/QuantityInPack') == '3050'
+    assert xml.findtext('Item/Code') == item['Code']
+    assert e.file(run['id'], 'inventory.xml').name.startswith('TRS_')
+    with e.db() as db:
+        assert db.execute('SELECT attempted FROM state').fetchone()[0] == 9999999999
+    with store.connection() as db:
+        assert db.execute('SELECT state FROM warehouse_transition_exports').fetchone()[0] == 'published'
+    assert not await e.tick()
+    assert len(e.status()['runs']) == 1
+
+
+@pytest.mark.asyncio
+async def test_busy_restart_retry_and_publication_crash(tmp_path, store, svc, monkeypatch):
+    doc_id, item = await finished_task(store, svc, monkeypatch)
+    e = exporter(tmp_path, store, svc)
+    e.folder.mkdir()
+    with (e.folder / '.export.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert not await e.run(transition_only=True)
+    e = exporter(tmp_path, WarehouseStore(store.path), svc)
+
+    async def offline(*args, **kwargs):
+        raise RuntimeError('offline')
+
+    monkeypatch.setattr(export, 'collect', offline)
+    assert not await e.run(transition_only=True)
+    with store.connection(True) as db:
+        request = dict(db.execute('SELECT * FROM warehouse_transition_exports').fetchone())
+        assert request['state'] == 'pending' and request['error'] == 'offline'
+        db.execute('UPDATE warehouse_transition_exports SET retry_after=0')
+
+    async def collect(*args, **kwargs):
+        return [item], [], []
+
+    monkeypatch.setattr(export, 'collect', collect)
+    original = e._finish
+
+    def crash(*args):
+        raise RuntimeError('power loss after rename')
+
+    monkeypatch.setattr(e, '_finish', crash)
+    assert not await e.run(transition_only=True)
+    # Files are durable but exporter checkpoint and outbox ack were not committed.
+    e = exporter(tmp_path, WarehouseStore(store.path), svc)
+    with store.connection(True) as db:
+        db.execute('UPDATE warehouse_transition_exports SET retry_after=0')
+    assert not await e.run(transition_only=True)  # Recovery acknowledges, without a duplicate run.
+    assert len(e.status()['runs']) == 1
+    with store.connection() as db:
+        assert db.execute('SELECT state FROM warehouse_transition_exports').fetchone()[0] == 'published'
+        assert db.execute("SELECT count(*) FROM warehouse_events WHERE action='legacy_transition_trs' AND json_extract(details,'$.result')='published'").fetchone()[0] == 1

@@ -1,0 +1,115 @@
+"""Narrow accounting-row exception and transactional TRS outbox."""
+import json
+import re
+import time
+
+from gtd import introduced_before_transition
+
+MESSAGE = 'КМ введён в оборот до 01.12.2026. Применён переходный порядок. Можно паковать'
+
+
+def transition_gtins(doc):
+    if not doc.get('gtd_required') or doc.get('gtd_state') != 'pending':
+        return {}
+    items = [item for item in doc.get('shipment_items', []) if item['gtin']]
+    missing = set(json.loads(doc.get('gtd_missing_items') or '[]'))
+    if not missing:
+        # Old tasks retain their scans. A historic error proves absence only
+        # for the named GoodId; other lines must still have real accounting rows.
+        match = re.search(r'GoodId (\d+),', doc.get('gtd_message') or '')
+        if match:
+            missing = {match[1]}
+        elif not doc.get('gtd_rows') and (doc.get('gtd_message') or '') in (
+            '', 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'):
+            missing = {item['good_id'] for item in items}
+    covered = {row['good_id'] for row in doc.get('gtd_rows', [])}
+    if any(item['good_id'] not in missing | covered for item in items) or missing & covered:
+        return {}
+    result = {}
+    for item in items:
+        if item['good_id'] in missing:
+            # Scanner quantities are grouped by GTIN, so ambiguous GoodIds
+            # cannot be exempted independently.
+            if sum(other['gtin'] == item['gtin'] for other in items) != 1:
+                return {}
+            result[item['gtin']] = item['good_id']
+    return result
+
+
+async def verify_dates(service, doc, details):
+    from accounting_export import code38
+    candidates = [d for d in details if d.get('document_gtin') in transition_gtins(doc)
+                  and not d['errors'] and d['status'] == 'INTRODUCED']
+    if not candidates:
+        return
+    try:
+        records = await service.lookup_gtd_batch([code38(d['cis']) for d in candidates], doc['org_inn'],
+                                                allow_missing=True, include_attributes=True)
+    except Exception:
+        # Optional metadata failure never authorizes completion.
+        return
+    for detail in candidates:
+        record = records.get(code38(detail['cis'])) or {}
+        detail['introduced_date'] = record.get('introduced_date')
+        detail['declaration_number'] = record.get('declaration_number')
+        detail['legacy_candidate'] = bool(record.get('found') and record.get('status') == 'INTRODUCED'
+                                          and introduced_before_transition(record.get('introduced_date')))
+
+
+def enqueue(store, connection, doc):
+    from accounting_export import code38
+    payload = []
+    for detail in doc['result']['codes']:
+        if not detail.get('legacy_transition'):
+            continue
+        pn = next((line['pn'] for line in doc['lines'] if line['gtin'] == detail['document_gtin']), '')
+        model = ((detail.get('api') or {}).get('raw_api') or {}).get('model')
+        if isinstance(model, str) and model.strip():
+            pn = model.strip()
+        payload.append(dict(Code=code38(detail['cis']), GTIN=detail['gtin'],
+                            QuantityInPack=detail['quantity'], PN=pn,
+                            DeclarationNumber=detail.get('declaration_number') or '',
+                            good_id=detail['good_id'], cis=detail['cis'],
+                            introduced_date=detail['introduced_date'], owner_inn=detail['owner_inn']))
+    inserted = connection.execute('''INSERT OR IGNORE INTO warehouse_transition_exports
+        (document_id,version,payload) VALUES(?,?,?)''',
+        (doc['id'], doc['version'], json.dumps(payload, ensure_ascii=False))).rowcount
+    if inserted:
+        store._event(connection, doc['id'], 'legacy_transition',
+                     dict(version=doc['version'], codes=payload, trs='pending'), actor='system')
+
+
+def requests(store):
+    with store.connection() as connection:
+        return [dict(row) for row in connection.execute('''SELECT * FROM warehouse_transition_exports
+            WHERE state='pending' AND retry_after<=? ORDER BY document_id,version''', (time.time(),))]
+
+
+def assigned(store, batch, run_id):
+    with store.connection(True) as connection:
+        for request in batch:
+            connection.execute('''UPDATE warehouse_transition_exports SET run_id=?,attempts=attempts+1
+                WHERE document_id=? AND version=? AND state='pending' ''',
+                (run_id, request['document_id'], request['version']))
+
+
+def failed(store, batch, error):
+    with store.connection(True) as connection:
+        for request in batch:
+            connection.execute('''UPDATE warehouse_transition_exports SET retry_after=?,error=?
+                WHERE document_id=? AND version=? AND state='pending' ''',
+                (time.time() + 60, str(error)[:2000], request['document_id'], request['version']))
+            store._event(connection, request['document_id'], 'legacy_transition_trs',
+                         dict(version=request['version'], run_id=request.get('run_id'),
+                              result='retry', error=str(error)[:2000]), actor='system')
+
+
+def reconcile(store, completed):
+    """A recovered immutable publication acknowledges exactly its assigned requests."""
+    with store.connection(True) as connection:
+        for request in connection.execute("SELECT * FROM warehouse_transition_exports WHERE state='pending' AND run_id IS NOT NULL").fetchall():
+            if request['run_id'] in completed:
+                connection.execute("UPDATE warehouse_transition_exports SET state='published',published_at=?,error='' WHERE document_id=? AND version=?",
+                                   (completed[request['run_id']], request['document_id'], request['version']))
+                store._event(connection, request['document_id'], 'legacy_transition_trs',
+                             dict(version=request['version'], run_id=request['run_id'], result='published'), actor='system')

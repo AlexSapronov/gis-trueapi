@@ -2,6 +2,19 @@
 from __future__ import annotations
 
 from typing import Any
+from datetime import datetime, timezone, timedelta
+
+
+def introduced_before_transition(value):
+    """Only an unambiguous timestamp from specialAttributes.introducedDate."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        cutoff = datetime(2026, 12, 1, tzinfo=timezone(timedelta(hours=3)))
+        return parsed.tzinfo is not None and parsed < cutoff
+    except ValueError:
+        return False
 
 
 def interpret_gtd_record(record: dict[str, Any], cis: str, gtin: str) -> dict[str, Any]:

@@ -265,7 +265,7 @@ class Service:
 
     # /api/status describes core cises/info/search operations. Optional
     # cises/short/list failures/successes must not overwrite the scanner health.
-    async def lookup_gtd_batch(self, cises: list[str], org_inn: str, *, allow_missing: bool = False) -> dict[str, str | None]:
+    async def lookup_gtd_batch(self, cises: list[str], org_inn: str, *, allow_missing: bool = False, include_attributes: bool = False) -> dict:
         """Resolve every KI; never associate reordered short/list replies by position."""
         token = (await run_local(self._org_token, (await run_local(self._pick_org_inn, org_inn))))
         expected = set(cises)
@@ -293,6 +293,8 @@ class Service:
             if cis in found:
                 raise AppError(ErrorCategory.API_ERROR, 'ЧЗ вернул повторный ответ по КИ ' + cis)
             try:
+                if record.get('errorCode'):
+                    raise ValueError('Ошибка ЧЗ: ' + str(record['errorCode']))
                 result = interpret_gtd_record(record, cis, cis[2:16])
             except ValueError as exc:
                 raise AppError(ErrorCategory.API_ERROR, str(exc)) from exc
@@ -307,7 +309,7 @@ class Service:
                 dt = None
             if result.get('gtin') != cis[2:16]:
                 raise AppError(ErrorCategory.API_ERROR, 'GTIN в ответе ЧЗ не совпадает с КИ ' + cis)
-            found[cis] = dt.strip() if dt else None
+            found[cis] = result if include_attributes else (dt.strip() if dt else None)
         missing = expected - found.keys()
         if missing:
             raise AppError(ErrorCategory.API_ERROR, 'ЧЗ не вернул ГТД для КИ ' + sorted(missing)[0])
