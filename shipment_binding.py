@@ -395,9 +395,15 @@ class ImportPlan:
             key = numberless[0]
             return self.invalid(f'GoodId {key[2]}: в бухгалтерской строке не заполнен Number.', 'invalid')
         if group_key in self.ambiguous_groups or available:
+            details = []
+            for key in sorted(required):
+                total = sum(self.pool.rows[i]['quantity'] for i in self.pool.indices.get(key, []))
+                details.append(f"GoodId {key[2]}: нужно {required[key]} шт., в выгрузке {total} шт.")
+            detail_text = ' ' + ' '.join(details) if details else ''
             return self.invalid(
                 'Не найдено однозначное соответствие одной бухгалтерской накладной '
-                'по полному составу GoodId и количествам. Проверьте Number и все товарные позиции.',
+                'по полному составу GoodId и количествам. Проверьте Number и все товарные позиции.'
+                + detail_text,
                 'ambiguous')
         return self.invalid(
             'Подходящие бухгалтерские строки уже зарезервированы за исторической привязкой, '
