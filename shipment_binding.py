@@ -399,6 +399,55 @@ class ImportPlan:
                 result[group['org_inn'], group['recipient_inn'], line['good_id']] += line['quantity']
         return result
 
+    def _partial_uploaded_plan(self, group, missing):
+        """Keep a current mixed legacy task pending without guessing its full invoice.
+
+        This is deliberately unavailable to linked_existing tasks. The rows from
+        one Number must exactly cover every present task line, including unmarked
+        goods; missing marked GoodIds remain pending for the usual KM/date checks.
+        """
+        if not group.get('uploaded') or not missing:
+            return None
+        missing_goods = {key[2] for key in missing}
+        present_lines = [line for line in group['lines']
+                         if line['good_id'] not in missing_goods]
+        if not present_lines or not any(line['gtin'] for line in present_lines):
+            return None
+
+        result, taken = self.pool.plan(dict(group, lines=present_lines))
+        if result.get('state') != 'ready' or not taken:
+            return None
+        selected_numbers = {
+            str(self.pool.rows[index].get('number') or '').strip()
+            for index, _quantity in taken
+        }
+        if len(selected_numbers) != 1:
+            return None
+        number = next(iter(selected_numbers))
+        invoice_key = (group['org_inn'], group['recipient_inn'], number)
+
+        expected = Counter()
+        for line in present_lines:
+            expected[str(line['good_id'])] += line['quantity']
+        actual = Counter()
+        for index in self.by_invoice.get(invoice_key, ()):
+            quantity = self.pool.remaining[index]
+            if quantity:
+                actual[str(self.pool.rows[index]['good_id'])] += quantity
+        if actual != expected:
+            return None
+
+        missing_ids = sorted(missing_goods)
+        first = next(key for key in sorted(missing) if key[2] in missing_goods)
+        result.update(
+            state='pending',
+            reason='waiting',
+            missing_good_ids=missing_ids,
+            message=(f'Нет строки для ИНН {first[0]} → {first[1]}, GoodId {first[2]}, '
+                     f'нужно {self.required(group)[first]} шт. Груз пока не упаковывать.')
+        )
+        return result, taken
+
     def plan(self, group):
         doc = self.document(group)
         required = self.required(group)
@@ -444,6 +493,16 @@ class ImportPlan:
         if numberless:
             key = numberless[0]
             return self.invalid(f'GoodId {key[2]}: в бухгалтерской строке не заполнен Number.', 'invalid')
+        if missing:
+            partial = self._partial_uploaded_plan(group, missing)
+            if partial is not None:
+                return partial
+            if not available:
+                key = missing[0]
+                return dict(state='pending', rows=[], reason='waiting',
+                            missing_good_ids=sorted({value[2] for value in missing}),
+                            message=(f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
+                                     f'нужно {required[key]} шт. Груз пока не упаковывать.')), []
         if group_key in self.ambiguous_groups or available:
             details = []
             for key in sorted(required):
@@ -455,12 +514,6 @@ class ImportPlan:
                 'по полному составу GoodId и количествам. Проверьте Number и все товарные позиции.'
                 + detail_text,
                 'ambiguous')
-        if missing:
-            key = missing[0]
-            return dict(state='pending', rows=[], reason='waiting',
-                        missing_good_ids=sorted({value[2] for value in missing}),
-                        message=(f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
-                                 f'нужно {required[key]} шт. Груз пока не упаковывать.')), []
         locked_numbers = sorted({
             str(self.pool.rows[i].get('number') or '').strip()
             for key in required for i in self.pool.indices.get(key, [])
