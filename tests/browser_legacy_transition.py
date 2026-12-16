@@ -34,12 +34,15 @@ original=main.svc.client.short_info
 async def short(cises,token):
     records=await original(cises,token)
     for record in records:
-        record['result']['specialAttributes']={'introducedDate':'2026-11-30T23:59:59+03:00'}
+        record['result']['specialAttributes']={'introducedDate':'2026-12-01T00:00:00+03:00' if record['result']['cis'].endswith('yyyyy') else '2026-11-30T23:59:59+03:00'}
     return records[::-1]
 main.svc.client.short_info=short
 report=import_bulk(main.warehouse,excel(row(good=495687,quantity=3050,gtin='00400002192176')))
 doc_id=report['results'][0]['document_id']
-main.warehouse.add_scan(doc_id,scan_data('010040000219217621INTRODUCEDQ3050xxxxx\\x1d91EE12\\x1d92ABCDcrypto+/='))
+main.warehouse.add_scan(doc_id,scan_data('010040000417100121INTRODUCEDQ3050xxxxx\\x1d91EE12\\x1d92ABCDcrypto+/='),document_gtin='00400002192176',pn_confirmed=True)
+other=import_bulk(main.warehouse,excel(row(invoice=2,good=495688,quantity=3050,gtin='00400002192176')))['results'][0]['document_id']
+main.warehouse.add_scan(other,scan_data('010040000417100121INTRODUCEDQ3050yyyyy\\x1d91EE12\\x1d92ABCDcrypto+/='),document_gtin='00400002192176',pn_confirmed=True)
+Path(ID_FILE+'.other').write_text(other)
 Path(ID_FILE).write_text(doc_id)
 import uvicorn
 uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
@@ -65,9 +68,15 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             expect(page.locator('[data-doc="' + doc_id + '"]')).to_contain_text('Можно паковать', timeout=20000)
             page.locator('[data-doc="' + doc_id + '"]').click()
             expect(page.locator('#check-state')).to_contain_text(MESSAGE)
+            expect(page.locator('#scans')).to_contain_text('фактический владелец сохранён')
             assert context.request.post(base + '/api/admin/session', data={'key': 'legacy-browser'}).ok
             page.goto(base + '/admin?kind=shipment&doc=' + doc_id)
             expect(page.locator('#check-state')).to_contain_text(MESSAGE)
+            other = (folder / 'id.other').read_text()
+            page.goto(base + '/admin?kind=shipment&doc=' + other)
+            expect(page.locator('#check-state')).to_contain_text('КМ принадлежит другому юридическому лицу', timeout=20000)
+            page.goto(base + '/warehouse?kind=shipment&doc=' + other)
+            expect(page.locator('#split-panel')).to_contain_text('КМ принадлежит другому юридическому лицу')
             assert not errors, errors
             browser.close()
     finally:

@@ -114,6 +114,8 @@ async def test_fail_closed(store, svc, monkeypatch, failure):
         for record in records:
             info = record['result']
             info['specialAttributes'] = {'introducedDate': OLD}
+            if failure == 'owner':
+                info['specialAttributes'] = {}
             if failure == 'emission_only':
                 info['specialAttributes'] = {}
                 info['emissionDate'] = OLD
@@ -152,6 +154,75 @@ async def test_existing_task_recheck_without_removing_scans(store, svc, monkeypa
     dates(svc, monkeypatch)
     assert (await check_document(restarted, svc, doc_id))['can_complete']
     assert restarted.get(doc_id)['scans'] == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('plan_gtin,actual_gtin,quantity', [
+    (TARGET, '00400004171001', 3050), ('04630750314414', '00400004233372', 500)])
+async def test_external_owner_with_confirmed_pn_real_scenarios(store, svc, monkeypatch, plan_gtin, actual_gtin, quantity):
+    values = row(good=495687, quantity=quantity, gtin=plan_gtin)
+    doc_id = import_bulk(store, excel(values))['results'][0]['document_id']
+    raw = code(('INTRODUCEDQ' + str(quantity)).ljust(20, 'x')).replace(GTIN, actual_gtin)
+    store.add_scan(doc_id, scan_data(raw), document_gtin=plan_gtin, pn_confirmed=True)
+    original = svc.client.info
+
+    async def supplier(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            record['cisInfo'].update(ownerInn='9999999999', ownerName='ООО ПРАЙМИМПОРТ')
+        return records
+
+    monkeypatch.setattr(svc.client, 'info', supplier)
+    settings = store.application_settings()
+    store.update_settings(settings['revision'], dict(settings['values'], owner_mismatch_until=''))
+    assert not (await check_document(store, svc, doc_id))['can_complete']
+    scans = store.get(doc_id)['scans']
+    dates(svc, monkeypatch)
+    checked = await check_document(store, svc, doc_id)
+    assert checked['can_complete'] and checked['check_current']
+    detail = checked['result']['codes'][0]
+    assert not detail['errors'] and detail['legacy_owner_warning']
+    assert detail['owner_inn'] == '9999999999'
+    assert checked['result']['rows'][0]['actual'] == quantity
+    assert checked['result']['owner_mismatch_warnings'] == 0
+    assert store.documents.page(summary=True)['documents'][0]['packing_allowed']
+    store.complete(doc_id)
+    assert store.get(doc_id)['scans'] == scans
+    with store.connection() as db:
+        item = json.loads(db.execute('SELECT payload FROM warehouse_transition_exports').fetchone()[0])[0]
+    assert item['owner_exception'] and item['owner_inn'] == '9999999999'
+    assert item['GTIN'] == actual_gtin and item['QuantityInPack'] == quantity
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['date', 'unknown_date', 'quantity', 'status', 'pn', 'crypto', 'owner_unknown', 'api'])
+async def test_external_owner_exception_fail_closed(store, svc, monkeypatch, failure):
+    serial = 'EMITTEDQ3050xxxxxxxx' if failure == 'status' else 'INTRODUCEDQ3049xxxxx' if failure == 'quantity' else 'INTRODUCEDQ3050xxxxx'
+    doc_id = add_task(store, serial=serial)
+    original = svc.client.info
+
+    async def supplier(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            record['cisInfo']['ownerInn'] = None if failure == 'owner_unknown' else '9999999999'
+        return records
+
+    monkeypatch.setattr(svc.client, 'info', supplier)
+    settings = store.application_settings()
+    store.update_settings(settings['revision'], dict(settings['values'], owner_mismatch_until=''))
+    dates(svc, monkeypatch, None if failure == 'unknown_date' else '2026-12-01T00:00:00+03:00' if failure == 'date' else OLD)
+    if failure == 'api':
+        async def offline(*args, **kwargs):
+            raise RuntimeError('offline')
+        monkeypatch.setattr(svc.client, 'short_info', offline)
+    with store.connection(True) as db:
+        if failure == 'pn':
+            db.execute("UPDATE warehouse_lines SET pn='' WHERE document_id=?", (doc_id,))
+        if failure == 'crypto':
+            db.execute('UPDATE warehouse_scans SET has_crypto=0 WHERE document_id=?', (doc_id,))
+    checked = await check_document(store, svc, doc_id)
+    assert not checked['can_complete']
+    assert not checked['result']['codes'][0].get('legacy_owner_warning')
 
 
 @pytest.mark.asyncio

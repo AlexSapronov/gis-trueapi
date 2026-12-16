@@ -39,7 +39,8 @@ def transition_gtins(doc):
 async def verify_dates(service, doc, details):
     from accounting_export import code38
     candidates = [d for d in details if d.get('document_gtin') in transition_gtins(doc)
-                  and not d['errors'] and d['status'] == 'INTRODUCED']
+                  and (not d['errors'] or d['errors'] == [d.get('owner_error')])
+                  and d['status'] == 'INTRODUCED']
     if not candidates:
         return
     try:
@@ -54,6 +55,23 @@ async def verify_dates(service, doc, details):
         detail['declaration_number'] = record.get('declaration_number')
         detail['legacy_candidate'] = bool(record.get('found') and record.get('status') == 'INTRODUCED'
                                           and introduced_before_transition(record.get('introduced_date')))
+
+    # A known external owner is permitted only for a completely verified,
+    # fully counted missing accounting position with a confirmed product PN.
+    for gtin in transition_gtins(doc):
+        position = [d for d in details if d['document_gtin'] == gtin]
+        pn = next((line['pn'] for line in doc['lines'] if line['gtin'] == gtin), '')
+        expected = sum(item['quantity'] for item in doc['shipment_items'] if item['gtin'] == gtin)
+        if (not position or not pn.strip()
+                or sum(d.get('quantity') or 0 for d in position) != expected
+                or any(not d.get('legacy_candidate') or
+                       (d['errors'] and d['errors'] != [d.get('owner_error')]) or
+                       (d['gtin'] != gtin and d.get('confirmed_pn') != pn) for d in position)):
+            continue
+        for detail in position:
+            if detail.get('owner_error'):
+                detail['errors'].remove(detail['owner_error'])
+                detail['legacy_owner_warning'] = detail['owner_error'].replace('; замените КМ', '') + '. Применён переходный порядок; фактический владелец сохранён.'
 
 
 def enqueue(store, connection, doc):
@@ -71,6 +89,7 @@ def enqueue(store, connection, doc):
                             DeclarationNumber=detail.get('declaration_number') or '',
                             good_id=detail['good_id'], cis=detail['cis'],
                             introduced_date=detail['introduced_date'], owner_inn=detail['owner_inn']))
+        payload[-1]['owner_exception'] = bool(detail.get('legacy_owner_warning'))
     inserted = connection.execute('''INSERT OR IGNORE INTO warehouse_transition_exports
         (document_id,version,payload) VALUES(?,?,?)''',
         (doc['id'], doc['version'], json.dumps(payload, ensure_ascii=False))).rowcount
