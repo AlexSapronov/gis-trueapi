@@ -478,7 +478,22 @@ class ImportPlan:
                     line for line in group['lines'] if line['good_id'] not in missing_goods
                 ])
                 covered_required = self.required(covered)
-                if covered_required and actual == covered_required:
+                reserved_numbers = {
+                    str(self.pool.rows[i].get('number') or '').strip()
+                    for i, _quantity in reserved
+                }
+                invoice_matches_covered = False
+                if len(reserved_numbers) == 1:
+                    number = next(iter(reserved_numbers))
+                    invoice_key = (group['org_inn'], group['recipient_inn'], number)
+                    invoice_amounts = Counter()
+                    for index in self.by_invoice.get(invoice_key, ()):
+                        invoice_amounts[str(self.pool.rows[index]['good_id'])] += self.pool.rows[index]['quantity']
+                    expected_amounts = Counter()
+                    for line in covered['lines']:
+                        expected_amounts[str(line['good_id'])] += line['quantity']
+                    invoice_matches_covered = invoice_amounts == expected_amounts
+                if covered_required and actual == covered_required and invoice_matches_covered:
                     result, taken = replay.plan(covered)
                     if result.get('state') == 'ready':
                         first = missing[0]
