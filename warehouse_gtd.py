@@ -182,7 +182,7 @@ class GtdAllocator:
             expected = sum(item['quantity'] for item in items)
             indices = [
                 i for i in self.indices.get((group['org_inn'], group['recipient_inn'], good_id), [])
-                if self.rows[i].get('number') == selected_number
+                if str(self.rows[i].get('number') or '').strip() == selected_number
             ]
             available = sum(self.remaining[i] for i in indices)
             if available < expected:
