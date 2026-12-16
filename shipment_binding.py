@@ -252,7 +252,8 @@ class ImportPlan:
                     continue
                 subset = tuple((party_groups[i]['org_inn'], party_groups[i]['invoice_id'])
                                for i in subsets[0])
-                candidate = dict(number=number, indices=indices, groups=subset)
+                candidate = dict(number=number, from_inn=org, to_inn=recipient,
+                                  indices=indices, groups=subset)
                 for group_key in subset:
                     candidates[group_key].append(candidate)
 
@@ -298,7 +299,9 @@ class ImportPlan:
                     left = quantity
                     for i in candidate['indices']:
                         row = rows[i]
-                        if row['good_id'] != good_id or row['from_inn'] != org or row['to_inn'] != recipient:
+                        if (row['good_id'] != good_id
+                                or row['from_inn'] != candidate['from_inn']
+                                or row['to_inn'] != candidate['to_inn']):
                             continue
                         take = min(left, remaining[i])
                         if take:
