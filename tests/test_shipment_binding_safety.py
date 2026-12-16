@@ -2,7 +2,7 @@
 
 from shipment_bulk import import_bulk
 from shipment_report import latest_accounting_items
-from test_shipment_bulk import excel, gtd_book, gtd_row, row
+from test_shipment_bulk import excel, gtd_book, row
 from test_warehouse import store
 
 
@@ -12,10 +12,10 @@ def accounting_line(number, good_id, quantity, declaration, sender, recipient):
 
 def test_changed_warehouse_number_does_not_reuse_or_release_historical_accounting_links(store):
     original = row(invoice=8414275, number="WH-OLD")
-    accounting = gtd_book(gtd_row(original, declaration="DT-OLD"))
+    accounting = gtd_book(accounting_line("ACC-OLD", 10, 100, "DT-OLD", original[-2], original[-1]))
     first = import_bulk(store, excel(original), accounting)
     document_id = first["results"][0]["document_id"]
-    assert first["results"][0]["accounting_links"][0]["number"] == "WH-OLD"
+    assert first["results"][0]["accounting_links"][0]["number"] == "ACC-OLD"
 
     changed = row(invoice=8414275, number="0F9M5")
     second = import_bulk(store, excel(changed), accounting)
