@@ -141,6 +141,9 @@ def import_bulk(store, content=None, gtd_content=None, *, samples=False):
 
 def _apply_bulk(store, db, groups, gtd_rows, samples):
     from shipment_report import latest_accounting_items
+    # Snapshot report history before warehouse sync can change the current task identity.
+    # ImportPlan later uses this history to reserve old accounting rows without replaying
+    # them onto a task whose warehouse number or recipient has changed.
     previous_accounting = latest_accounting_items(db) if not samples else {}
     report = _sync_warehouse(store, groups, samples, previous_accounting)
     warehouse_counts = {k: sum(r['status'] == k for r in report)
