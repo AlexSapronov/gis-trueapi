@@ -191,8 +191,10 @@ class ImportPlan:
         return result
 
     @staticmethod
-    def _subset_index(groups, *, max_states=20000):
-        """Index unique and ambiguous subsets by their complete GoodId composition."""
+    def _subsets(groups, target, *, max_states=20000):
+        """Return at most two subsets whose complete GoodId composition equals target."""
+        target = Counter(target)
+        target_key = tuple(sorted(target.items()))
         states = {(): [()]}
         for index, group in enumerate(groups):
             amounts = ImportPlan.composition(group)
@@ -200,12 +202,15 @@ class ImportPlan:
             for state, subsets in snapshot:
                 combined = Counter(dict(state))
                 combined.update(amounts)
+                if any(quantity > target.get(good_id, 0)
+                       for good_id, quantity in combined.items()):
+                    continue
                 key = tuple(sorted(combined.items()))
                 additions = [subset + (index,) for subset in subsets]
                 states[key] = (states.get(key, []) + additions)[:2]
                 if len(states) > max_states:
                     return None
-        return states
+        return states.get(target_key, [])
 
     def _match_documents(self, groups, rows):
         """Bind a single accounting Number to one exact task or an exact task set."""
@@ -225,10 +230,7 @@ class ImportPlan:
             for values in by_parties.values() for g in values
         }
         for (org, recipient), party_groups in by_parties.items():
-            subset_index = self._subset_index(party_groups)
-            if subset_index is None:
-                ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
-                continue
+            subset_cache = {}
             invoices = []
             for (from_inn, to_inn, number), indices in self.by_invoice.items():
                 if (from_inn, to_inn) != (org, recipient):
@@ -243,7 +245,13 @@ class ImportPlan:
                 invoices.append((number, indices, amounts))
 
             for number, indices, amounts in invoices:
-                subsets = subset_index.get(tuple(sorted(amounts.items())), [])
+                target_key = tuple(sorted(amounts.items()))
+                if target_key not in subset_cache:
+                    subset_cache[target_key] = self._subsets(party_groups, amounts)
+                subsets = subset_cache[target_key]
+                if subsets is None:
+                    ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
+                    continue
                 if len(subsets) > 1:
                     ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
                     continue
