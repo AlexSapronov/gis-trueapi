@@ -445,3 +445,51 @@ async def test_refresh_rebind_requires_same_good_and_pn(store, svc, monkeypatch,
     checked = await check_document(store, svc, doc_id)
     assert checked['can_complete'] is allowed, checked['result']
     assert checked['scans'][0]['document_gtin'] == (new_gtin if allowed else old_gtin)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('date,serial,split,allowed', [
+    (OLD, 'INTRODUCEDQ3050xxxxx', False, True),
+    ('2026-12-01T00:00:00+03:00', 'INTRODUCEDQ3050xxxxx', False, False),
+    (None, 'INTRODUCEDQ3050xxxxx', False, False),
+    (OLD, 'INTRODUCEDQ3049xxxxx', False, False),
+    (OLD, 'INTRODUCEDQ3050xxxxx', True, False),
+])
+async def test_5n42e_legacy_owner_with_real_accounting(store, svc, monkeypatch, date, serial, split, allowed):
+    actual = '00400004171001'
+    values = row(good=495687, pn='50394-8055 MGrid WTB Crimp Term PhBr 2.5Sn, 2mm',
+                 quantity=3050, gtin=actual, number='5N42E')
+    accounting = (gtd_book(gtd_row(values, 3000, 'D1'), gtd_row(values, 50, 'D2'))
+                  if split else gtd_book(gtd_row(values)))
+    doc_id = import_bulk(store, excel(values), accounting)['results'][0]['document_id']
+    store.add_scan(doc_id, scan_data(code(serial).replace(GTIN, actual)))
+    original = svc.client.info
+
+    async def supplier(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            record['cisInfo']['ownerInn'] = '6679183595'
+        return records
+
+    monkeypatch.setattr(svc.client, 'info', supplier)
+    settings = store.application_settings()
+    store.update_settings(settings['revision'], dict(settings['values'], owner_mismatch_until=''))
+    dates(svc, monkeypatch, date)
+    checked = await check_document(store, svc, doc_id)
+    assert checked['gtd_state'] == 'ready'
+    assert checked['can_complete'] is allowed, checked['result']
+    assert len(checked['gtd_rows']) == (2 if split else 1)
+    if split:
+        assert checked['result']['gtd']['split_required']
+    if allowed:
+        detail = checked['result']['codes'][0]
+        assert detail['introduced_date'] == OLD and detail['legacy_owner_warning']
+        assert checked['result']['gtd']['ok']
+        store.complete(doc_id)
+        with store.connection() as db:
+            item = json.loads(db.execute('SELECT payload FROM warehouse_transition_exports').fetchone()[0])[0]
+            assert item['GTIN'] == actual and item['QuantityInPack'] == 3050
+            assert item['owner_inn'] == '6679183595' and item['owner_exception']
+    else:
+        with store.connection() as db:
+            assert not db.execute('SELECT * FROM warehouse_transition_exports').fetchall()

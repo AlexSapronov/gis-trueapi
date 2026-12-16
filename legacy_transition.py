@@ -36,9 +36,31 @@ def transition_gtins(doc):
     return result
 
 
+def accounting_owner_gtins(doc):
+    """Allow owner-date verification without bypassing real accounting rows."""
+    if not doc.get('gtd_required') or doc.get('gtd_state') != 'ready':
+        return {}
+    items = [item for item in doc.get('shipment_items', []) if item['gtin']]
+    result = {}
+    for item in items:
+        gtin, good = item['gtin'], item['good_id']
+        if sum(other['gtin'] == gtin for other in items) != 1:
+            continue
+        rows = [r for r in doc.get('gtd_rows', []) if r['gtin'] == gtin]
+        if (rows and all(r['good_id'] == good for r in rows)
+                and sum(r['quantity'] for r in rows) == item['quantity']):
+            result[gtin] = good
+    return result
+
+
 async def verify_dates(service, doc, details):
     from accounting_export import code38
-    candidates = [d for d in details if d.get('document_gtin') in transition_gtins(doc)
+    missing = transition_gtins(doc)
+    accounting = accounting_owner_gtins(doc)
+    # No extra API lookup for ordinary owner-valid accounting positions.
+    owner_targets = {d['document_gtin'] for d in details
+                     if d.get('owner_error') and d.get('document_gtin') in accounting}
+    candidates = [d for d in details if d.get('document_gtin') in missing.keys() | owner_targets
                   and (not d['errors'] or d['errors'] == [d.get('owner_error')])
                   and d['status'] == 'INTRODUCED']
     if not candidates:
@@ -57,8 +79,8 @@ async def verify_dates(service, doc, details):
                                           and introduced_before_transition(record.get('introduced_date')))
 
     # A known external owner is permitted only for a completely verified,
-    # fully counted missing accounting position with a confirmed product PN.
-    for gtin in transition_gtins(doc):
+    # fully counted position with a confirmed product PN.
+    for gtin in missing.keys() | owner_targets:
         position = [d for d in details if d['document_gtin'] == gtin]
         pn = next((line['pn'] for line in doc['lines'] if line['gtin'] == gtin), '')
         expected = sum(item['quantity'] for item in doc['shipment_items'] if item['gtin'] == gtin)
@@ -72,6 +94,9 @@ async def verify_dates(service, doc, details):
             if detail.get('owner_error'):
                 detail['errors'].remove(detail['owner_error'])
                 detail['legacy_owner_warning'] = detail['owner_error'].replace('; замените КМ', '') + '. Применён переходный порядок; фактический владелец сохранён.'
+                if gtin in accounting:
+                    detail['legacy_transition'] = True
+                    detail['good_id'] = accounting[gtin]
 
 
 def enqueue(store, connection, doc):

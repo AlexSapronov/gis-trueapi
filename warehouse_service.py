@@ -219,7 +219,12 @@ def reconcile_gtd_fifo(doc, details):
                     message=doc.get('gtd_message') or 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.',
                     split_required=[], missing=[], extra=[])
 
-    return _reconcile_gtd_rows(doc, details)
+    result = _reconcile_gtd_rows(doc, details)
+    # Accounting remains authoritative. The owner exception must not remove
+    # a real GTD row or suppress a quantity mismatch / required split.
+    if any(d.get('legacy_owner_warning') and d.get('legacy_transition') for d in details):
+        result['legacy_transition'] = True
+    return result
 
 
 def _reconcile_gtd_rows(doc, details):
