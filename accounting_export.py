@@ -486,7 +486,7 @@ class AccountingExporter:
                 ((code, value[0] if isinstance(value, list) else value) for code, value in snapshot.items()))
             db.execute('DELETE FROM baseline_declarations')
             db.executemany('INSERT INTO baseline_declarations VALUES(?,?)',
-                ((code, value[1]) for code, value in snapshot.items() if isinstance(value, list)))
+                ((code, value[1]) for code, value in snapshot.items() if isinstance(value, list) and value[1] is not None))
         db.execute("UPDATE runs SET state='completed',snapshot='{}' WHERE id=?", (run['id'],))
         db.execute("UPDATE state SET successful=1,error='' WHERE id=1")
 
@@ -515,6 +515,8 @@ class AccountingExporter:
             completed = {row['id']: row['created_at'] for row in db.execute(
                 "SELECT id,created_at FROM runs WHERE state='completed' AND kind!='scans'")}
         reconcile(self.store_getter(), completed)
+        from receipt_trs import reconcile as reconcile_receipts
+        reconcile_receipts(self.store_getter(), completed)
 
     def _latest(self, run_id):
         temporary = self.folder / '.latest-new'
@@ -569,7 +571,7 @@ class AccountingExporter:
                 'SELECT b.code,b.quantity,d.declaration FROM baseline b LEFT JOIN baseline_declarations d ON d.code=b.code')}
         return full, baseline
 
-    def _publish_run(self, staging, run_id, at, full, rows, scans, inventory, warnings):
+    def _publish_run(self, staging, run_id, at, full, rows, scans, inventory, warnings, checkpoint=None):
         staging.mkdir()
         for name, kind, data in zip(FILES, ('Inventory', 'WarehouseScans'), (rows, scans)):
             if self.kind != 'both' and name != self.kind + '.xml':
@@ -579,7 +581,7 @@ class AccountingExporter:
                 stream.flush()
                 os.fsync(stream.fileno())
         sync_directory(staging)
-        snapshot = {r['Code']: [r['QuantityInPack'], r['DeclarationNumber']] for r in inventory}
+        snapshot = checkpoint if checkpoint is not None else {r['Code']: [r['QuantityInPack'], r['DeclarationNumber']] for r in inventory}
         with self.db() as db:
             db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?)', (run_id, at, int(full), len(rows), len(scans), json.dumps(warnings, ensure_ascii=False), 'pending', json.dumps(snapshot), self.kind))
         os.replace(staging, self.folder / run_id)
@@ -601,7 +603,13 @@ class AccountingExporter:
                 return False
             await run_local(self._recover)
             from legacy_transition import requests, assigned, failed
+            import receipt_trs
+            if self.kind != 'scans':
+                await run_local(receipt_trs.discover, self.store_getter())
+                await receipt_trs.prepare(self.store_getter(), self.service_getter())
             batch = await run_local(requests, self.store_getter()) if self.kind != 'scans' else []
+            if self.kind != 'scans':
+                batch += await run_local(receipt_trs.requests, self.store_getter())
             if transition_only and not batch:
                 return False
             beginning = await run_local(self._begin_run, scheduled, force_full, transition_only)
@@ -613,26 +621,35 @@ class AccountingExporter:
                 at = utc_now().isoformat()
                 async def renew(inn):
                     return await refresh_with_signer(self.store_getter(), self.service_getter(), inn)
+                forced = {}
+                receipt_codes = set()
+                for request in batch:
+                    for saved in json.loads(request['payload']):
+                        row = {key: saved[key] for key in ('Code', 'QuantityInPack', 'DeclarationNumber', 'GTIN', 'PN')}
+                        if 'receipt_cis' in request:
+                            receipt_codes.add(row['Code'])
+                        if row['Code'] in forced and forced[row['Code']] != row and 'receipt_cis' not in request:
+                            raise ExportError('Несогласованные заявки переходного TRS: ' + row['Code'])
+                        forced[row['Code']] = row
                 if self.kind == 'scans':
                     inventory = []
                     scans, warnings = await collect_scans(self.store_getter(), datetime.fromisoformat(at))
                     full = False
+                elif transition_only:
+                    # Requests already carry verified facts. Do not wait for
+                    # a global dispenser inventory to register accepted KMs.
+                    inventory, scans, warnings = list(forced.values()), [], []
                 else:
                     inventory, scans, warnings = await collect(self.store_getter(), self.service_getter(),
                         self.organizations(), self.groups, mock=self.mock, now=datetime.fromisoformat(at),
                         auth_refresh=renew if self.signer_enabled else None, strict_external_receipts=full)
-                forced = {}
-                for request in batch:
-                    for saved in json.loads(request['payload']):
-                        row = {key: saved[key] for key in ('Code', 'QuantityInPack', 'DeclarationNumber', 'GTIN', 'PN')}
-                        if row['Code'] in forced and forced[row['Code']] != row:
-                            raise ExportError('Несогласованные заявки переходного TRS: ' + row['Code'])
-                        forced[row['Code']] = row
                 # Completion evidence also covers KMs omitted from inventory by
                 # owner filtering. Never change their actual owner to include them.
                 by_code = {row['Code']: row for row in inventory}
                 for code, saved in forced.items():
                     by_code.setdefault(code, saved)
+                    if code in receipt_codes:
+                        by_code[code]['PN'] = saved['PN']
                     for field in ('DeclarationNumber', 'PN'):
                         if not by_code[code].get(field):
                             by_code[code][field] = saved[field]
@@ -641,8 +658,13 @@ class AccountingExporter:
                 run_id = datetime.fromisoformat(at).strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:12]
                 OPERATION_LOG.info('accounting run_id=%s operation_id=%s kind=%s', run_id, operation_id.get(), self.kind)
                 staging = self.folder / ('.building-' + run_id)
-                await run_local(assigned, self.store_getter(), batch, run_id)
-                await run_local(self._publish_run, staging, run_id, at, full, rows, scans, inventory, warnings)
+                await run_local(assigned, self.store_getter(), [r for r in batch if 'receipt_cis' not in r], run_id)
+                await run_local(receipt_trs.assigned, self.store_getter(), [r for r in batch if 'receipt_cis' in r], run_id)
+                checkpoint = None
+                if transition_only:
+                    checkpoint = {code: list(value) for code, value in baseline.items()}
+                    checkpoint.update({r['Code']: [r['QuantityInPack'], r['DeclarationNumber']] for r in inventory})
+                await run_local(self._publish_run, staging, run_id, at, full, rows, scans, inventory, warnings, checkpoint)
                 staging = None
                 await run_local(self._reconcile_transitions)
                 return True
@@ -651,7 +673,8 @@ class AccountingExporter:
             except Exception as exc:
                 safe_failure(LOG, 'Accounting XML export failed')
                 await run_local(self._record_run_failure, exc)
-                await run_local(failed, self.store_getter(), batch, exc)
+                await run_local(failed, self.store_getter(), [r for r in batch if 'receipt_cis' not in r], exc)
+                await run_local(receipt_trs.failed, self.store_getter(), [r for r in batch if 'receipt_cis' in r], exc)
                 return False
             finally:
                 if staging:
@@ -716,12 +739,15 @@ class AccountingExporter:
     async def tick(self):
         if self.manual_task and not self.manual_task.done():
             return False
-        if await run_local(self._scheduled_due):
-            return await self.run(scheduled=True)
+        if self.kind != 'scans':
+            import receipt_trs
+            await run_local(receipt_trs.discover, self.store_getter())
         if self.kind != 'scans':
             from legacy_transition import requests
-            if await run_local(requests, self.store_getter()):
+            if await run_local(requests, self.store_getter()) or await run_local(receipt_trs.due, self.store_getter()):
                 return await self.run(transition_only=True)
+        if await run_local(self._scheduled_due):
+            return await self.run(scheduled=True)
         return False
 
     async def close(self):

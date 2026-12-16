@@ -349,10 +349,12 @@ async def test_busy_restart_retry_and_publication_crash(tmp_path, store, svc, mo
         assert not await e.run(transition_only=True)
     e = exporter(tmp_path, WarehouseStore(store.path), svc)
 
-    async def offline(*args, **kwargs):
+    original_publish = e._publish_run
+
+    def offline(*args, **kwargs):
         raise RuntimeError('offline')
 
-    monkeypatch.setattr(export, 'collect', offline)
+    monkeypatch.setattr(e, '_publish_run', offline)
     assert not await e.run(transition_only=True)
     with store.connection(True) as db:
         request = dict(db.execute('SELECT * FROM warehouse_transition_exports').fetchone())
@@ -363,6 +365,7 @@ async def test_busy_restart_retry_and_publication_crash(tmp_path, store, svc, mo
         return [item], [], []
 
     monkeypatch.setattr(export, 'collect', collect)
+    monkeypatch.setattr(e, '_publish_run', original_publish)
     original = e._finish
 
     def crash(*args):

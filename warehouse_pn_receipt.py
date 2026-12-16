@@ -124,6 +124,8 @@ def save_scan(store, doc, scan, line_id, detail):
         row={**scan,'id':scan_id,'scanned_at':ts,'confirmed_pn':line['pn'],'document_gtin':line_id}
         store._event(c,doc['id'],'scan_added',row)
         store._event(c,doc['id'],'scan_pn_confirmed',row,actor='warehouse')
+        from receipt_trs import enqueue
+        enqueue(store, c, row, doc['id'], detail)
         return finish(c, doc['id'], {'duplicate':False,'scan':row,'validated':True})
 
 
