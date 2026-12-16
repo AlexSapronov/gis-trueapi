@@ -196,11 +196,33 @@ def reconcile_gtd_fifo(doc, details):
     if not doc.get('gtd_required'):
         return None
     state = doc.get('gtd_state') or 'pending'
+    from legacy_transition import transition_gtins, MESSAGE
+    legacy = transition_gtins(doc)
+    eligible = {gtin for gtin in legacy if any(d.get('document_gtin') == gtin for d in details)
+                and all(d.get('legacy_candidate') and not d.get('errors')
+                        for d in details if d.get('document_gtin') == gtin)
+                and sum(d.get('quantity') or 0 for d in details if d.get('document_gtin') == gtin)
+                    == sum(item['quantity'] for item in doc['shipment_items'] if item['gtin'] == gtin)}
+    if state == 'pending' and legacy and eligible == set(legacy):
+        remaining = [d for d in details if d.get('document_gtin') not in eligible]
+        result = _reconcile_gtd_rows(doc, remaining)
+        result.update(state='legacy_transition', legacy_transition=True)
+        if result['ok']:
+            result['message'] = MESSAGE
+        for detail in details:
+            if detail.get('document_gtin') in eligible:
+                detail['legacy_transition'] = True
+                detail['good_id'] = legacy[detail['document_gtin']]
+        return result
     if state != 'ready' or not doc.get('gtd_rows'):
         return dict(ok=False, state=state,
                     message=doc.get('gtd_message') or 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.',
                     split_required=[], missing=[], extra=[])
 
+    return _reconcile_gtd_rows(doc, details)
+
+
+def _reconcile_gtd_rows(doc, details):
     rows_by_gtin = {}
     for row in doc['gtd_rows']:
         rows_by_gtin.setdefault(row['gtin'], []).append(row)
@@ -388,10 +410,13 @@ async def shipment_results(service, doc):
 
     rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
                  remaining=l['quantity'] - totals[l['gtin']]) for l in marked]
+    from legacy_transition import verify_dates
+    await verify_dates(service, doc, details)
     gtd = (await run_local(reconcile_gtd_fifo, doc, details))
     ok = ((bool(scans) or not marked) and not any(d['errors'] for d in details)
           and all(r['remaining'] == 0 for r in rows) and (gtd is None or gtd['ok']))
     return dict(ok=ok, rows=rows, codes=details, missing=[], checked_count=len(scans),
+                legacy_transition=bool(gtd and gtd.get('legacy_transition')),
                 owner_mismatch_warnings=sum('owner_warning' in d for d in details), gtd=gtd), pns
 
 

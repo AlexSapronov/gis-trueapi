@@ -125,7 +125,8 @@ class DocumentQueries:
         d['split_rescan_allowed'] = (any(item['state'] == 'ready_to_rescan' for item in locked_splits)
                                      and not any(item['state'] == 'failed' for item in locked_splits))
         gtd_ok = (not d['gtd_required'] or
-                  (d['gtd_state'] == 'ready' and d['result'] and (d['result'].get('gtd') or {}).get('ok')))
+                  (d['result'] and (d['result'].get('gtd') or {}).get('ok') and
+                   (d['gtd_state'] == 'ready' or (d['result'].get('gtd') or {}).get('legacy_transition'))))
         d['can_complete'] = (not d['scan_rejection'] and d['status'] == 'active' and not d['deleted_at'] and not d['archived_at'] and not d['shipped_at'] and not d['checking'] and
                              d['check_current'] and d['result']['ok'] and gtd_ok and not split_blocked)
         d.pop('check_id', None)
@@ -225,9 +226,11 @@ class DocumentQueries:
             columns = ','.join('d.' + row[1] for row in c.execute('PRAGMA table_info(warehouse_documents)') if row[1] != 'result')
             compact = """CASE WHEN d.result IS NULL THEN NULL ELSE json_object(
                 'ok',json_extract(d.result,'$.ok'),
+                'legacy_transition',json_extract(d.result,'$.legacy_transition'),
                 'owner_mismatch_warnings',json_extract(d.result,'$.owner_mismatch_warnings'),
                 'policy',json_object('owner_mismatch_until',json_extract(d.result,'$.policy.owner_mismatch_until')),
                 'gtd',json_object('ok',json_extract(d.result,'$.gtd.ok'),
+                    'legacy_transition',json_extract(d.result,'$.gtd.legacy_transition'),
                     'split_required',json_extract(d.result,'$.gtd.split_required')),
                 'rows',json((SELECT json_group_array(json_object('remaining',json_extract(value,'$.remaining')))
                     FROM json_each(d.result,'$.rows'))),

@@ -69,9 +69,9 @@ def stage(document):
     if not full:
         return 'collecting'
     if document.get('gtd_required'):
-        if document.get('gtd_state') != 'ready':
-            return 'waiting_invoice'
         gtd = result.get('gtd') or {}
+        if document.get('gtd_state') != 'ready' and not gtd.get('legacy_transition'):
+            return 'waiting_invoice'
         if gtd.get('split_required'):
             return 'split_required'
         if not gtd.get('ok'):
@@ -102,6 +102,8 @@ def receipt_stage(document):
 
 
 def attach_stage(document):
+    document['legacy_transition'] = bool(document.get('check_current') and
+                                         (document.get('result') or {}).get('legacy_transition'))
     value = stage(document)
     document['warehouse_state'] = value
     document['warehouse_status'] = LABELS.get(value)

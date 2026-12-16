@@ -54,6 +54,11 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             c.executescript('''
             CREATE TABLE IF NOT EXISTS warehouse_bulk_reports (
               id TEXT PRIMARY KEY, created_at TEXT NOT NULL, report TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS warehouse_transition_exports (
+              document_id TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL,
+              state TEXT NOT NULL DEFAULT 'pending', run_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+              retry_after REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', published_at TEXT,
+              PRIMARY KEY(document_id,version));
             CREATE TABLE IF NOT EXISTS warehouse_marking_policies (
               inn TEXT PRIMARY KEY, action TEXT NOT NULL, source_action TEXT NOT NULL, source_row INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS warehouse_marking_policy_imports (
@@ -186,6 +191,8 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
                 c.execute('ALTER TABLE warehouse_documents ADD COLUMN gtd_required INTEGER NOT NULL DEFAULT 0')
             if 'gtd_state' not in columns:
                 c.execute("ALTER TABLE warehouse_documents ADD COLUMN gtd_state TEXT NOT NULL DEFAULT 'none'")
+            if 'gtd_missing_items' not in columns:
+                c.execute("ALTER TABLE warehouse_documents ADD COLUMN gtd_missing_items TEXT NOT NULL DEFAULT '[]'")
             if 'gtd_message' not in columns:
                 c.execute("ALTER TABLE warehouse_documents ADD COLUMN gtd_message TEXT NOT NULL DEFAULT ''")
             if 'check_on_scan' not in columns:
@@ -517,6 +524,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
         """Accounting pass inside atomic_import. Never rewrite source items or scans."""
         changed = self._replace_shipment_gtd(c, document_id, gtd_rows=gtd['rows'],
                                              gtd_state=gtd['state'], gtd_message=gtd['message'])
+        missing = json.dumps(gtd.get('missing_good_ids', []))
+        changed = bool(c.execute('UPDATE warehouse_documents SET gtd_missing_items=? WHERE id=? AND gtd_missing_items<>?',
+                                (missing, document_id, missing)).rowcount) or changed
         if changed:
             self._shipment_gtd_changed(c, document_id, gtd['state'], gtd['message'])
         return changed
@@ -925,6 +935,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             finished=finished.astimezone(timezone.utc).isoformat() if finished else now()
             c.execute("UPDATE warehouse_documents SET status='completed',receipt_requires_scanning=0,revision=revision+1,completed_at=?,updated_at=? WHERE id=?",
                       (finished, now(), document_id))
+            if (d.get('result') or {}).get('legacy_transition'):
+                from legacy_transition import enqueue
+                enqueue(self, c, d)
             self._event(c, document_id, 'completed', {'automatic':True} if automatic else {}, actor='system' if automatic else 'warehouse')
         return self.get(document_id)
 

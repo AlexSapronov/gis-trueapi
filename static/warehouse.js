@@ -633,7 +633,8 @@
       const gtd = result?.gtd;
       const activeSplits = (d.splits || []).filter(item => item.state !== 'done');
       if (d.kind === 'shipment' && d.gtd_required) {
-        if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
+        if (d.check_current && result?.ok && gtd?.legacy_transition) state = gtd.message;
+        else if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
         else if (gtd?.message) state = gtd.message;
         if (activeSplits.length) {
           state = activeSplits.some(split => split.state === 'ready_to_rescan')
@@ -656,7 +657,8 @@
       const gtd = result?.gtd;
       const activeSplit = (d.splits || []).find(item => item.state !== 'done');
       $('doc-status').textContent += ' · ГТД: ' + (d.gtd_state === 'ready' ? 'данные загружены' : d.gtd_state === 'pending' ? 'бухгалтерская накладная не готова' : 'требуют исправления');
-      if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
+      if (d.check_current && result?.ok && gtd?.legacy_transition) state = gtd.message;
+      else if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
       else if (gtd?.message) state = gtd.message;
       if (activeSplit) {
         state = activeSplit.state === 'ordering' ? 'Автоматическое разделение КМ …' + activeSplit.source_cis.slice(-8) + ': заказ новых кодов'

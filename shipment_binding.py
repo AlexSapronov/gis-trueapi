@@ -236,6 +236,18 @@ class ImportPlan:
         required = self.required(g)
         if doc and doc['shipped_at']:
             return dict(state=None, rows=None, message=None), []
+        absent = {key[2] for key in required if not self.pool.indices.get(key)}
+        if absent:
+            # Keep real accounting allocations authoritative in mixed tasks.
+            covered = dict(g, lines=[line for line in g['lines'] if line['good_id'] not in absent])
+            result, taken = self.plan(covered)
+            if result['state'] != 'ready':
+                return result, taken
+            key = next(key for key in sorted(required) if key[2] in absent)
+            result.update(state='pending', reason='waiting', missing_good_ids=sorted(absent), message=(
+                f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
+                f'нужно {required[key]} шт. Груз пока не упаковывать.'))
+            return result, taken
         if self.is_exact(g):
             indices = self.exact[g['org_inn'], g['invoice_id']]
             result, taken = GtdAllocator([self.pool.rows[i] for i in indices]).plan(g)
