@@ -63,6 +63,7 @@ class ImportPlan:
     def __init__(self, db, groups, rows, latest):
         self.pool = GtdAllocator(rows)
         self.closed = closed_numbers(db)
+        groups = list(groups)
         self.docs = {
             (d['org_inn'], d['invoice_id']): dict(d)
             for d in db.execute("""SELECT s.org_inn,s.invoice_id,d.id,d.number,d.recipient_inn,
@@ -70,6 +71,8 @@ class ImportPlan:
                 FROM warehouse_shipment_sources s
                 JOIN warehouse_documents d ON d.id=s.document_id""")
         }
+        docs_by_id = {item['id']: item for item in self.docs.values()}
+        groups_by_doc = {(g['org_inn'], g['invoice_id']): g for g in groups}
 
         by_line = defaultdict(list)
         by_invoice = defaultdict(list)
@@ -83,8 +86,6 @@ class ImportPlan:
             by_line[(*identity(row), row['number'], row['declaration'])].append(i)
             by_invoice[key].append(i)
         self.by_invoice = by_invoice
-
-        docs_by_id = {item['id']: item for item in self.docs.values()}
 
         def task_identity(item):
             return tuple(str(item.get(key) or '') for key in
@@ -116,10 +117,10 @@ class ImportPlan:
 
         self.reserved = defaultdict(list)
         self.partial = set()
-        # Rows from non-current identities are locked only. They are never
-        # replayed onto the current task, even when GoodId and quantities match.
+        self.revision_blocked = set()
         for doc, history in bindings.items():
             for binding, is_current in history:
+                binding_numbers = numbers(binding)
                 for link in binding.get('accounting_links', []):
                     number = link.get('source_number', link.get('number'))
                     owner_key = (binding['org_inn'], binding['recipient_inn'], number)
@@ -134,27 +135,72 @@ class ImportPlan:
                             left -= quantity
                         if not left:
                             break
-                    if left:
-                        if is_current:
-                            self.partial.add(doc)
-                        # A declaration correction or an incomplete historical
-                        # match makes the whole accounting Number unavailable.
-                        for i in by_invoice.get(owner_key, ()):
-                            self.pool.remaining[i] = 0
+                    if left and is_current:
+                        self.partial.add(doc)
 
-                # An accounting Number belongs wholly to one historical task
-                # identity unless it was explicitly shared by multiple tasks.
-                for number in numbers(binding):
-                    owner_key = (binding['org_inn'], binding['recipient_inn'], number)
-                    if len(owners[owner_key]) == 1:
+                # Historical links from a different warehouse identity are
+                # protected wholesale, but are never replayed onto the new task.
+                if not is_current:
+                    self.revision_blocked.add(doc)
+                    for number in binding_numbers:
+                        owner_key = (binding['org_inn'], binding['recipient_inn'], number)
                         for i in by_invoice.get(owner_key, ()):
                             self.pool.remaining[i] = 0
+                    continue
+
+                group = groups_by_doc.get((binding['org_inn'], binding['invoice_id']))
+                if not group or len(binding_numbers) != 1:
+                    self.revision_blocked.add(doc)
+                    for number in binding_numbers:
+                        owner_key = (binding['org_inn'], binding['recipient_inn'], number)
+                        for i in by_invoice.get(owner_key, ()):
+                            self.pool.remaining[i] = 0
+                    continue
+
+                number = next(iter(binding_numbers))
+                owner_key = binding['org_inn'], binding['recipient_inn'], number
+                linked = Counter()
+                for link in binding['accounting_links']:
+                    linked[str(link['good_id'])] += link['quantity']
+                marked = Counter()
+                for line in group['lines']:
+                    if line['gtin']:
+                        marked[str(line['good_id'])] += line['quantity']
+                if linked != marked:
+                    self.partial.add(doc)
+                    self.revision_blocked.add(doc)
+                    for i in by_invoice.get(owner_key, ()):
+                        self.pool.remaining[i] = 0
+                    continue
+
+                # Unmarked lines are part of invoice identity, even though they
+                # must never become GTD links. Reserve them from this same Number.
+                for line in group['lines']:
+                    if line['gtin']:
+                        continue
+                    left = line['quantity']
+                    for i in by_invoice.get(owner_key, ()):
+                        if rows[i]['good_id'] != str(line['good_id']):
+                            continue
+                        quantity = min(self.pool.remaining[i], left)
+                        if quantity:
+                            self.pool.remaining[i] -= quantity
+                            left -= quantity
+                        if not left:
+                            break
+                    if left:
+                        self.partial.add(doc)
+                        self.revision_blocked.add(doc)
+                        for i in by_invoice.get(owner_key, ()):
+                            self.pool.remaining[i] = 0
+                        break
 
         # Preserve the existing, narrowly-scoped correction path: a declaration
-        # may change for the same task identity only when the complete quantities
-        # for its single, uniquely-owned accounting Number still agree.
+        # may change for the same task identity only when complete quantities still agree.
         self.revised = set()
         for doc in list(self.partial):
+            if doc in self.revision_blocked:
+                continue
             binding = current_bindings.get(doc)
             if not binding:
                 continue
