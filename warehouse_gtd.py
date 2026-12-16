@@ -127,7 +127,7 @@ def parse_gtd_file(content: bytes, *, allowed_keys=None) -> list[dict]:
 
 
 class GtdAllocator:
-    """Allocate a batch FIFO by parties and GoodId, never by invoice number."""
+    """Allocate declaration rows from one already-identified accounting Number."""
     def __init__(self, rows):
         self.rows = rows
         self.remaining = [row['quantity'] for row in rows]
@@ -139,24 +139,61 @@ class GtdAllocator:
         source = defaultdict(list)
         for item in group['lines']:
             source[item['good_id']].append(item)
+
+        # Never combine different accounting invoices to make the quantities fit.
+        # Several Declaration rows are valid, but they must belong to one Number.
+        candidates = set()
+        has_numberless_match = False
+        for good_id, items in source.items():
+            if not any(item['gtin'] for item in items):
+                continue
+            indices = self.indices.get((group['org_inn'], group['recipient_inn'], good_id), [])
+            for index in indices:
+                if not self.remaining[index]:
+                    continue
+                number = str(self.rows[index].get('number') or '').strip()
+                if number:
+                    candidates.add(number)
+                else:
+                    has_numberless_match = True
+        if has_numberless_match:
+            return dict(state='invalid', rows=[],
+                        message='В бухгалтерской строке не заполнен Number.'), []
+        if len(candidates) > 1:
+            return dict(state='invalid', rows=[],
+                        reason='ambiguous',
+                        message='Нельзя объединять строки разных бухгалтерских Number. '
+                                'Найдите одну накладную по полному составу товаров и количествам.'), []
+        if not candidates:
+            return dict(state='pending', rows=[],
+                        message='Ожидается бухгалтерская накладная с разбивкой по ГТД. '
+                                'Груз пока не упаковывать.'), []
+        selected_number = next(iter(candidates))
+
         matched, taken = [], []
         for good_id, items in source.items():
             gtins = {item['gtin'] for item in items}
             if len(gtins) != 1:
-                return dict(state='invalid', rows=[], message=f'GoodId {good_id}: неоднозначный GTIN'), []
+                return dict(state='invalid', rows=[],
+                            message=f'GoodId {good_id}: неоднозначный GTIN'), []
             gtin = next(iter(gtins))
             if not gtin:
                 continue
             expected = sum(item['quantity'] for item in items)
-            indices = self.indices.get((group['org_inn'], group['recipient_inn'], good_id), [])
+            indices = [
+                i for i in self.indices.get((group['org_inn'], group['recipient_inn'], good_id), [])
+                if self.rows[i].get('number') == selected_number
+            ]
             available = sum(self.remaining[i] for i in indices)
             if available < expected:
                 if not indices:
-                    return dict(state='pending', rows=[], message=
-                        'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'), []
-                return dict(state='invalid', rows=[], message=(
-                    f'GoodId {good_id}: нужно {expected} шт., в доступной разбивке ГТД {available} шт. '
-                    'Груз пока не упаковывать.')), []
+                    return dict(state='pending', rows=[],
+                                message='В выбранной бухгалтерской накладной отсутствует '
+                                        f'GoodId {good_id}. Груз пока не упаковывать.'), []
+                return dict(state='invalid', rows=[],
+                            message=(f'GoodId {good_id}: нужно {expected} шт., '
+                                     f'в бухгалтерской накладной {selected_number} доступно {available} шт. '
+                                     'Груз пока не упаковывать.')), []
             left = expected
             for index in indices:
                 quantity = min(left, self.remaining[index])
@@ -172,7 +209,8 @@ class GtdAllocator:
                     break
         matched.sort(key=lambda item: item['position'])
         return dict(state='ready', rows=matched,
-                    message='ГТД распределены по ИНН сторон, GoodId и количеству; ожидается сверка сканов'), taken
+                    message='ГТД распределены по одной бухгалтерской накладной и её строкам ГТД; '
+                            'ожидается сверка сканов'), taken
 
     def commit(self, taken):
         for index, quantity in taken:
