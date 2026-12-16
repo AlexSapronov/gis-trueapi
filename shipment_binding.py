@@ -84,6 +84,8 @@ class ImportPlan:
             by_invoice[key].append(i)
         self.by_invoice = by_invoice
 
+        docs_by_id = {item['id']: item for item in self.docs.values()}
+
         def task_identity(item):
             return tuple(str(item.get(key) or '') for key in
                          ('org_inn', 'recipient_inn', 'number', 'invoice_id'))
@@ -97,8 +99,7 @@ class ImportPlan:
             history = item.get('historical_accounting_bindings') or (
                 [item] if item.get('accounting_links') else []
             )
-            current_doc = next((value for (org, invoice), value in self.docs.items()
-                                if value['id'] == doc), None)
+            current_doc = docs_by_id.get(doc)
             current_identity = task_identity(current_doc) if current_doc else None
             for binding in history:
                 if not binding.get('accounting_links'):
@@ -190,10 +191,8 @@ class ImportPlan:
         return result
 
     @staticmethod
-    def _subsets(groups, target, *, max_states=20000):
-        """Return at most two subsets whose complete GoodId composition equals target."""
-        target = Counter(target)
-        target_key = tuple(sorted(target.items()))
+    def _subset_index(groups, *, max_states=20000):
+        """Index unique and ambiguous subsets by their complete GoodId composition."""
         states = {(): [()]}
         for index, group in enumerate(groups):
             amounts = ImportPlan.composition(group)
@@ -201,15 +200,12 @@ class ImportPlan:
             for state, subsets in snapshot:
                 combined = Counter(dict(state))
                 combined.update(amounts)
-                if any(quantity > target.get(good_id, 0)
-                       for good_id, quantity in combined.items()):
-                    continue
                 key = tuple(sorted(combined.items()))
                 additions = [subset + (index,) for subset in subsets]
                 states[key] = (states.get(key, []) + additions)[:2]
                 if len(states) > max_states:
                     return None
-        return states.get(target_key, [])
+        return states
 
     def _match_documents(self, groups, rows):
         """Bind a single accounting Number to one exact task or an exact task set."""
@@ -224,7 +220,15 @@ class ImportPlan:
 
         candidates = defaultdict(list)
         ambiguous = set()
+        group_lookup = {
+            (g['org_inn'], g['invoice_id']): g
+            for values in by_parties.values() for g in values
+        }
         for (org, recipient), party_groups in by_parties.items():
+            subset_index = self._subset_index(party_groups)
+            if subset_index is None:
+                ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
+                continue
             invoices = []
             for (from_inn, to_inn, number), indices in self.by_invoice.items():
                 if (from_inn, to_inn) != (org, recipient):
@@ -239,14 +243,9 @@ class ImportPlan:
                 invoices.append((number, indices, amounts))
 
             for number, indices, amounts in invoices:
-                subsets = self._subsets(party_groups, amounts)
-                if subsets is None:
-                    ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
-                    continue
+                subsets = subset_index.get(tuple(sorted(amounts.items())), [])
                 if len(subsets) > 1:
-                    for subset in subsets:
-                        ambiguous.update((party_groups[i]['org_inn'],
-                                           party_groups[i]['invoice_id']) for i in subset)
+                    ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
                     continue
                 if not subsets:
                     continue
@@ -264,10 +263,14 @@ class ImportPlan:
 
         # Accept a match only when every task in the exact composition has one
         # and the same unambiguous accounting Number candidate.
+        accepted = set()
         for group_key, options in candidates.items():
             if len(options) != 1:
                 continue
             candidate = options[0]
+            candidate_id = id(candidate)
+            if candidate_id in accepted:
+                continue
             if (any(member in self.ambiguous_groups for member in candidate['groups'])
                     or any(len(candidates.get(member, ())) != 1
                            or candidates[member][0] is not candidate
@@ -284,10 +287,6 @@ class ImportPlan:
                 candidate['groups'], key=lambda key: str(key[1])
             )
             # Locate groups from the global input without depending on workbook order.
-            group_lookup = {
-                (g['org_inn'], g['invoice_id']): g
-                for values in by_parties.values() for g in values
-            }
             valid = True
             for member in ordered_groups:
                 group = group_lookup[member]
@@ -318,6 +317,7 @@ class ImportPlan:
                 continue
             for member, allocation in allocations.items():
                 self.exact[member] = allocation
+            accepted.add(candidate_id)
             # Lock every row in the selected Number, including unmarked lines.
             for i in candidate['indices']:
                 self.pool.remaining[i] = 0
