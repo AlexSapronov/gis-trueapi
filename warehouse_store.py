@@ -59,6 +59,11 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
               state TEXT NOT NULL DEFAULT 'pending', run_id TEXT, attempts INTEGER NOT NULL DEFAULT 0,
               retry_after REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', published_at TEXT,
               PRIMARY KEY(document_id,version));
+            CREATE TABLE IF NOT EXISTS warehouse_receipt_trs (
+              cis TEXT PRIMARY KEY, scan_id TEXT NOT NULL, document_id TEXT NOT NULL,
+              payload TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'waiting',
+              run_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_after REAL NOT NULL DEFAULT 0,
+              error TEXT NOT NULL DEFAULT '', published_at TEXT);
             CREATE TABLE IF NOT EXISTS warehouse_marking_policies (
               inn TEXT PRIMARY KEY, action TEXT NOT NULL, source_action TEXT NOT NULL, source_row INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS warehouse_marking_policy_imports (
