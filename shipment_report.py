@@ -34,8 +34,13 @@ def ready_for_xml(document):
 
 
 def latest_accounting_items(connection):
-    """Skip only non-changing, warehouse-only imports; never cross a real change."""
-    latest, skipped = {}, {}
+    """Return the latest task snapshot and retain the last binding for every task identity.
+
+    A later warehouse import can change the warehouse invoice number while keeping
+    InvoiceId. That must not erase the accounting rows already owned by the old
+    identity: those rows remain reserved, but cannot be replayed onto the new task.
+    """
+    latest, skipped, historical = {}, {}, defaultdict(dict)
     rows = connection.execute("""SELECT json_extract(entry.value,'$.document_id') document_id,
                 entry.value FROM warehouse_bulk_reports batch,json_each(batch.report,'$.results') entry
             WHERE json_extract(entry.value,'$.document_id') IS NOT NULL
@@ -43,24 +48,41 @@ def latest_accounting_items(connection):
                 OR (json_extract(entry.value,'$.status')='skipped'
                     AND json_extract(entry.value,'$.accounting_metadata_only')=1))
             ORDER BY batch.rowid DESC""")
+
     def identity(item):
         return tuple(item.get(key) for key in ('org_inn','recipient_inn','number','invoice_id'))
+
     for row in rows:
         document_id = row['document_id']
+        item = json.loads(row['value'])
+        links = item.get('accounting_links') or []
+        if links:
+            key = identity(item)
+            # Newest non-empty binding wins for this exact warehouse identity.
+            historical[document_id].setdefault(key, {
+                'org_inn': item.get('org_inn'),
+                'recipient_inn': item.get('recipient_inn'),
+                'number': item.get('number'),
+                'invoice_id': item.get('invoice_id'),
+                'accounting_links': links,
+            })
+
         if document_id in latest:
             continue
-        item = json.loads(row['value'])
         previous = skipped.get(document_id)
         if previous is not None and identity(previous) != identity(item):
             latest[document_id] = previous
             continue
         if (item.get('status') == 'unchanged' and item.get('gtd_state') == 'ready'
-                and not item.get('accounting_links') and not item.get('accounting_file_uploaded')):
+                and not links and not item.get('accounting_file_uploaded')):
             skipped.setdefault(document_id, item)
             continue
         latest[document_id] = item
+
     for document_id, item in skipped.items():
         latest.setdefault(document_id, item)
+    for document_id, item in latest.items():
+        item['historical_accounting_bindings'] = list(historical.get(document_id, {}).values())
     return latest
 
 

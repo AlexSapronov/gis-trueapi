@@ -63,67 +63,159 @@ class ImportPlan:
     def __init__(self, db, groups, rows, latest):
         self.pool = GtdAllocator(rows)
         self.closed = closed_numbers(db)
-        self.docs = {(d['org_inn'], d['invoice_id']): d for d in db.execute("""
-            SELECT s.org_inn,s.invoice_id,d.id,d.shipped_at,d.deleted_at,d.archived_at
-            FROM warehouse_shipment_sources s JOIN warehouse_documents d ON d.id=s.document_id""")}
-        # A closed invoice cannot be reopened by a larger or reordered workbook.
+        groups = list(groups)
+        self.docs = {
+            (d['org_inn'], d['invoice_id']): dict(d)
+            for d in db.execute("""SELECT s.org_inn,s.invoice_id,d.id,d.number,d.recipient_inn,
+                d.shipped_at,d.deleted_at,d.archived_at
+                FROM warehouse_shipment_sources s
+                JOIN warehouse_documents d ON d.id=s.document_id""")
+        }
+        docs_by_id = {item['id']: item for item in self.docs.values()}
+        groups_by_doc = {(g['org_inn'], g['invoice_id']): g for g in groups}
+
         by_line = defaultdict(list)
         by_invoice = defaultdict(list)
-        for i, r in enumerate(rows):
-            if (
-                not r['number']
-                or r.get('is_return', '0') not in ('0', '0.0', 'False')
-                or (r['from_inn'], r['to_inn'], r['number']) in self.closed
-            ):
+        for i, row in enumerate(rows):
+            key = (row['from_inn'], row['to_inn'], row['number'])
+            if (not row['number']
+                    or row.get('is_return', '0') not in ('0', '0.0', 'False')
+                    or key in self.closed):
                 self.pool.remaining[i] = 0
-            else:
-                by_line[(*identity(r), r['number'], r['declaration'])].append(i)
-                by_invoice[r['from_inn'], r['to_inn'], r['number']].append(i)
+                continue
+            by_line[(*identity(row), row['number'], row['declaration'])].append(i)
+            by_invoice[key].append(i)
+        self.by_invoice = by_invoice
 
-        # Reserve even when the owner is absent from the current warehouse list.
+        def task_identity(item):
+            return tuple(str(item.get(key) or '') for key in
+                         ('org_inn', 'recipient_inn', 'number', 'invoice_id'))
+
+        # Keep every historical identity. A changed warehouse number must not
+        # detach old accounting rows from their former owner or make them reusable.
+        bindings = defaultdict(list)
+        owners = defaultdict(set)
+        current_bindings = {}
+        for doc, item in latest.items():
+            history = item.get('historical_accounting_bindings') or (
+                [item] if item.get('accounting_links') else []
+            )
+            current_doc = docs_by_id.get(doc)
+            current_identity = task_identity(current_doc) if current_doc else None
+            for binding in history:
+                if not binding.get('accounting_links'):
+                    continue
+                binding_id = task_identity(binding)
+                is_current = current_identity is not None and binding_id == current_identity
+                bindings[doc].append((binding, is_current))
+                if is_current:
+                    current_bindings[doc] = binding
+                for number in numbers(binding):
+                    owners[binding['org_inn'], binding['recipient_inn'], number].add(
+                        (doc, binding_id)
+                    )
+
         self.reserved = defaultdict(list)
         self.partial = set()
-        for doc, item in latest.items():
-            for link in item.get('accounting_links', []):
-                key = (
-                    item['org_inn'],
-                    item['recipient_inn'],
-                    str(link['good_id']),
-                    link.get('source_number', link.get('number')),
-                    link['declaration'],
-                )
-                left = link['quantity']
-                for i in by_line.get(key, ()):
-                    qty = min(self.pool.remaining[i], left)
-                    if qty:
-                        self.reserved[doc].append((i, qty))
-                        self.pool.remaining[i] -= qty
-                        left -= qty
-                    if not left:
-                        break
-                if left:
-                    self.partial.add(doc)
+        self.revision_blocked = set()
+        for doc, history in bindings.items():
+            for binding, is_current in history:
+                binding_numbers = numbers(binding)
+                for link in binding.get('accounting_links', []):
+                    number = link.get('source_number', link.get('number'))
+                    owner_key = (binding['org_inn'], binding['recipient_inn'], number)
+                    key = (*owner_key[:2], str(link['good_id']), number, link['declaration'])
+                    left = link['quantity']
+                    for i in by_line.get(key, ()):
+                        quantity = min(self.pool.remaining[i], left)
+                        if quantity:
+                            if is_current:
+                                self.reserved[doc].append((i, quantity))
+                            self.pool.remaining[i] -= quantity
+                            left -= quantity
+                        if not left:
+                            break
+                    if left and is_current:
+                        self.partial.add(doc)
 
-        # A corrected declaration belongs to the same owner only if the
-        # complete quantities still agree and the invoice was never shared.
-        owners = defaultdict(set)
-        for doc, item in latest.items():
-            for number in numbers(item):
-                owners[item['org_inn'], item['recipient_inn'], number].add(doc)
+                # Historical links from a different warehouse identity are
+                # protected wholesale, but are never replayed onto the new task.
+                if not is_current:
+                    self.revision_blocked.add(doc)
+                    for number in binding_numbers:
+                        owner_key = (binding['org_inn'], binding['recipient_inn'], number)
+                        for i in by_invoice.get(owner_key, ()):
+                            self.pool.remaining[i] = 0
+                    continue
+
+                group = groups_by_doc.get((binding['org_inn'], binding['invoice_id']))
+                if not group or len(binding_numbers) != 1:
+                    self.revision_blocked.add(doc)
+                    for number in binding_numbers:
+                        owner_key = (binding['org_inn'], binding['recipient_inn'], number)
+                        for i in by_invoice.get(owner_key, ()):
+                            self.pool.remaining[i] = 0
+                    continue
+
+                number = next(iter(binding_numbers))
+                owner_key = binding['org_inn'], binding['recipient_inn'], number
+                linked = Counter()
+                for link in binding['accounting_links']:
+                    linked[str(link['good_id'])] += link['quantity']
+                marked = Counter()
+                for line in group['lines']:
+                    if line['gtin']:
+                        marked[str(line['good_id'])] += line['quantity']
+                if linked != marked:
+                    self.partial.add(doc)
+                    self.revision_blocked.add(doc)
+                    for i in by_invoice.get(owner_key, ()):
+                        self.pool.remaining[i] = 0
+                    continue
+
+                # Unmarked lines are part of invoice identity, even though they
+                # must never become GTD links. Reserve them from this same Number.
+                for line in group['lines']:
+                    if line['gtin']:
+                        continue
+                    left = line['quantity']
+                    for i in by_invoice.get(owner_key, ()):
+                        if rows[i]['good_id'] != str(line['good_id']):
+                            continue
+                        quantity = min(self.pool.remaining[i], left)
+                        if quantity:
+                            self.pool.remaining[i] -= quantity
+                            left -= quantity
+                        if not left:
+                            break
+                    if left:
+                        self.partial.add(doc)
+                        self.revision_blocked.add(doc)
+                        for i in by_invoice.get(owner_key, ()):
+                            self.pool.remaining[i] = 0
+                        break
+
+        # Preserve the existing, narrowly-scoped correction path: a declaration
+        # may change for the same task identity only when complete quantities still agree.
         self.revised = set()
-        for doc in self.partial:
-            item = latest[doc]
-            for number in numbers(item):
-                key = item['org_inn'], item['recipient_inn'], number
-                indices = by_invoice.get(key, [])
+        for doc in list(self.partial):
+            if doc in self.revision_blocked:
+                continue
+            binding = current_bindings.get(doc)
+            if not binding:
+                continue
+            for number in numbers(binding):
+                owner_key = binding['org_inn'], binding['recipient_inn'], number
+                indices = by_invoice.get(owner_key, [])
                 if not indices:
                     continue
                 for i in indices:
                     self.pool.remaining[i] = 0
-                if owners[key] != {doc} or len(numbers(item)) != 1:
+                binding_id = task_identity(binding)
+                if owners[owner_key] != {(doc, binding_id)} or len(numbers(binding)) != 1:
                     continue
                 expected, actual = Counter(), Counter()
-                for link in item['accounting_links']:
+                for link in binding['accounting_links']:
                     expected[str(link['good_id'])] += link['quantity']
                 marked = [i for i in indices if rows[i]['good_id'] in expected]
                 for i in marked:
@@ -134,163 +226,343 @@ class ImportPlan:
         self.partial -= self.revised
 
         self.exact = {}
-        self.demand = Counter()
+        self.ambiguous_groups = set()
         self._match_documents(groups, rows)
-        self.owners = Counter()
-        for g in groups:
-            doc = self.document(g)
-            if (
-                g['errors'] or g.get('preserve')
-                or self.is_exact(g)
-                or (doc and (doc['shipped_at'] or doc['deleted_at'] or doc['id'] in self.reserved))
-            ):
-                continue
-            demand = self.required(g)
-            self.demand.update(demand)
-            self.owners.update(demand.keys())
-        self.ambiguous = set()
-        for key, indices in self.pool.indices.items():
-            available = [i for i in indices if self.pool.remaining[i]]
-            qty = sum(self.pool.remaining[i] for i in available)
-            choices = {
-                (
-                    rows[i]['number'],
-                    rows[i]['declaration'],
-                    rows[i].get('document_date'),
-                    rows[i].get('unit_price'),
-                    rows[i].get('rub_unit_price'),
-                    rows[i].get('currency'),
-                )
-                for i in available
-            }
-            if available and (qty > self.demand[key] or (
-                self.owners[key] > 1 and (len(choices) > 1 or qty < self.demand[key])
-            )):
-                self.ambiguous.add(key)
-
-    def _match_documents(self, groups, rows):
-        # Compare whole documents (including non-marked lines), never the order of workbooks.
-        invoices = defaultdict(list)
-        for i, r in enumerate(rows):
-            if r['number'] and r.get('is_return', '0') in ('0', '0.0', 'False'):
-                invoices[r['from_inn'], r['to_inn'], r['number']].append(i)
-        candidates = defaultdict(list)
-        for (org, recipient, number), indices in invoices.items():
-            amounts = Counter()
-            for i in indices:
-                amounts[rows[i]['good_id']] += rows[i]['quantity']
-            candidates[org, recipient, tuple(sorted(amounts.items()))].append(indices)
-        sources = defaultdict(list)
-        for g in groups:
-            doc = self.document(g)
-            if g['errors'] or g.get('preserve') or (
-                doc and (doc['shipped_at'] or doc['deleted_at'] or doc['id'] in self.reserved)
-            ):
-                continue
-            amounts = Counter()
-            for line in g['lines']:
-                amounts[line['good_id']] += line['quantity']
-            sources[g['org_inn'], g['recipient_inn'], tuple(sorted(amounts.items()))].append(g)
-        for key, matching in sources.items():
-            if len(matching) != 1:
-                continue
-            group = matching[0]
-            demand = self.required(group)
-            choices = [
-                [i for i in indices if identity(rows[i]) in demand] for indices in candidates[key]
-            ]
-            available = [
-                indices
-                for indices in choices
-                if indices and all(self.pool.remaining[i] == rows[i]['quantity'] for i in indices)
-            ]
-            if len(available) == 1:
-                indices = available[0]
-                self.exact[group['org_inn'], group['invoice_id']] = indices
-                for i in indices:
-                    self.pool.remaining[i] = 0
-
-    def release_for_backfill(self, excluded):
-        # Metadata refresh checks exact previous ownership, after the allocation pass.
-        for doc, reserved in self.reserved.items():
-            if doc not in excluded and doc not in self.revised:
-                for i, qty in reserved:
-                    self.pool.remaining[i] += qty
-
-    def is_exact(self, g):
-        return (g['org_inn'], g['invoice_id']) in self.exact
-
-    def document(self, g):
-        return self.docs.get((g['org_inn'], g['invoice_id']))
 
     @staticmethod
-    def required(g):
+    def composition(group):
         result = Counter()
-        for line in g['lines']:
-            if line['gtin']:
-                result[g['org_inn'], g['recipient_inn'], line['good_id']] += line['quantity']
+        for line in group['lines']:
+            result[line['good_id']] += line['quantity']
         return result
 
-    def plan(self, g):
-        doc = self.document(g)
-        required = self.required(g)
+    @staticmethod
+    def _subsets(groups, target, *, max_states=20000):
+        """Return at most two subsets whose complete GoodId composition equals target."""
+        target = Counter(target)
+        target_key = tuple(sorted(target.items()))
+        states = {(): [()]}
+        for index, group in enumerate(groups):
+            amounts = ImportPlan.composition(group)
+            snapshot = list(states.items())
+            for state, subsets in snapshot:
+                combined = Counter(dict(state))
+                combined.update(amounts)
+                if any(quantity > target.get(good_id, 0)
+                       for good_id, quantity in combined.items()):
+                    continue
+                key = tuple(sorted(combined.items()))
+                additions = [subset + (index,) for subset in subsets]
+                states[key] = (states.get(key, []) + additions)[:2]
+                if len(states) > max_states:
+                    return None
+        return states.get(target_key, [])
+
+    def _match_documents(self, groups, rows):
+        """Bind a single accounting Number to one exact task or an exact task set."""
+        by_parties = defaultdict(list)
+        for group in groups:
+            doc = self.document(group)
+            if (group['errors'] or group.get('preserve')
+                    or (doc and (doc['shipped_at'] or doc['deleted_at']
+                                 or doc['id'] in self.reserved))):
+                continue
+            by_parties[group['org_inn'], group['recipient_inn']].append(group)
+
+        candidates = defaultdict(list)
+        ambiguous = set()
+        group_lookup = {
+            (g['org_inn'], g['invoice_id']): g
+            for values in by_parties.values() for g in values
+        }
+        for (org, recipient), party_groups in by_parties.items():
+            subset_cache = {}
+            invoices = []
+            for (from_inn, to_inn, number), indices in self.by_invoice.items():
+                if (from_inn, to_inn) != (org, recipient):
+                    continue
+                # Historical quantities are removed first. The remaining rows
+                # may still form an exact, independently assignable part of this
+                # same Number for another warehouse task.
+                available_indices = [i for i in indices if self.pool.remaining[i] > 0]
+                if not available_indices:
+                    continue
+                amounts = Counter()
+                for i in available_indices:
+                    amounts[rows[i]['good_id']] += self.pool.remaining[i]
+                invoices.append((number, available_indices, amounts))
+
+            for number, indices, amounts in invoices:
+                target_key = tuple(sorted(amounts.items()))
+                if target_key not in subset_cache:
+                    subset_cache[target_key] = self._subsets(party_groups, amounts)
+                subsets = subset_cache[target_key]
+                if subsets is None:
+                    ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
+                    continue
+                if len(subsets) > 1:
+                    ambiguous.update((g['org_inn'], g['invoice_id']) for g in party_groups)
+                    continue
+                if not subsets:
+                    continue
+                subset = tuple((party_groups[i]['org_inn'], party_groups[i]['invoice_id'])
+                               for i in subsets[0])
+                candidate = dict(number=number, from_inn=org, to_inn=recipient,
+                                  indices=indices, groups=subset)
+                for group_key in subset:
+                    candidates[group_key].append(candidate)
+
+        self.ambiguous_groups.update(ambiguous)
+        for group_key, options in candidates.items():
+            if len(options) > 1:
+                self.ambiguous_groups.add(group_key)
+
+        # Accept a match only when every task in the exact composition has one
+        # and the same unambiguous accounting Number candidate.
+        accepted = set()
+        for group_key, options in candidates.items():
+            if len(options) != 1:
+                continue
+            candidate = options[0]
+            candidate_id = id(candidate)
+            if candidate_id in accepted:
+                continue
+            if (any(member in self.ambiguous_groups for member in candidate['groups'])
+                    or any(len(candidates.get(member, ())) != 1
+                           or candidates[member][0] is not candidate
+                           for member in candidate['groups'])):
+                self.ambiguous_groups.update(candidate['groups'])
+                continue
+            if any(member in self.exact for member in candidate['groups']):
+                self.ambiguous_groups.update(candidate['groups'])
+                continue
+
+            remaining = {i: self.pool.remaining[i] for i in candidate['indices']}
+            allocations = {}
+            ordered_groups = sorted(
+                candidate['groups'], key=lambda key: str(key[1])
+            )
+            # Locate groups from the global input without depending on workbook order.
+            valid = True
+            for member in ordered_groups:
+                group = group_lookup[member]
+                allocation = []
+                for (_org, _recipient, good_id), quantity in sorted(self.required(group).items()):
+                    left = quantity
+                    for i in candidate['indices']:
+                        row = rows[i]
+                        if (row['good_id'] != good_id
+                                or row['from_inn'] != candidate['from_inn']
+                                or row['to_inn'] != candidate['to_inn']):
+                            continue
+                        take = min(left, remaining[i])
+                        if take:
+                            allocation.append((i, take))
+                            remaining[i] -= take
+                            left -= take
+                        if not left:
+                            break
+                    if left:
+                        valid = False
+                        break
+                if not valid:
+                    break
+                allocations[member] = allocation
+            if not valid:
+                self.ambiguous_groups.update(candidate['groups'])
+                continue
+            for member, allocation in allocations.items():
+                self.exact[member] = allocation
+            accepted.add(candidate_id)
+            # Lock every row in the selected Number, including unmarked lines.
+            for i in candidate['indices']:
+                self.pool.remaining[i] = 0
+
+    def release_for_backfill(self, excluded):
+        # Only current-identity reservations can be offered to legacy backfill.
+        for doc, reserved in self.reserved.items():
+            if doc not in excluded and doc not in self.revised:
+                for i, quantity in reserved:
+                    self.pool.remaining[i] += quantity
+
+    def is_exact(self, group):
+        return (group['org_inn'], group['invoice_id']) in self.exact
+
+    def document(self, group):
+        return self.docs.get((group['org_inn'], group['invoice_id']))
+
+    @staticmethod
+    def required(group):
+        result = Counter()
+        for line in group['lines']:
+            if line['gtin']:
+                result[group['org_inn'], group['recipient_inn'], line['good_id']] += line['quantity']
+        return result
+
+    def _partial_uploaded_plan(self, group, missing):
+        """Keep a current mixed legacy task pending without guessing its full invoice.
+
+        This is deliberately unavailable to linked_existing tasks. The rows from
+        one Number must exactly cover every present task line, including unmarked
+        goods; missing marked GoodIds remain pending for the usual KM/date checks.
+        """
+        if not group.get('uploaded') or not missing:
+            return None
+        missing_goods = {key[2] for key in missing}
+        present_lines = [line for line in group['lines']
+                         if line['good_id'] not in missing_goods]
+        if not present_lines or not any(line['gtin'] for line in present_lines):
+            return None
+
+        result, taken = self.pool.plan(dict(group, lines=present_lines))
+        if result.get('state') != 'ready' or not taken:
+            return None
+        selected_numbers = {
+            str(self.pool.rows[index].get('number') or '').strip()
+            for index, _quantity in taken
+        }
+        if len(selected_numbers) != 1:
+            return None
+        number = next(iter(selected_numbers))
+        invoice_key = (group['org_inn'], group['recipient_inn'], number)
+
+        expected = Counter()
+        for line in present_lines:
+            expected[str(line['good_id'])] += line['quantity']
+        actual = Counter()
+        for index in self.by_invoice.get(invoice_key, ()):
+            quantity = self.pool.remaining[index]
+            if quantity:
+                actual[str(self.pool.rows[index]['good_id'])] += quantity
+        if actual != expected:
+            return None
+
+        missing_ids = sorted(missing_goods)
+        first = next(key for key in sorted(missing) if key[2] in missing_goods)
+        result.update(
+            state='pending',
+            reason='waiting',
+            missing_good_ids=missing_ids,
+            message=(f'Нет строки для ИНН {first[0]} → {first[1]}, GoodId {first[2]}, '
+                     f'нужно {self.required(group)[first]} шт. Груз пока не упаковывать.')
+        )
+        return result, taken
+
+    def plan(self, group):
+        doc = self.document(group)
+        required = self.required(group)
+        group_key = (group['org_inn'], group['invoice_id'])
         if doc and doc['shipped_at']:
             return dict(state=None, rows=None, message=None), []
-        absent = {key[2] for key in required if not self.pool.indices.get(key)}
-        if absent:
-            # Keep real accounting allocations authoritative in mixed tasks.
-            covered = dict(g, lines=[line for line in g['lines'] if line['good_id'] not in absent])
-            result, taken = self.plan(covered)
-            if result['state'] != 'ready':
-                return result, taken
-            key = next(key for key in sorted(required) if key[2] in absent)
-            result.update(state='pending', reason='waiting', missing_good_ids=sorted(absent), message=(
-                f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
-                f'нужно {required[key]} шт. Груз пока не упаковывать.'))
-            return result, taken
-        if self.is_exact(g):
-            indices = self.exact[g['org_inn'], g['invoice_id']]
-            result, taken = GtdAllocator([self.pool.rows[i] for i in indices]).plan(g)
-            return result, [(indices[i], q) for i, q in taken]
+
         if doc and doc['id'] in self.reserved:
             reserved = self.reserved[doc['id']]
             actual = Counter()
-            for i, qty in reserved:
-                actual[identity(self.pool.rows[i])] += qty
+            for i, quantity in reserved:
+                actual[identity(self.pool.rows[i])] += quantity
+            replay = GtdAllocator([
+                dict(self.pool.rows[i], quantity=quantity, position=position)
+                for position, (i, quantity) in enumerate(reserved, 1)
+            ])
             if actual == required and doc['id'] not in self.partial:
-                # Replay the prior order, even if the workbook was sorted differently.
-                replay = GtdAllocator(
-                    [
-                        dict(self.pool.rows[i], quantity=q, position=p)
-                        for p, (i, q) in enumerate(reserved, 1)
-                    ]
-                )
-                result, taken = replay.plan(g)
-                return result, [(reserved[i][0], q) for i, q in taken]
+                result, taken = replay.plan(group)
+                return result, [(reserved[i][0], quantity) for i, quantity in taken]
+
+            # Preserve a previously accepted partial binding for a current mixed
+            # legacy task. Missing marked GoodIds stay pending; no new rows are
+            # attached and the existing owner/date checks remain authoritative.
+            missing = [key for key in sorted(required) if not self.pool.indices.get(key)]
+            if missing:
+                missing_goods = {key[2] for key in missing}
+                covered = dict(group, lines=[
+                    line for line in group['lines'] if line['good_id'] not in missing_goods
+                ])
+                covered_required = self.required(covered)
+                reserved_numbers = {
+                    str(self.pool.rows[i].get('number') or '').strip()
+                    for i, _quantity in reserved
+                }
+                invoice_matches_covered = False
+                if len(reserved_numbers) == 1:
+                    number = next(iter(reserved_numbers))
+                    invoice_key = (group['org_inn'], group['recipient_inn'], number)
+                    invoice_amounts = Counter()
+                    for index in self.by_invoice.get(invoice_key, ()):
+                        invoice_amounts[str(self.pool.rows[index]['good_id'])] += self.pool.rows[index]['quantity']
+                    expected_amounts = Counter()
+                    for line in covered['lines']:
+                        expected_amounts[str(line['good_id'])] += line['quantity']
+                    invoice_matches_covered = invoice_amounts == expected_amounts
+                if covered_required and actual == covered_required and invoice_matches_covered:
+                    result, taken = replay.plan(covered)
+                    if result.get('state') == 'ready':
+                        first = missing[0]
+                        result.update(
+                            state='pending',
+                            reason='waiting',
+                            missing_good_ids=sorted(missing_goods),
+                            message=(f'Нет строки для ИНН {first[0]} → {first[1]}, '
+                                     f'GoodId {first[2]}, нужно {required[first]} шт. '
+                                     'Груз пока не упаковывать.')
+                        )
+                        return result, [(reserved[i][0], quantity) for i, quantity in taken]
             return self.invalid('Неполная прежняя привязка. Проверьте количество и ГТД.', 'conflict')
+
+        if group_key in self.exact:
+            allocation = self.exact[group_key]
+            replay = GtdAllocator([
+                dict(self.pool.rows[i], quantity=quantity, position=position)
+                for position, (i, quantity) in enumerate(allocation, 1)
+            ])
+            result, taken = replay.plan(group)
+            return result, [(allocation[i][0], quantity) for i, quantity in taken]
+
+        missing = []
+        numberless = []
+        available = False
         for key in sorted(required):
             indices = self.pool.indices.get(key, [])
             if not indices:
-                return dict(state='pending', rows=[], reason='waiting', message=(
-                    f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
-                    f'нужно {required[key]} шт. Груз пока не упаковывать.')), []
-            if not any(self.pool.rows[i]['number'] for i in indices):
-                return self.invalid(f'GoodId {key[2]}: в бухгалтерской выгрузке нет Number.', 'invalid')
-            available = sum(self.pool.remaining[i] for i in indices)
-            if available < required[key] and any(
-                self.pool.remaining[i] < self.pool.rows[i]['quantity'] for i in indices
-            ):
-                blocked = sorted({self.pool.rows[i]['number'] for i in indices
-                                  if self.pool.remaining[i] < self.pool.rows[i]['quantity']})
-                return self.invalid(
-                    f"GoodId {key[2]}: нужно {required[key]} шт., доступно {available}. "
-                    f"Занятые, закрытые или возвратные строки: {', '.join(blocked)}.", 'conflict')
-            if key in self.ambiguous:
-                return self.invalid(
-                    f'GoodId {key[2]}: неоднозначная связь. Заданий: {self.owners[key]}, '
-                    f'нужно всего {self.demand[key]} шт., доступно {available}. '
-                    'Сверьте состав, номера и ГТД.', 'ambiguous')
-        return self.pool.plan(g)
+                missing.append(key)
+                continue
+            if any(not self.pool.rows[i].get('number') for i in indices):
+                numberless.append(key)
+            if any(self.pool.remaining[i] > 0 for i in indices):
+                available = True
+        if numberless:
+            key = numberless[0]
+            return self.invalid(f'GoodId {key[2]}: в бухгалтерской строке не заполнен Number.', 'invalid')
+        if missing:
+            partial = self._partial_uploaded_plan(group, missing)
+            if partial is not None:
+                return partial
+            if not available:
+                key = missing[0]
+                return dict(state='pending', rows=[], reason='waiting',
+                            missing_good_ids=sorted({value[2] for value in missing}),
+                            message=(f'Нет строки для ИНН {key[0]} → {key[1]}, GoodId {key[2]}, '
+                                     f'нужно {required[key]} шт. Груз пока не упаковывать.')), []
+        if group_key in self.ambiguous_groups or available:
+            details = []
+            for key in sorted(required):
+                total = sum(self.pool.rows[i]['quantity'] for i in self.pool.indices.get(key, []))
+                details.append(f"GoodId {key[2]}: нужно {required[key]} шт., в выгрузке {total} шт.")
+            detail_text = ' ' + ' '.join(details) if details else ''
+            return self.invalid(
+                'Не найдено однозначное соответствие одной бухгалтерской накладной '
+                'по полному составу GoodId и количествам. Проверьте Number и все товарные позиции.'
+                + detail_text,
+                'ambiguous')
+        locked_numbers = sorted({
+            str(self.pool.rows[i].get('number') or '').strip()
+            for key in required for i in self.pool.indices.get(key, [])
+            if self.pool.rows[i].get('number')
+        })
+        suffix = f" Number: {', '.join(locked_numbers)}." if locked_numbers else ''
+        return self.invalid(
+            'Подходящие бухгалтерские строки уже зарезервированы за исторической привязкой, '
+            'закрытым заданием или другим документом.' + suffix,
+            'conflict')
 
     @staticmethod
     def invalid(message, reason):

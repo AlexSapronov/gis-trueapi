@@ -14,19 +14,26 @@ def group(qty, good='1', sender='A', recipient='B'):
                 lines=[dict(good_id=good, gtin='GTIN', quantity=qty)])
 
 
-def row(qty, number='ACCOUNTING', good='1', sender='A', recipient='B', position=1):
+def row(qty, number='ACCOUNTING', good='1', sender='A', recipient='B', position=1, declaration=None):
     return dict(number=number, from_inn=sender, to_inn=recipient, good_id=good,
-                quantity=qty, declaration=number, source_sheet='Sheet', source_row=position+1, position=position)
+                quantity=qty, declaration=declaration or number, source_sheet='Sheet', source_row=position+1, position=position)
 
 
 class GtdAllocatorTests(unittest.TestCase):
     def test_many_accounting_rows_to_one_task(self):
-        pool = GtdAllocator([row(30, 'A1'), row(70, 'A2', position=2)])
+        pool = GtdAllocator([row(30, 'A1', position=1, declaration='D1'),
+                             row(70, 'A1', position=2, declaration='D2')])
         result, taken = pool.plan(group(100))
         self.assertEqual(result['state'], 'ready')
         self.assertEqual([r['quantity'] for r in result['rows']], [30,70])
         pool.commit(taken)
         self.assertEqual(pool.remaining, [0,0])
+
+    def test_allocator_refuses_to_combine_different_accounting_numbers(self):
+        pool = GtdAllocator([row(40, 'A1'), row(60, 'A2', position=2)])
+        result, taken = pool.plan(group(100))
+        self.assertEqual(result['state'], 'invalid')
+        self.assertEqual(taken, [])
 
     def test_one_accounting_row_to_many_tasks_without_double_use(self):
         pool = GtdAllocator([row(100)])
