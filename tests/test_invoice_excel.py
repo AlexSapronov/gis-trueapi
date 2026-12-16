@@ -142,8 +142,9 @@ async def test_fifo_uses_accounting_links_not_names_and_keeps_dts(store, svc):
     b = ['BUH-B',10,60,'DT-B',values[-2],values[-1],.6]
     rows, problems = table(enrich_invoices(store, source(b, a)))
     assert len(problems) == 1
-    assert rows[1][1] == 'BUH-B' and 'Q60' in rows[1][-1]
-    assert rows[2][1] == 'BUH-A' and 'Q40' in rows[2][-1]
+    assert rows[1][1] == 'BUH-ONE' and 'Q60' in rows[1][-1]
+    assert rows[2][1] == 'BUH-ONE' and 'Q40' in rows[2][-1]
+    assert rows[1][8] == 'DT-B' and rows[2][8] == 'DT-A'
 
 
 @pytest.mark.asyncio
@@ -188,7 +189,8 @@ async def test_latest_links_used_and_historical_codes_not_reused(store, svc):
 async def test_unmarked_rows_preserved_and_marked_rows_filled(store, svc):
     values=row(quantity=100)
     report=import_bulk(store, excel(values,row(good=11,pn='NO-MARK',quantity=20,gtin='',flag='Нет')),
-        gtd_book(['BUH-1',10,100,'DT-1',values[-2],values[-1]]))
+        gtd_book(['BUH-1',10,100,'DT-1',values[-2],values[-1]],
+                 ['BUH-1',11,20,'-',values[-2],values[-1]]))
     doc_id=report['results'][0]['document_id']
     await ready(store,svc,doc_id)
     content=source(['BUH-1',10,100,'DT-1',values[-2],values[-1],1],
@@ -240,8 +242,8 @@ async def test_blocked_states_never_release_codes(store, svc, field, value):
 async def test_fifo_replays_original_position_of_rescanned_split_codes(store, svc):
     values = row(quantity=100)
     report=import_bulk(store,excel(values),gtd_book(
-        ['BUH-A',10,40,'DT-A',values[-2],values[-1]],
-        ['BUH-B',10,60,'DT-B',values[-2],values[-1]]))
+        ['BUH-ONE',10,40,'DT-A',values[-2],values[-1]],
+        ['BUH-ONE',10,60,'DT-B',values[-2],values[-1]]))
     doc_id=report['results'][0]['document_id']
     doc=await ready(store,svc,doc_id)
     from paper_withdrawal import accounting_links
@@ -253,8 +255,8 @@ async def test_fifo_replays_original_position_of_rescanned_split_codes(store, sv
     doc['splits']=[dict(state='done',source_scanned_at='2026-12-06T10:00:00',created_at='2026-12-06T11:30:00',
         expected_codes=[{'cis':doc['scans'][0]['cis']}])]
     planned=document_codes(doc,links)
-    assert next(v for k,v in planned.items() if k[2]=='BUH-A')[0][1]==40
-    assert next(v for k,v in planned.items() if k[2]=='BUH-B')[0][1]==60
+    assert next(v for k,v in planned.items() if k[4]=='DT-A')[0][1]==40
+    assert next(v for k,v in planned.items() if k[4]=='DT-B')[0][1]==60
 
 
 @pytest.mark.asyncio
