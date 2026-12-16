@@ -283,9 +283,6 @@ class ImportPlan:
             ordered_groups = sorted(
                 candidate['groups'], key=lambda key: str(key[1])
             )
-            group_lookup = {
-                (g['org_inn'], g['invoice_id']): g for g in party_groups
-            } if False else None
             # Locate groups from the global input without depending on workbook order.
             group_lookup = {
                 (g['org_inn'], g['invoice_id']): g
