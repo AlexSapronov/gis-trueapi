@@ -260,7 +260,7 @@ def _open_groups(db, uploaded, history):
                           and bool(history.get(row['id'], {}).get('accounting_links'))),
                 invoice_id=row['invoice_id'], number=row['number'], org_inn=row['org_inn'],
                 recipient_inn=row['recipient_inn'], recipient_name=row['recipient_name'],
-                lines=[], errors=[])
+                lines=[], errors=[], uploaded=row['id'] in uploaded)
         groups[row['id']]['lines'].append({k: row[k] for k in ('good_id','gtin','pn','quantity')})
     return {key: g for key, g in groups.items() if any(x['gtin'] for x in g['lines'])}
 
