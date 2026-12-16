@@ -395,8 +395,6 @@ async def shipment_results(service, doc):
             reasons.append('Лишний GTIN, отсутствует в документе')
         if not scan['has_crypto']:
             reasons.append('Нет полной криптографической части; замените скан полным КМ')
-        if not reasons:
-            totals[document_gtin] += quantity
         if not scan.get('document_gtin') and isinstance(api.get('model'), str) and api['model'].strip():
             pns[scan['gtin']] = api['model'].strip()
         details.append(dict(scan_id=scan['id'], cis=scan['cis'], gtin=scan['gtin'],
@@ -405,13 +403,18 @@ async def shipment_results(service, doc):
                             owner_name=r.owner_name, quantity=quantity, errors=reasons,
                             api=r.as_dict(include_raw_api=True)))
         details[-1]['verification_pending'] = pending(r)
+        if owner_mismatch and not warn_on_owner_mismatch:
+            details[-1]['owner_error'] = owner_mismatch + '; замените КМ'
         if owner_mismatch and warn_on_owner_mismatch:
             details[-1]['owner_warning'] = owner_mismatch
 
-    rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
-                 remaining=l['quantity'] - totals[l['gtin']]) for l in marked]
     from legacy_transition import verify_dates
     await verify_dates(service, doc, details)
+    for detail in details:
+        if not detail['errors']:
+            totals[detail['document_gtin']] += detail['quantity']
+    rows = [dict(gtin=l['gtin'], required=l['quantity'], actual=totals[l['gtin']],
+                 remaining=l['quantity'] - totals[l['gtin']]) for l in marked]
     gtd = (await run_local(reconcile_gtd_fifo, doc, details))
     ok = ((bool(scans) or not marked) and not any(d['errors'] for d in details)
           and all(r['remaining'] == 0 for r in rows) and (gtd is None or gtd['ok']))

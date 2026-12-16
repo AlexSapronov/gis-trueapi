@@ -219,7 +219,7 @@
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${r.owner_warning ? `<p class="wh-stale">${esc(r.owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${admin ? `<button class="btn wh-small" type="button" data-label-scan="${esc(s.id)}">Восстановить PDF</button>` : ''}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${(r.owner_warning || r.legacy_owner_warning) ? `<p class="wh-stale">${esc(r.owner_warning || r.legacy_owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${admin ? `<button class="btn wh-small" type="button" data-label-scan="${esc(s.id)}">Восстановить PDF</button>` : ''}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -246,7 +246,7 @@
     selectedIssue=issue; returnRequestId=null; eventsBefore=null;
     const snap=issue.snapshot, result=snap.result || {rows:[],codes:[],missing:[]}, rawCodes=new Map(snap.scans.map(s=>[s.id,s.raw_code]));
     const rows=result.rows.filter(r => r.remaining !== 0).map(r => `<p>${esc(r.gtin)}: требуется ${r.required}, проверено ${r.actual}, осталось ${r.remaining}</p>`).join('');
-    const codes=result.codes.map(c => `<details class="wh-code"><summary>${c.errors.length ? 'Ошибка · ' : ''}${esc(c.cis)}</summary><p>${esc(c.owner_name || c.owner_inn || '')} ${esc(c.status || '')} · ${c.quantity ?? 'Количество неизвестно'}</p><p class="wh-bad">${esc(c.errors.join('; '))}</p>${c.owner_warning ? `<p class="wh-stale">${esc(c.owner_warning)}</p>` : ''}<pre>${esc(rawCodes.get(c.scan_id) || '')}</pre></details>`).join('');
+    const codes=result.codes.map(c => `<details class="wh-code"><summary>${c.errors.length ? 'Ошибка · ' : ''}${esc(c.cis)}</summary><p>${esc(c.owner_name || c.owner_inn || '')} ${esc(c.status || '')} · ${c.quantity ?? 'Количество неизвестно'}</p><p class="wh-bad">${esc(c.errors.join('; '))}</p>${(c.owner_warning || c.legacy_owner_warning) ? `<p class="wh-stale">${esc(c.owner_warning || c.legacy_owner_warning)}</p>` : ''}<pre>${esc(rawCodes.get(c.scan_id) || '')}</pre></details>`).join('');
     const missing=renderMissingCodes(result.missing);
     $('issue-detail').innerHTML=`<h4>Проверка от ${esc(stamp(issue.result_at))} · версия ${issue.version}</h4><p>${esc(issue.message || 'Без комментария')}</p><p class="${issue.resolved_at ? 'wh-good' : 'wh-bad'}">${issue.resolved_at ? 'Разобрано: ' + esc(issue.resolution) : 'Требует внимания'}</p>${(issue.returns || []).map(r=>`<div class="wh-reply-history"><b>Передано на склад · ${esc(stamp(r.created_at))}</b><p>${esc(r.message)}</p><small>${r.acknowledged_at ? 'Склад ознакомился: '+esc(stamp(r.acknowledged_at)) : 'Ожидает ознакомления склада'}</small></div>`).join('')}${snap.help_context ? `<p>Неподтверждённых сканов на ТСД: ${snap.help_context.pending_count}</p><p class="wh-code">${esc(snap.help_context.pending_code)}</p>` : ''}${rows}${missing}<details open><summary>Коды в обращении: ${snap.scans.length}</summary>${codes}</details>`;
     $('resolve-form').hidden=false; $('resolve-issue').hidden=!!issue.resolved_at;
@@ -613,6 +613,7 @@
     $('doc-status').textContent = `${d.deleted_at ? 'В корзине · ' : ''}${status(d)}${d.archived_at ? ' · Архивирован ' + stamp(d.archived_at) : ''} · Изменён ${stamp(d.updated_at)}` + (d.kind === 'shipment' ? ` · ${d.strict_owner ? 'Строгое соответствие юридическому лицу' : 'Допустимы КМ наших организаций'}` : '');
     if (d.sales_username) $('doc-status').textContent += ' · Задание ОП: ' + d.sales_username;
     $('doc-count').textContent = d.receipt_mode==='pn' ? `Считано: ${d.scans.length} КМ · План: ${d.lines.reduce((sum,line)=>sum+line.quantity,0)} шт.` : admin ? `Накоплено: ${d.scans.length} уникальных КМ` + (d.kind === 'receipt' ? ` · Ожидается: ${d.expected.length} · Проверено: ${result?.checked_count ?? 0} · Подтверждено: ${result?.accepted_count ?? 0}/${d.expected.length}` : '') : `Считано: ${d.scans.length} КМ`;
+    const codeErrorState = d.check_current && !d.checking ? [...new Set((result?.codes || []).filter(code=>!code.verification_pending).flatMap(code=>code.errors || []))].join('; ') : '';
     let state = d.checking ? 'Проверка выполняется…' : !result ? 'КМ накапливаются. Проверка не выполнялась.' : !d.check_current ? 'Данные предыдущей проверки. Состав или правила изменены, требуется повторная проверка.' : result.ok ? 'Проверено. Документ полностью совпадает.' : incompleteReceipt ? 'Приёмка ещё не заполнена. Продолжайте сканирование.' : 'Проверено. Есть расхождения.';
     if (!admin) {
       state = d.checking ? 'Проверяем КМ…' : !result ? '' : !d.check_current ? 'Есть изменения. Проверьте ещё раз.' : result.ok ? 'Всё совпадает.' : incompleteReceipt ? 'Продолжайте сканирование.' : 'Есть ошибки в КМ. Проверьте результат ниже.';
@@ -633,7 +634,8 @@
       const gtd = result?.gtd;
       const activeSplits = (d.splits || []).filter(item => item.state !== 'done');
       if (d.kind === 'shipment' && d.gtd_required) {
-        if (d.check_current && result?.ok && gtd?.legacy_transition) state = gtd.message;
+        if (codeErrorState) state = codeErrorState;
+        else if (d.check_current && result?.ok && gtd?.legacy_transition) state = gtd.message;
         else if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
         else if (gtd?.message) state = gtd.message;
         if (activeSplits.length) {
@@ -648,7 +650,7 @@
           return '<p>Отложите выбранную упаковку отдельно. Распределите товар по количеству на новых этикетках, наклейте их и отсканируйте каждую часть и остаток.</p><ul>'+split.expected_codes.map(item=>'<li>'+esc(item.role==='source' ? 'Остаток исходной упаковки' : 'Новая упаковка')+': '+esc(item.quantity)+' шт.</li>').join('')+'</ul><p><a class="btn primary" href="/api/warehouse/documents/' + esc(d.id) + '/splits/' + esc(split.id) + '/labels.pdf">Напечатать КМ</a></p>';
         }).join('');
         const gtdMessage = d.kind === 'shipment' && d.gtd_required
-          ? '<p class="wh-split-gtd">' + esc(activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.')) + '</p>' : '';
+          ? '<p class="wh-split-gtd">' + esc(codeErrorState || (activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'))) + '</p>' : '';
         splitPanel.innerHTML = gtdMessage + splitCards;
         splitPanel.hidden = !gtdMessage && !splitCards;
       }
@@ -657,7 +659,8 @@
       const gtd = result?.gtd;
       const activeSplit = (d.splits || []).find(item => item.state !== 'done');
       $('doc-status').textContent += ' · ГТД: ' + (d.gtd_state === 'ready' ? 'данные загружены' : d.gtd_state === 'pending' ? 'бухгалтерская накладная не готова' : 'требуют исправления');
-      if (d.check_current && result?.ok && gtd?.legacy_transition) state = gtd.message;
+      if (codeErrorState) state = codeErrorState;
+      else if (d.check_current && result?.ok && gtd?.legacy_transition) state = gtd.message;
       else if (d.gtd_state !== 'ready') state = d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.';
       else if (gtd?.message) state = gtd.message;
       if (activeSplit) {
