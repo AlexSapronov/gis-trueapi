@@ -460,13 +460,37 @@ class ImportPlan:
             actual = Counter()
             for i, quantity in reserved:
                 actual[identity(self.pool.rows[i])] += quantity
+            replay = GtdAllocator([
+                dict(self.pool.rows[i], quantity=quantity, position=position)
+                for position, (i, quantity) in enumerate(reserved, 1)
+            ])
             if actual == required and doc['id'] not in self.partial:
-                replay = GtdAllocator([
-                    dict(self.pool.rows[i], quantity=quantity, position=position)
-                    for position, (i, quantity) in enumerate(reserved, 1)
-                ])
                 result, taken = replay.plan(group)
                 return result, [(reserved[i][0], quantity) for i, quantity in taken]
+
+            # Preserve a previously accepted partial binding for a current mixed
+            # legacy task. Missing marked GoodIds stay pending; no new rows are
+            # attached and the existing owner/date checks remain authoritative.
+            missing = [key for key in sorted(required) if not self.pool.indices.get(key)]
+            if missing:
+                missing_goods = {key[2] for key in missing}
+                covered = dict(group, lines=[
+                    line for line in group['lines'] if line['good_id'] not in missing_goods
+                ])
+                covered_required = self.required(covered)
+                if covered_required and actual == covered_required:
+                    result, taken = replay.plan(covered)
+                    if result.get('state') == 'ready':
+                        first = missing[0]
+                        result.update(
+                            state='pending',
+                            reason='waiting',
+                            missing_good_ids=sorted(missing_goods),
+                            message=(f'Нет строки для ИНН {first[0]} → {first[1]}, '
+                                     f'GoodId {first[2]}, нужно {required[first]} шт. '
+                                     'Груз пока не упаковывать.')
+                        )
+                        return result, [(reserved[i][0], quantity) for i, quantity in taken]
             return self.invalid('Неполная прежняя привязка. Проверьте количество и ГТД.', 'conflict')
 
         if group_key in self.exact:
