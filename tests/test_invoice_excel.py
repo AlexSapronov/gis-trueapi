@@ -134,12 +134,12 @@ async def test_mismatches_preserve_whole_invoice_and_report(store, svc, change):
 async def test_fifo_uses_accounting_links_not_names_and_keeps_dts(store, svc):
     values = row(quantity=100, number='WH-OTHER')
     report = import_bulk(store, excel(values), gtd_book(
-        ['BUH-A',10,40,'DT-A',values[-2],values[-1]],
-        ['BUH-B',10,60,'DT-B',values[-2],values[-1]]))
+        ['BUH-ONE',10,40,'DT-A',values[-2],values[-1]],
+        ['BUH-ONE',10,60,'DT-B',values[-2],values[-1]]))
     doc_id = report['results'][0]['document_id']
     await ready(store, svc, doc_id)
-    a = ['BUH-A',10,40,'DT-A',values[-2],values[-1],.4]
-    b = ['BUH-B',10,60,'DT-B',values[-2],values[-1],.6]
+    a = ['BUH-ONE',10,40,'DT-A',values[-2],values[-1],.4]
+    b = ['BUH-ONE',10,60,'DT-B',values[-2],values[-1],.6]
     rows, problems = table(enrich_invoices(store, source(b, a)))
     assert len(problems) == 1
     assert rows[1][1] == 'BUH-ONE' and 'Q60' in rows[1][-1]
