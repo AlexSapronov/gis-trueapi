@@ -281,14 +281,16 @@ class ImportPlan:
             for (from_inn, to_inn, number), indices in self.by_invoice.items():
                 if (from_inn, to_inn) != (org, recipient):
                     continue
-                # Never identify an invoice from a partially reserved workbook.
-                if not indices or any(self.pool.remaining[i] != rows[i]['quantity']
-                                      for i in indices):
+                # Historical quantities are removed first. The remaining rows
+                # may still form an exact, independently assignable part of this
+                # same Number for another warehouse task.
+                available_indices = [i for i in indices if self.pool.remaining[i] > 0]
+                if not available_indices:
                     continue
                 amounts = Counter()
-                for i in indices:
-                    amounts[rows[i]['good_id']] += rows[i]['quantity']
-                invoices.append((number, indices, amounts))
+                for i in available_indices:
+                    amounts[rows[i]['good_id']] += self.pool.remaining[i]
+                invoices.append((number, available_indices, amounts))
 
             for number, indices, amounts in invoices:
                 target_key = tuple(sorted(amounts.items()))
@@ -335,7 +337,7 @@ class ImportPlan:
                 self.ambiguous_groups.update(candidate['groups'])
                 continue
 
-            remaining = {i: rows[i]['quantity'] for i in candidate['indices']}
+            remaining = {i: self.pool.remaining[i] for i in candidate['indices']}
             allocations = {}
             ordered_groups = sorted(
                 candidate['groups'], key=lambda key: str(key[1])
