@@ -267,9 +267,10 @@ class ImportPlan:
             if len(options) != 1:
                 continue
             candidate = options[0]
-            if any(len(candidates.get(member, ())) != 1
-                   or candidates[member][0] is not candidate
-                   for member in candidate['groups']):
+            if (any(member in self.ambiguous_groups for member in candidate['groups'])
+                    or any(len(candidates.get(member, ())) != 1
+                           or candidates[member][0] is not candidate
+                           for member in candidate['groups'])):
                 self.ambiguous_groups.update(candidate['groups'])
                 continue
             if any(member in self.exact for member in candidate['groups']):
