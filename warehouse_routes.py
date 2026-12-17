@@ -616,6 +616,10 @@ def install_warehouse(app, service_getter, store_getter, templates):
             raise WarehouseError('PN слишком длинный')
         return store_getter().edit(document_id, body.version, body.strict_owner, body.pns, body.quantities, body.revision)
 
+    @admin.delete('/documents/{document_id}/scans')
+    def admin_delete_all_scans(document_id: str, body: DocumentVersion):
+        return store_getter().delete_all_scans(document_id, body.version, body.revision)
+
     @admin.delete('/documents/{document_id}')
     def delete_document(document_id: str, body: DocumentVersion):
         store_getter().delete(document_id, body.version, body.revision)
