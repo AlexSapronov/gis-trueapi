@@ -127,3 +127,14 @@ test('context recovery does not retry other errors, blocked tasks or a different
   mobile.context({...doc,id:'other'},true,true);
   assert.equal(sent.filter(m=>m.type==='retry').length,1);
 });
+
+test('a further change to business context invalidates recovery approval',()=>{
+  const {mobile,sent}=native();
+  const doc={id:'task',status:'active',version:2,revision:2};
+  mobile.context(doc,true);
+  mobile.rows=[{id:'first',state:'action',result:{code:'mobile_context_changed'}}];
+  assert.equal(mobile.approveContextRecovery(),true);
+  // New snapshot with changed business context; no automatic retry.
+  mobile.context({...doc,org_inn:'changed'},true,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,0);
+});
