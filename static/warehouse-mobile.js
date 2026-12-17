@@ -8,6 +8,13 @@
   // One bounded recovery per local record and page lifetime. A pending retry
   // keeps the original request UUID/body in the installed APK.
   const recoveredPending = new Set();
+  // Only the operator-approved IDs already in this document may be rebased.
+  // The native retry command assigns a new request UUID after a known 409.
+  let recovery = null;
+  const unresolved = r=>['pending','sending','action'].includes(r.state);
+  const contextConflict = r=>r?.state==='action' && r.result?.code==='mobile_context_changed';
+  const approvedConflict = r=>contextConflict(r) && recovery?.document===current?.id &&
+    recovery.ids.has(r.id) && !recovery.attempted.has(r.id);
   const screen = window.ScanScreen;
   let supportsLive=false, modeKey='', selected=true, lastFailure='';
   function liveMode(doc) {
@@ -61,7 +68,7 @@
     captureSelected(raw, document) { this.post('enqueue', {raw,document}); },
     context(document, allowed, fresh = false) {
       if(document?.lines) liveMode(document);
-      if(current?.id!==document?.id) { this.rows=[];lastFailure='';screen?.hide(); }
+      if(current?.id!==document?.id) { this.rows=[];recovery=null;lastFailure='';screen?.hide(); }
       current = document;
       const serialized=JSON.stringify({document,allowed});
       // A native final reply (or lifecycle transition) may have reset allowed
@@ -72,13 +79,24 @@
         this.post('context', {document,allowed});
       }
       if(!fresh || !allowed || !document || document.split_selection)return;
-      const head=this.rows.find(r=>['pending','sending','action'].includes(r.state));
+      const head=this.rows.find(unresolved);
+      if(approvedConflict(head) && document.status==='active' && !document.split_locked && !document.scan_rejection && !document.checking) {
+        recovery.attempted.add(head.id);
+        this.post('retry',{id:head.id});
+        return;
+      }
       if(head?.state==='pending' && head.attempts>=5 && !recoveredPending.has(head.id)) {
         recoveredPending.add(head.id);
         this.post('retry',{id:head.id});
       }
     },
-    pending() { return this.rows.filter(r => ['pending','sending','action'].includes(r.state)).length; },
+    pending() { return this.rows.filter(unresolved).length; },
+    approveContextRecovery() {
+      if(!current || current.status!=='active' || current.split_selection || current.split_locked ||
+          current.scan_rejection || current.checking || !contextConflict(this.rows.find(unresolved)))return false;
+      recovery={document:current.id,ids:new Set(this.rows.filter(unresolved).map(r=>r.id)),attempted:new Set()};
+      return true;
+    },
     render() {
       const target = document.getElementById('pending');
       if (!target) return;
@@ -88,12 +106,24 @@
         const count = this.rows.filter(r=>r.state===state).length;
         if (count) { const p=document.createElement('p'); p.textContent=label+': '+count; target.append(p); }
       }
-      const first=this.rows.find(r=>['pending','action'].includes(r.state));
+      const first=this.rows.find(unresolved);
+      if(recovery && this.rows.some(r=>unresolved(r) && recovery.ids.has(r.id))) {
+        const p=document.createElement('p');p.textContent='Восстанавливаем сканы задания. Не сканируйте товар повторно.';target.append(p);
+      }
       if (first) {
         if(first.state==='pending' && first.attempts>0) {
           const p=document.createElement('p');p.textContent='Не сканируйте эту упаковку повторно.';target.append(p);
         }
-        if (first.state==='action' || first.attempts>=5) {
+        if(contextConflict(first) && !current?.split_selection && !current?.split_locked && !approvedConflict(first)) {
+          const recover=document.createElement('button');recover.className='btn primary';recover.textContent='Восстановить все сканы задания';
+          recover.onclick=async()=>{
+            const documentId=current?.id;
+            if(!confirm('Сверьте актуальный состав задания с отсканированным товаром. Повторить '+mobile.pending()+' неподтверждённых сканов этого задания? Другие ошибки потребуют отдельной проверки.'))return;
+            if(current?.id!==documentId || !mobile.approveContextRecovery())return;
+            await listeners.refresh?.();
+          };target.append(recover);
+        }
+        if ((first.state==='action' || first.state==='pending' && first.attempts>=5) && !approvedConflict(first) && !contextConflict(first)) {
           const button=document.createElement('button');button.className='btn';button.textContent='Сверить и повторить первый скан';
           button.onclick=async()=>{
             await listeners.refresh?.();
@@ -115,7 +145,8 @@
     }
     if(m.type==='queue' && (!m.document || m.document===current?.id)) {
       mobile.rows=m.rows || [];listeners.queueUpdated?.();
-      const first=mobile.rows.find(r=>['pending','sending','action'].includes(r.state));
+      const first=mobile.rows.find(unresolved);
+      if(recovery && (!first || !recovery.ids.has(first.id) || (first.state==='action' && !contextConflict(first))))recovery=null;
       if(first?.state==='pending' && first.attempts && first.error) failure(first);
       if(first?.state==='action' && !first.result?.code && !first.result?.message && first.error) failure(first);
       if(!first)lastFailure='';
@@ -136,17 +167,21 @@
     // Android pauses delivery after each final reply. Even a duplicate or
     // reopening the queue needs a new context when the snapshot is identical.
     if(m.status===422 && ['gtin_not_in_document','pn_selection_required'].includes(b.code)) {
+      recovery=null;
       screen?.hide();
       const mapping=await listeners.selectPn?.(b.message);
       if(mapping)mobile.post('retry',{id:m.id,mapping});
       else failure({id:m.id,state:'action',result:b});
     } else if(m.state==='pending' || m.state==='action') {
-      failure({...m,result:b});
+      const row={...m,result:b};
+      if(approvedConflict(row))screen?.hide();
+      else { if(m.state==='action')recovery=null; failure(row); }
     } else if(m.state==='duplicate') {
       window.WarehouseGuide?.signal('duplicate');
       screen?.show('repeat','Повтор',itemLabel(b),
         'Второй раз не учтён. Если упаковка другая, отложите её и позовите ответственного.',{block:true,button:'ОК, продолжить'});
     } else if(m.state==='rejected') {
+      recovery=null;
       window.WarehouseGuide?.signal('error');
       screen?.show('error','КМ не добавлен',screen.reason(b.rejection?.message),'Отложите упаковку',{ms:5000});
     } else if(m.state==='saved') {
