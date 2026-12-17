@@ -13,6 +13,8 @@
   let recovery = null;
   const unresolved = r=>['pending','sending','action'].includes(r.state);
   const contextConflict = r=>r?.state==='action' && r.result?.code==='mobile_context_changed';
+  const taskComposition = d=>JSON.stringify([d.id,d.kind,d.org_inn,d.counterparty_inn,d.receipt_mode,d.check_on_scan,d.marking_policy,
+    (d.lines || []).map(l=>[l.gtin,l.pn,l.pn_line_id,l.quantity])]);
   const approvedConflict = r=>contextConflict(r) && recovery?.document===current?.id &&
     recovery.ids.has(r.id) && !recovery.attempted.has(r.id);
   const screen = window.ScanScreen;
@@ -70,6 +72,7 @@
       if(document?.lines) liveMode(document);
       if(current?.id!==document?.id) { this.rows=[];recovery=null;lastFailure='';screen?.hide(); }
       current = document;
+      if(recovery && (!document || recovery.composition!==taskComposition(document)))recovery=null;
       const serialized=JSON.stringify({document,allowed});
       // A native final reply (or lifecycle transition) may have reset allowed
       // without changing the last JS snapshot. Re-arm on successful server polls,
@@ -94,7 +97,7 @@
     approveContextRecovery() {
       if(!current || current.status!=='active' || current.split_selection || current.split_locked ||
           current.scan_rejection || current.checking || !contextConflict(this.rows.find(unresolved)))return false;
-      recovery={document:current.id,ids:new Set(this.rows.filter(unresolved).map(r=>r.id)),attempted:new Set()};
+      recovery={document:current.id,composition:taskComposition(current),ids:new Set(this.rows.filter(unresolved).map(r=>r.id)),attempted:new Set()};
       return true;
     },
     render() {
@@ -144,9 +147,10 @@
       if(current)listeners.sync?.();
     }
     if(m.type==='queue' && (!m.document || m.document===current?.id)) {
-      mobile.rows=m.rows || [];listeners.queueUpdated?.();
+      mobile.rows=m.rows || [];
       const first=mobile.rows.find(unresolved);
       if(recovery && (!first || !recovery.ids.has(first.id) || (first.state==='action' && !contextConflict(first))))recovery=null;
+      listeners.queueUpdated?.();
       if(first?.state==='pending' && first.attempts && first.error) failure(first);
       if(first?.state==='action' && !first.result?.code && !first.result?.message && first.error) failure(first);
       if(!first)lastFailure='';
