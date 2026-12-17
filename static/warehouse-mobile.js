@@ -5,6 +5,9 @@
   const host = window.WarehouseHost;
   document.body?.classList.add('wh-native');
   let listeners = {}, current = null, lastContext = null;
+  // One bounded recovery per local record and page lifetime. A pending retry
+  // keeps the original request UUID/body in the installed APK.
+  const recoveredPending = new Set();
   const screen = window.ScanScreen;
   let supportsLive=false, modeKey='', selected=true, lastFailure='';
   function liveMode(doc) {
@@ -56,22 +59,31 @@
     bind(handlers) { listeners = handlers; this.post('lookup-ready'); },
     capture(raw) { this.post('enqueue', {raw}); },
     captureSelected(raw, document) { this.post('enqueue', {raw,document}); },
-    context(document, allowed) {
+    context(document, allowed, fresh = false) {
       if(document?.lines) liveMode(document);
       if(current?.id!==document?.id) { this.rows=[];lastFailure='';screen?.hide(); }
       current = document;
       const serialized=JSON.stringify({document,allowed});
-      if(serialized===lastContext)return;
-      lastContext=serialized;
-      // Send the existing server snapshot; native never makes business decisions.
-      this.post('context', {document,allowed});
+      // A native final reply (or lifecycle transition) may have reset allowed
+      // without changing the last JS snapshot. Re-arm on successful server polls,
+      // not on queue/DOM callbacks, to avoid a bridge feedback loop.
+      if(serialized!==lastContext || (fresh && allowed)) {
+        lastContext=serialized;
+        this.post('context', {document,allowed});
+      }
+      if(!fresh || !allowed || !document)return;
+      const head=this.rows.find(r=>['pending','sending','action'].includes(r.state));
+      if(head?.state==='pending' && head.attempts>=5 && !recoveredPending.has(head.id)) {
+        recoveredPending.add(head.id);
+        this.post('retry',{id:head.id});
+      }
     },
     pending() { return this.rows.filter(r => ['pending','sending','action'].includes(r.state)).length; },
     render() {
       const target = document.getElementById('pending');
       if (!target) return;
       target.replaceChildren();
-      const states = {pending:'Ожидает отправки',sending:'Отправляется',action:'Требуется действие'};
+      const states = {pending:'Сохраняется на сервере',sending:'Отправляется',action:'Требуется действие'};
       for (const [state,label] of Object.entries(states)) {
         const count = this.rows.filter(r=>r.state===state).length;
         if (count) { const p=document.createElement('p'); p.textContent=label+': '+count; target.append(p); }
