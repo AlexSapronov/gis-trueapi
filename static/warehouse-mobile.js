@@ -71,7 +71,7 @@
         lastContext=serialized;
         this.post('context', {document,allowed});
       }
-      if(!fresh || !allowed || !document)return;
+      if(!fresh || !allowed || !document || document.split_selection)return;
       const head=this.rows.find(r=>['pending','sending','action'].includes(r.state));
       if(head?.state==='pending' && head.attempts>=5 && !recoveredPending.has(head.id)) {
         recoveredPending.add(head.id);
@@ -83,7 +83,7 @@
       const target = document.getElementById('pending');
       if (!target) return;
       target.replaceChildren();
-      const states = {pending:'Сохраняется на сервере',sending:'Отправляется',action:'Требуется действие'};
+      const states = {pending:'Ожидает подтверждения сервера',sending:'Отправляется',action:'Требуется действие'};
       for (const [state,label] of Object.entries(states)) {
         const count = this.rows.filter(r=>r.state===state).length;
         if (count) { const p=document.createElement('p'); p.textContent=label+': '+count; target.append(p); }
