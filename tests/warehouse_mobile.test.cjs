@@ -82,3 +82,48 @@ test('business action and split selection are not automatically retried',()=>{
   mobile.context({...doc,split_selection:{id:'split'}},true,true);
   assert.equal(sent.filter(m=>m.type==='retry').length,0);
 });
+
+test('one explicit recovery approval retries all 121 original stale-context rows once',()=>{
+  const {mobile,sent}=native();
+  const doc={id:'task',status:'active',version:2,revision:2};
+  mobile.context(doc,true);
+  const rows=Array.from({length:121},(_,i)=>({id:'scan-'+i,state:'pending',attempts:0}));
+  const conflict=r=>{r.state='action';r.result={code:'mobile_context_changed'};};
+  conflict(rows[0]);mobile.rows=rows;
+  mobile.context(doc,true,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,0);
+  assert.equal(mobile.approveContextRecovery(),true);
+  rows.push({id:'new-scan',state:'pending',attempts:0});
+  for(let i=0;i<121;i++){
+    conflict(rows[i]);
+    mobile.context(doc,false,true);
+    assert.equal(sent.filter(m=>m.type==='retry').length,i);
+    mobile.context(doc,true,true);
+    mobile.context(doc,true,true);
+    assert.equal(sent.filter(m=>m.type==='retry').length,i+1);
+    assert.equal(sent.filter(m=>m.type==='retry').at(-1).data.id,rows[i].id);
+    rows[i].state='saved';
+  }
+  conflict(rows[121]);mobile.context(doc,true,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,121);
+});
+test('context recovery does not retry other errors, blocked tasks or a different task',()=>{
+  const {mobile,sent}=native();
+  const doc={id:'task',status:'active',version:2,revision:2};
+  const conflict={id:'first',state:'action',result:{code:'mobile_context_changed'}};
+  mobile.context(doc,true);
+  mobile.rows=[conflict,{id:'second',state:'action',result:{code:'pn_selection_required'}}];
+  assert.equal(mobile.approveContextRecovery(),true);
+  mobile.context({...doc,split_locked:true},true,true);
+  mobile.context({...doc,scan_rejection:{id:'reject'}},true,true);
+  mobile.context({...doc,checking:true},true,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,0);
+  mobile.context(doc,true,true);
+  conflict.state='saved';
+  mobile.context(doc,true,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,1);
+  mobile.context({...doc,id:'other'},true,true);
+  mobile.rows=[{id:'first',state:'action',result:{code:'mobile_context_changed'}}];
+  mobile.context({...doc,id:'other'},true,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,1);
+});
