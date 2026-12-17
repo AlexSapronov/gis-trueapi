@@ -126,7 +126,7 @@ class DocumentQueries:
                                      and not any(item['state'] == 'failed' for item in locked_splits))
         gtd_ok = (not d['gtd_required'] or
                   (d['result'] and (d['result'].get('gtd') or {}).get('ok') and
-                   (d['gtd_state'] == 'ready' or (d['result'].get('gtd') or {}).get('legacy_transition'))))
+                   d['gtd_state'] == 'ready' and bool(d['gtd_rows'])))
         d['can_complete'] = (not d['scan_rejection'] and d['status'] == 'active' and not d['deleted_at'] and not d['archived_at'] and not d['shipped_at'] and not d['checking'] and
                              d['check_current'] and d['result']['ok'] and gtd_ok and not split_blocked)
         d.pop('check_id', None)

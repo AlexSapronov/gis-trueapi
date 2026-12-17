@@ -8,7 +8,6 @@ import pytest
 import accounting_export as export
 from accounting_export import AccountingExporter
 from gtd import introduced_before_transition
-from legacy_transition import MESSAGE
 from shipment_bulk import import_bulk
 from test_shipment_bulk import row, excel, gtd_book, gtd_row
 from test_warehouse import store, svc, ORG, GTIN, code
@@ -68,37 +67,50 @@ def test_exact_cutoff(value, allowed):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('value,serial,allowed', [
-    (OLD, 'INTRODUCEDQ3050xxxxx', True),
-    ('2026-12-01T00:00:00+03:00', 'INTRODUCEDQ3050xxxxx', False),
-    (None, 'INTRODUCEDQ3050xxxxx', False),
-    (OLD, 'EMITTEDQ3050xxxxxxxx', False),
-    (OLD, 'INTRODUCEDQ3049xxxxx', False),
+@pytest.mark.parametrize('value,serial', [
+    (OLD, 'INTRODUCEDQ3050xxxxx'),
+    ('2026-12-01T00:00:00+03:00', 'INTRODUCEDQ3050xxxxx'),
+    (None, 'INTRODUCEDQ3050xxxxx'),
+    (OLD, 'EMITTEDQ3050xxxxxxxx'),
+    (OLD, 'INTRODUCEDQ3049xxxxx'),
 ])
-async def test_completion_3050(store, svc, monkeypatch, value, serial, allowed):
+async def test_completion_requires_accounting_even_for_old_km(store, svc, monkeypatch, value, serial):
     doc_id = add_task(store, serial=serial)
     dates(svc, monkeypatch, value)
     checked = await check_document(store, svc, doc_id)
-    assert checked['can_complete'] is allowed
+    assert not checked['can_complete']
+    assert not checked['packing_allowed'] and not checked['shipping_allowed']
     assert checked['gtd_state'] == 'pending' and not checked['gtd_rows']
-    if allowed:
-        assert checked['result']['legacy_transition']
-        assert checked['result']['gtd']['message'] == MESSAGE
-        assert checked['shipping_allowed']
-        assert store.documents.page(summary=True)['documents'][0]['warehouse_state'] == 'packing_ready'
-        assert store.documents.page(summary=True)['documents'][0]['legacy_transition']
-        finished = store.complete(doc_id)
-        assert finished['status'] == 'completed'
-        with store.connection() as connection:
-            request = dict(connection.execute('SELECT * FROM warehouse_transition_exports').fetchone())
-            item = json.loads(request['payload'])[0]
-            assert item['GTIN'] == TARGET and item['QuantityInPack'] == 3050
-            assert item['good_id'] == '495687' and item['introduced_date'] == OLD
-            assert item['owner_inn'] == ORG
-            assert connection.execute("SELECT count(*) FROM warehouse_events WHERE action='legacy_transition'").fetchone()[0] == 1
-    else:
-        with pytest.raises(WarehouseError):
-            store.complete(doc_id)
+    assert not checked['result']['legacy_transition']
+    with pytest.raises(WarehouseError):
+        store.complete(doc_id)
+    with store.connection() as db:
+        assert not db.execute('SELECT * FROM warehouse_transition_exports').fetchall()
+
+
+@pytest.mark.asyncio
+async def test_saved_legacy_success_cannot_authorize_completion(store, svc, monkeypatch):
+    doc_id = add_task(store)
+    dates(svc, monkeypatch)
+    checked = await check_document(store, svc, doc_id)
+    result = checked['result']
+    result.update(ok=True, legacy_transition=True)
+    result['gtd'].update(ok=True, state='legacy_transition', legacy_transition=True,
+                         message='КМ введён в оборот до 01.12.2026. Применён переходный порядок. Можно паковать')
+    with store.connection(True) as db:
+        db.execute('UPDATE warehouse_documents SET result=? WHERE id=?', (json.dumps(result), doc_id))
+    doc = store.get(doc_id)
+    assert not doc['can_complete'] and not doc['packing_allowed'] and not doc['shipping_allowed']
+    assert doc['warehouse_state'] == 'waiting_invoice'
+    assert not doc['result']['ok'] and not doc['result']['legacy_transition']
+    assert 'Можно паковать' not in doc['result']['gtd']['message']
+    summary = store.documents.page(summary=True)['documents'][0]
+    assert not summary['packing_allowed'] and not summary['legacy_transition']
+    assert summary['warehouse_state'] == 'waiting_invoice'
+    with pytest.raises(WarehouseError):
+        store.complete(doc_id)
+    with pytest.raises(WarehouseError):
+        store.complete(doc_id, automatic=True)
 
 
 @pytest.mark.asyncio
@@ -152,7 +164,7 @@ async def test_existing_task_recheck_without_removing_scans(store, svc, monkeypa
     assert not (await check_document(store, svc, doc_id))['can_complete']
     restarted = WarehouseStore(store.path)
     dates(svc, monkeypatch)
-    assert (await check_document(restarted, svc, doc_id))['can_complete']
+    assert not (await check_document(restarted, svc, doc_id))['can_complete']
     assert restarted.get(doc_id)['scans'] == before
 
 
@@ -161,7 +173,7 @@ async def test_existing_task_recheck_without_removing_scans(store, svc, monkeypa
     (TARGET, '00400004171001', 3050), ('04630750314414', '00400004233372', 500)])
 async def test_external_owner_with_confirmed_pn_real_scenarios(store, svc, monkeypatch, plan_gtin, actual_gtin, quantity):
     values = row(good=495687, quantity=quantity, gtin=plan_gtin)
-    doc_id = import_bulk(store, excel(values))['results'][0]['document_id']
+    doc_id = import_bulk(store, excel(values), gtd_book(gtd_row(values)))['results'][0]['document_id']
     raw = code(('INTRODUCEDQ' + str(quantity)).ljust(20, 'x')).replace(GTIN, actual_gtin)
     store.add_scan(doc_id, scan_data(raw), document_gtin=plan_gtin, pn_confirmed=True)
     original = svc.client.info
@@ -226,7 +238,7 @@ async def test_external_owner_exception_fail_closed(store, svc, monkeypatch, fai
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('accounting_present,new_date,allowed', [(False, None, False), (False, OLD, True), (True, None, True)])
+@pytest.mark.parametrize('accounting_present,new_date,allowed', [(False, None, False), (False, OLD, False), (True, None, False)])
 async def test_mixed_task(store, svc, monkeypatch, accounting_present, new_date, allowed):
     old = row(good=495687, quantity=3050, gtin=TARGET)
     other = row(good=777, quantity=100, gtin=GTIN)
@@ -240,7 +252,7 @@ async def test_mixed_task(store, svc, monkeypatch, accounting_present, new_date,
         # Partial real binding remains stable on reimport, including its reservation.
         import_bulk(store, excel(old, other), gtd_book(gtd_row(other)))
         assert store.get(doc_id)['gtd_rows'] == checked['gtd_rows']
-        assert (await check_document(store, svc, doc_id))['can_complete']
+        assert not (await check_document(store, svc, doc_id))['can_complete']
 
 
 @pytest.mark.asyncio
@@ -296,7 +308,19 @@ async def test_real_accounting_completes_without_transition(store, svc, monkeypa
 
 
 async def finished_task(store, svc, monkeypatch):
-    doc_id = add_task(store)
+    values = row(good=495687, quantity=3050, gtin=TARGET)
+    doc_id = add_task(store, values=[values], accounting=gtd_book(gtd_row(values)))
+    original = svc.client.info
+
+    async def supplier(cises, token):
+        records = await original(cises, token)
+        for record in records:
+            record['cisInfo']['ownerInn'] = '9999999999'
+        return records
+
+    monkeypatch.setattr(svc.client, 'info', supplier)
+    settings = store.application_settings()
+    store.update_settings(settings['revision'], dict(settings['values'], owner_mismatch_until=''))
     dates(svc, monkeypatch)
     assert (await check_document(store, svc, doc_id))['can_complete']
     store.complete(doc_id)
@@ -390,7 +414,7 @@ async def test_pbpz5_refresh_preserves_scan_and_legacy_trs(store, svc, monkeypat
     old_gtin, actual = '04630750314414', '00400004233372'
     initial = row(good=495687, pn='0870-0102', quantity=500, gtin=old_gtin, number='PBPZ5')
     updated = row(good=495687, pn='0870-0102', quantity=500, gtin=actual, number='PBPZ5')
-    doc_id = import_bulk(store, excel(initial))['results'][0]['document_id']
+    doc_id = import_bulk(store, excel(initial), gtd_book(gtd_row(initial)))['results'][0]['document_id']
     store.add_scan(doc_id, scan_data(code('INTRODUCEDQ500xxxxxx').replace(GTIN, actual)),
                    document_gtin=old_gtin, pn_confirmed=True)
     before = store.get(doc_id)['scans'][0]
@@ -410,9 +434,9 @@ async def test_pbpz5_refresh_preserves_scan_and_legacy_trs(store, svc, monkeypat
     if historical:
         with monkeypatch.context() as patch:
             patch.setattr(store, '_repair_shipment_pn_targets', lambda *args, **kwargs: False)
-            import_bulk(store, excel(updated))
+            import_bulk(store, excel(updated), gtd_book(gtd_row(updated)))
     else:
-        import_bulk(store, excel(updated))
+        import_bulk(store, excel(updated), gtd_book(gtd_row(updated)))
     checked = await check_document(store, svc, doc_id)
     assert checked['can_complete'], checked['result']
     assert checked['result']['rows'][0]['actual'] == 500
@@ -443,7 +467,7 @@ async def test_refresh_rebind_requires_same_good_and_pn(store, svc, monkeypatch,
     import_bulk(store, excel(row(good=new_good, pn=new_pn, quantity=500, gtin=new_gtin)))
     dates(svc, monkeypatch)
     checked = await check_document(store, svc, doc_id)
-    assert checked['can_complete'] is allowed, checked['result']
+    assert not checked['can_complete'], checked['result']
     assert checked['scans'][0]['document_gtin'] == (new_gtin if allowed else old_gtin)
 
 

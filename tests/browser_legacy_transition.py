@@ -1,4 +1,4 @@
-"""Worker/admin render a nonblocking transition while accounting stays pending."""
+"""Worker/admin keep packing blocked while accounting stays pending."""
 import os
 from pathlib import Path
 import socket
@@ -11,7 +11,7 @@ import urllib.request
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
-MESSAGE = 'КМ введён в оборот до 01.12.2026. Применён переходный порядок. Можно паковать'
+MESSAGE = 'Ожидается бухгалтерская накладная с разбивкой по ГТД'
 
 with tempfile.TemporaryDirectory(prefix='legacy-browser-') as directory:
     folder = Path(directory)
@@ -65,10 +65,11 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.goto(base + '/warehouse?kind=shipment')
-            expect(page.locator('[data-doc="' + doc_id + '"]')).to_contain_text('Можно паковать', timeout=20000)
+            expect(page.locator('[data-doc="' + doc_id + '"]')).to_contain_text('Ожидает бух. накладной', timeout=20000)
             page.locator('[data-doc="' + doc_id + '"]').click()
             expect(page.locator('#check-state')).to_contain_text(MESSAGE)
             expect(page.locator('#scans')).to_contain_text('фактический владелец сохранён')
+            expect(page.locator('#complete')).to_be_hidden()
             assert context.request.post(base + '/api/admin/session', data={'key': 'legacy-browser'}).ok
             page.goto(base + '/admin?kind=shipment&doc=' + doc_id)
             expect(page.locator('#check-state')).to_contain_text(MESSAGE)
