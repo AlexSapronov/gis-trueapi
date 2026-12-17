@@ -111,7 +111,7 @@
     try { return await fn(); } catch (e) { message(e.message || 'Ошибка соединения', true,e.code); }
     finally {
       if(button){delete button.dataset.busy;button.removeAttribute('aria-busy');}
-      busy--; $('busy-state').hidden=!busy; maybeReload();
+      busy--; $('busy-state').hidden=!busy; if (mobile) syncMobileContext(); maybeReload();
     }
   }
   async function download(path, fallback, options) {
@@ -795,13 +795,14 @@
         }
       } else await list();
       $('connection').textContent = 'Подключено'; $('connection').dataset.state='online';flow?.render();
+      if (mobile) syncMobileContext(true);
     } catch (e) {
       if (e.status === 404 && current) {
         if (!admin) { input.disabled = true; $('check').disabled = true; $('complete').disabled = true; current.status = 'deleted'; $('report-issue').hidden=true; }
         else { current = null; dirty = false; history.replaceState(null, '', '/admin?kind=' + kind); showSection(); await list(); }
         if (!admin && $('doc-status')) $('doc-status').textContent = e.message;
         message(e.message, true);
-        $('connection').textContent = 'Документ недоступен'; $('connection').dataset.state='pending'; return;
+        $('connection').textContent = 'Документ недоступен'; $('connection').dataset.state='pending'; if (mobile) syncMobileContext(); return;
       }
       if(e.status===403 && admin){$('connection').textContent='Сессия завершена — войдите снова';$('connection').dataset.state='pending';}
       else {
@@ -809,6 +810,7 @@
           window.ScanScreen?.error('Не удалось обновить задание.', 'Проверьте Wi-Fi и очередь.', 'Нет связи');
         $('connection').textContent=mobile ? 'Нет связи' : 'Синхронизация недоступна: '+e.message;
         $('connection').dataset.state='offline';flow?.render();
+        if (mobile) syncMobileContext();
       }
     }
   }
@@ -842,10 +844,10 @@
       message('Не удалось сохранить скан в браузере. Освободите место или сообщите ответственному. Код оставлен в поле ввода.',true);
     }
   }
-  function syncMobileContext() {
+  function syncMobileContext(fresh = false) {
     if (!mobile) return;
     mobile.context(current ? {...current,mobile_instruction:$('scanner-state')?.textContent || '',mobile_progress:WarehouseGuide.summary(current)} : null, !!current && current.status==='active' && !input.disabled
-      && !busy && !selectingSplit && !document.querySelector('dialog[open]') && !current.scan_rejection);
+      && $('connection').dataset.state==='online' && !busy && !selectingSplit && !document.querySelector('dialog[open]') && !current.scan_rejection, fresh === true);
   }
   if (mobile) mobile.bind({
     refresh: async()=>{await refresh(true);syncMobileContext();},
