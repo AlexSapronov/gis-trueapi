@@ -213,6 +213,7 @@
   }
   function renderScans() {
     if (!current) return;
+    if (admin) $('delete-all-scans').disabled = !current.scans.length || current.status!=='active' || !!(current.split_locked || current.checking || current.deleted_at || current.archived_at || current.shipped_at);
     if (scanLabels?.renderHistory()) return;
     const details = new Map((current.result?.codes || []).map(c => [c.scan_id,c]));
     const query = $('scan-query').value.trim().toLowerCase(), errorsOnly = $('scan-errors-only').checked;
@@ -1025,7 +1026,17 @@
   $('document-filters').addEventListener('input',e=>{ if(e.target.type!=='search')return; clearTimeout(filterTimer); filterTimer=setTimeout(applyListFilters,300); });
   $('document-filters').addEventListener('reset',()=>{ if(loadingFilters)return; clearTimeout(filterTimer); setTimeout(applyListFilters,0); });
   $('hide-completed').onchange = renderLines; $('show-unmarked').onchange = renderLines;
-  if (admin) $('scan-history-mode').onchange=renderScans;
+  if (admin) {
+    $('scan-history-mode').onchange=renderScans;
+    $('delete-all-scans').onclick=()=>action(async()=>{
+      const target=current;
+      if(!target || $('delete-all-scans').disabled)return;
+      if(!confirm('Удалить все '+target.scans.length+' КМ из задания № '+target.number+'? История сохранится, потребуется повторная проверка. Локальная очередь ТСД не очищается.'))return;
+      const updated=await json(apiBase+'/documents/'+target.id+'/scans',{method:'DELETE',body:{version:target.version,revision:target.revision}});
+      if(current?.id===target.id){current=updated;scanLabels?.reset();render();message('Все сканы удалены: '+target.scans.length);}
+      await refresh();
+    });
+  }
   $('scan-query').oninput=renderScans; $('scan-errors-only').onchange=renderScans;
   $('check-errors').onclick = e => { if (e.target.closest('[data-show-errors]')) { $('scan-query').value = ''; $('scan-errors-only').checked = true; $('scan-details').open = true; renderScans(); $('scan-details').scrollIntoView({block:'nearest'}); } };
   $('lines').onclick=e=>{const b=e.target.closest('[data-product]');if(b){$('scan-query').value=b.dataset.product;$('scan-details').open=true;renderScans();}};

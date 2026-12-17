@@ -815,6 +815,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
     def delete_scan(self, document_id, scan_id):
         return self.scans.delete_scan(document_id, scan_id)
 
+    def delete_all_scans(self, document_id, version, revision):
+        return self.scans.delete_all_scans(document_id, version, revision)
+
     @staticmethod
     def _split_state(value):
         return {'creating':'ordering','ordering':'ordering','ready_to_rescan':'ready_to_rescan',
