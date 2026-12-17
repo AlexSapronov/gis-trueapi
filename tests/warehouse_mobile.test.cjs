@@ -43,3 +43,42 @@ test('APK JavaScript flush cannot independently transmit native queue',async()=>
   vm.runInContext(warehouse.slice(warehouse.indexOf('  async function flush()'),warehouse.indexOf('  function updateDuplicateActions()')),context);
   await context.flush();assert.equal(sent,0);
 });
+
+test('successful fresh poll re-arms native sender even for identical context',()=>{
+  const {mobile,sent}=native();
+  const doc={id:'task',version:1,revision:1};
+  mobile.context(doc,true);
+  mobile.context(doc,true);
+  mobile.context(doc,true,true);
+  assert.equal(sent.filter(m=>m.type==='context').length,2);
+  assert.equal(sent.at(-1).data.allowed,true);
+  mobile.context(doc,false);
+  mobile.context(doc,false,true);
+  assert.equal(sent.filter(m=>m.type==='context').length,3);
+  assert.equal(sent.at(-1).data.allowed,false);
+});
+test('fresh permitted poll restarts exhausted pending head once, preserving its id',()=>{
+  const {mobile,sent}=native();
+  const doc={id:'task',version:1,revision:1};
+  mobile.context(doc,true);
+  mobile.rows=[{id:'first',state:'pending',attempts:5},{id:'second',state:'pending',attempts:5}];
+  mobile.context(doc,true);
+  mobile.context(doc,false,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,0);
+  mobile.context(doc,true,true);
+  mobile.context(doc,true,true);
+  assert.deepEqual(sent.filter(m=>m.type==='retry').map(m=>m.data),[{id:'first'}]);
+  mobile.rows[0].state='saved';
+  mobile.context(doc,true,true);
+  assert.deepEqual(sent.filter(m=>m.type==='retry').map(m=>m.data),[{id:'first'},{id:'second'}]);
+});
+test('business action and split selection are not automatically retried',()=>{
+  const {mobile,sent}=native();
+  const doc={id:'task',version:1,revision:1};
+  mobile.context(doc,true);
+  mobile.rows=[{id:'first',state:'action',attempts:5},{id:'second',state:'pending',attempts:5}];
+  mobile.context(doc,true,true);
+  mobile.rows.shift();
+  mobile.context({...doc,split_selection:{id:'split'}},true,true);
+  assert.equal(sent.filter(m=>m.type==='retry').length,0);
+});
