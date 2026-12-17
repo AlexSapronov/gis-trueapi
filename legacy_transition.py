@@ -1,11 +1,11 @@
-"""Narrow accounting-row exception and transactional TRS outbox."""
+"""Transition owner verification and transactional TRS outbox; accounting is mandatory."""
 import json
 import re
 import time
 
 from gtd import introduced_before_transition
 
-MESSAGE = 'КМ введён в оборот до 01.12.2026. Применён переходный порядок. Можно паковать'
+MESSAGE = 'КМ введён в оборот до 01.12.2026. Переходный порядок не отменяет проверку бухгалтерской накладной и ГТД.'
 
 
 def transition_gtins(doc):

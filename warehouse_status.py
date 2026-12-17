@@ -70,7 +70,7 @@ def stage(document):
         return 'collecting'
     if document.get('gtd_required'):
         gtd = result.get('gtd') or {}
-        if document.get('gtd_state') != 'ready' and not gtd.get('legacy_transition'):
+        if document.get('gtd_state') != 'ready':
             return 'waiting_invoice'
         if gtd.get('split_required'):
             return 'split_required'
@@ -102,8 +102,21 @@ def receipt_stage(document):
 
 
 def attach_stage(document):
+    # A previously saved successful transition must not advertise packing
+    # after deployment of the stricter accounting requirement.
+    result = document.get('result') or {}
+    gtd = result.get('gtd') or {}
+    if document.get('gtd_required') and document.get('gtd_state') != 'ready':
+        if result.get('legacy_transition') or gtd.get('legacy_transition'):
+            result.update(ok=False, legacy_transition=False)
+            gtd.update(ok=False, legacy_transition=False, state=document.get('gtd_state') or 'pending',
+                       message=document.get('gtd_message') or 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.')
+            result['gtd'] = gtd
+            for code in result.get('codes', []):
+                code.pop('legacy_transition', None)
     document['legacy_transition'] = bool(document.get('check_current') and
-                                         (document.get('result') or {}).get('legacy_transition'))
+                                         (not document.get('gtd_required') or document.get('gtd_state') == 'ready') and
+                                         result.get('legacy_transition'))
     value = stage(document)
     document['warehouse_state'] = value
     document['warehouse_status'] = LABELS.get(value)
