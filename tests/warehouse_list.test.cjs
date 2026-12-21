@@ -48,7 +48,9 @@ test('empty results offer filter reset',()=>{
   assert.ok(!x.container.innerHTML.includes('wh-list-columns'));
 });
 test('warehouse stage labels are server-derived and badge styles retain the stage',()=>{
-  const line=source.split('\n').find(line=>line.trim().startsWith('const status = d =>'));
+  const line=source.slice(source.indexOf('const stageLabel ='),source.indexOf('function message('));
+  const blocked={kind:'shipment',warehouse_state:'packing_ready',warehouse_status:'Можно паковать',marking_policy:{warning:'Уточните у менеджера'}};
+  assert.equal(vm.runInNewContext(line+';status(doc)',{doc:blocked}),'Уточните действие с КМ');
   for(const [state,label] of [['waiting_invoice','Ожидает бух. накладной'],['split_required','Требуется разбивка кодов'],['packing_ready','Можно паковать']]) {
     const d={status:'active',kind:'shipment',warehouse_state:state,warehouse_status:label};
     assert.equal(vm.runInNewContext(line+';status(doc)',{doc:d}),label);
