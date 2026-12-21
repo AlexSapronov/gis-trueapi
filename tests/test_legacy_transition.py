@@ -197,6 +197,9 @@ async def test_external_owner_with_confirmed_pn_real_scenarios(store, svc, monke
     assert detail['owner_inn'] == '9999999999'
     assert checked['result']['rows'][0]['actual'] == quantity
     assert checked['result']['owner_mismatch_warnings'] == 0
+    from warehouse_excel import make_xlsx
+    assert not store.documents.page(summary=True)['documents'][0]['packing_allowed']
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[checked['recipient_inn'],'Передача КМ']]}),'buyers.xlsx')
     assert store.documents.page(summary=True)['documents'][0]['packing_allowed']
     store.complete(doc_id)
     assert store.get(doc_id)['scans'] == scans
