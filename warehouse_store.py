@@ -1013,6 +1013,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             if (d['kind']!='shipment' or d['warehouse_state']!='packing_ready'
                     or d['checking'] or d['shipped_at'] or d['archived_at']):
                 raise WarehouseError('Скрыть можно только накладную в статусе «Можно паковать»',409)
+            if not d['packing_allowed']:
+                raise WarehouseError(d['marking_policy']['warning'] or 'Уточните действие с КМ у менеджера.',
+                                     409, code='marking_action_required')
             from warehouse_reservations import require_document_available
             require_document_available(c,d)
             if not d['worker_hidden_at']:
@@ -1033,6 +1036,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             return
         if shipped and d['archived_at']:
             raise WarehouseError('Сначала верните накладную из архива.',409)
+        if shipped and d['warehouse_state'] == 'packing_ready' and not d['shipping_allowed']:
+            raise WarehouseError(d['marking_policy']['warning'] or 'Уточните действие с КМ у менеджера.',
+                                 409, code='marking_action_required')
         if shipped and not d['shipping_allowed']:
             raise WarehouseError('Отгрузка не готова: выполните актуальную проверку КМ через API без расхождений.',409,code='shipment_not_ready')
         from warehouse_reservations import require_document_available

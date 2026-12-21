@@ -131,6 +131,7 @@ async def test_shared_accounting_number_lists_each_ready_unshipped_task_across_i
     doc=store.get(doc2);upload=store.upd_create(doc,b'<XML/>')
     store.upd_finish(doc2,upload,b'filled','filled.xml',[],{})
     assert {row[1] for row in queue(store,first)}=={'TASK1','TASK2','TASK3'}
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     shipped=store.get(doc2)
     store.set_shipped(doc2,shipped['version'],shipped['revision'],True)
     # A partially shipped shared invoice cannot safely be regenerated as a whole.
@@ -164,6 +165,7 @@ async def test_download_endpoint_uses_current_database_state_and_requires_admin(
     response=client.get(url,headers={'X-Admin-Key':'test-admin'})
     assert response.status_code==200
     assert openpyxl.load_workbook(io.BytesIO(response.content)).worksheets[1].max_row==2
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     shipped=store.get(doc_id)
     store.set_shipped(doc_id,shipped['version'],shipped['revision'],True)
     response=client.get(url,headers={'X-Admin-Key':'test-admin'})
@@ -205,6 +207,7 @@ async def test_all_ready_tasks_are_repeated_in_any_report_until_marked_shipped(s
 
 @pytest.mark.asyncio
 async def test_warehouse_only_reimport_preserves_accounting_queue_and_handoff(store, svc):
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     report_id, doc_id = imported(store)
     doc = await finish(store, svc, doc_id)
     store.hide_packed_from_worker(doc_id, doc['version'], doc['revision'])
@@ -282,6 +285,7 @@ async def test_legacy_recipient_zero_only_with_exact_report_binding(store, svc, 
 @pytest.mark.asyncio
 async def test_accounting_import_removal_is_authoritative_even_after_warehouse_only_reloads(store, svc):
     from paper_withdrawal import accounting_links
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     old_report, doc_id = imported(store)
     doc = await finish(store, svc, doc_id)
     store.hide_packed_from_worker(doc_id, doc['version'], doc['revision'])

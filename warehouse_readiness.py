@@ -31,6 +31,7 @@ def readiness(document):
     allowed=bool(document.get('warehouse_state')=='packing_ready'
         and not document.get('deleted_at') and not document.get('archived_at')
         and not document.get('shipped_at'))
-    document['packing_allowed']=allowed
-    document['shipping_allowed']=bool(document['kind']=='shipment' and allowed)
+    action = (document.get('marking_policy') or {}).get('action')
+    document['packing_allowed'] = allowed and action in ('transfer', 'withdraw')
+    document['shipping_allowed'] = document['kind'] == 'shipment' and document['packing_allowed']
     return document

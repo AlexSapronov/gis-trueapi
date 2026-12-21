@@ -17,17 +17,25 @@ def buyer_policy(store):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('completed',[False,True])
 @pytest.mark.parametrize('customer',['unknown','clarify'])
-async def test_checked_mixed_shipment_can_pack_and_ship_without_extra_confirmation(store,svc,completed,customer):
+async def test_checked_mixed_shipment_needs_policy_for_handoff_and_shipping(store,svc,completed,customer):
     if customer=='clarify':
         store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Уточнить']]}),'buyers.xlsx')
     doc=document(store,rows=[['PN-1',GTIN,100],['BOLT','',2]])
     add(store,doc)
     current=await check_document(store,svc,doc['id'])
     if completed:current=store.complete(doc['id'])
-    assert current['packing_allowed'] and current['shipping_allowed']
+    assert not current['packing_allowed'] and not current['shipping_allowed']
     assert current['marking_policy']['action']=='clarify'
     assert current['warehouse_status']=='Можно паковать'
-    store.hide_packed_from_worker(doc['id'],current['version'],current['revision'])
+    with pytest.raises(WarehouseError,match='Уточните у менеджера'):
+        store.hide_packed_from_worker(doc['id'],current['version'],current['revision'])
+    assert store.get(doc['id'])['warehouse_visible']
+    with pytest.raises(WarehouseError,match='Уточните у менеджера'):
+        store.set_shipped(doc['id'],current['version'],current['revision'],True)
+    with pytest.raises(WarehouseError,match='Уточните у менеджера'):
+        store.set_shipped_many([dict(document_id=doc['id'],version=current['version'],revision=current['revision'])])
+    assert not store.get(doc['id'])['shipped_at']
+    buyer_policy(store)
     ready=store.get(doc['id'])
     assert store.set_shipped(doc['id'],ready['version'],ready['revision'],True)['shipped_at']
 
@@ -112,6 +120,7 @@ async def test_failed_recheck_does_not_reauthorize_previous_success(store,svc):
 
 @pytest.mark.asyncio
 async def test_stale_marking_check_still_blocks_mixed_shipment(store,svc):
+    buyer_policy(store)
     doc=document(store,rows=[['PN-1',GTIN,100],['BOLT','',2]])
     add(store,doc);await check_document(store,svc,doc['id'])
     current=store.complete(doc['id'])
@@ -124,6 +133,7 @@ async def test_stale_marking_check_still_blocks_mixed_shipment(store,svc):
 
 @pytest.mark.asyncio
 async def test_legacy_unmarked_confirmation_is_ignored(store,svc):
+    buyer_policy(store)
     doc=document(store,rows=[['PN-1',GTIN,100],['BOLT','',2]])
     add(store,doc);await check_document(store,svc,doc['id'])
     with store.connection(True) as c:

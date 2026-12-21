@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory(prefix='warehouse-flow-') as directory:
 sys.path.insert(0,'tests')
 import main
 from test_warehouse import document,code
+from warehouse_excel import make_xlsx
+main.warehouse.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
 main.svc.tokens.set('0000000001','mock')
 config=main.warehouse.application_settings()
 main.warehouse.update_settings(config['revision'],{**config['values'],'report_issues':False,'return_to_warehouse':False})

@@ -35,7 +35,9 @@
   const apiBase = admin ? '/api/admin/warehouse' : '/api/warehouse';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const stamp = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
-  const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.receipt_status || d.warehouse_status || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
+  const stageLabel = d => d.warehouse_state === 'packing_ready' && d.marking_policy?.warning
+    ? 'Уточните действие с КМ' : d.warehouse_status;
+  const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.receipt_status || stageLabel(d) || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
   function message(s, error = false, code = '') {
     clearTimeout(noticeTimer);
     const target = !admin && current ? $('scan-feedback') : $('notice');
@@ -595,12 +597,13 @@
     $('receipt-scanning-panel').hidden=d.kind!=='receipt'||d.status!=='active'||!!d.deleted_at||!!d.archived_at||!!d.shipped_at;
     $('receipt-requires-scanning').checked=!!d.receipt_requires_scanning;
     $('receipt-requires-scanning').disabled=receiptScanningBusy||!!d.checking||!!d.scan_rejection;
+    const awaitingPolicy = !d.shipped_at && d.warehouse_state==='packing_ready' && !d.packing_allowed && d.marking_policy?.warning;
     if(!admin) $('hide-packed-document').hidden=d.warehouse_state!=='packing_ready' || !!d.worker_hidden_at || !!d.checking;
     if(!admin) {
       $('hide-packed-document').disabled=!d.packing_allowed;
-      $('hide-packed-document').title=$('hide-packed-document').disabled ? 'Дождитесь успешной проверки КМ' : '';
+      $('hide-packed-document').title=$('hide-packed-document').disabled ? (awaitingPolicy || 'Дождитесь успешной проверки КМ') : '';
     }
-    if(!admin) { $('warehouse-stage').textContent=d.receipt_status || d.warehouse_status || ''; $('warehouse-stage').dataset.status=d.receipt_state || d.warehouse_state || ''; $('warehouse-stage').hidden=!(d.receipt_status || d.warehouse_status); }
+    if(!admin) { $('warehouse-stage').textContent=d.receipt_status || stageLabel(d) || ''; $('warehouse-stage').dataset.status=d.receipt_state || d.warehouse_state || ''; $('warehouse-stage').hidden=!(d.receipt_status || d.warehouse_status); }
     if(!admin && d.status==='completed' && $('complete-dialog').open) $('complete-dialog').close();
     $('doc-title').textContent = (d.kind === 'shipment' ? 'Отгрузка' : 'Приёмка') + ' № ' + d.number + (admin ? ' от ' + d.date : '');
     $('doc-parties').textContent = `${d.org_name} · ИНН ${d.org_inn}` + (d.recipient_name || d.recipient_inn ? ` → ${d.recipient_name || 'Получатель'}` : '') + (d.recipient_inn ? ` · ИНН ${d.recipient_inn}` : '');
@@ -649,7 +652,7 @@
           return '<p>Отложите выбранную упаковку отдельно. Распределите товар по количеству на новых этикетках, наклейте их и отсканируйте каждую часть и остаток.</p><ul>'+split.expected_codes.map(item=>'<li>'+esc(item.role==='source' ? 'Остаток исходной упаковки' : 'Новая упаковка')+': '+esc(item.quantity)+' шт.</li>').join('')+'</ul><p><a class="btn primary" href="/api/warehouse/documents/' + esc(d.id) + '/splits/' + esc(split.id) + '/labels.pdf">Напечатать КМ</a></p>';
         }).join('');
         const gtdMessage = d.kind === 'shipment' && d.gtd_required
-          ? '<p class="wh-split-gtd">' + esc(codeErrorState || (activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'))) + '</p>' : '';
+          ? '<p class="wh-split-gtd">' + esc(awaitingPolicy || codeErrorState || (activeSplits.length ? state : (gtd?.message || d.gtd_message || 'Ожидается бухгалтерская накладная с разбивкой по ГТД. Груз пока не упаковывать.'))) + '</p>' : '';
         splitPanel.innerHTML = gtdMessage + splitCards;
         splitPanel.hidden = !gtdMessage && !splitCards;
       }
@@ -679,9 +682,10 @@
     if(!admin && d.warehouse_state==='collecting' && d.check_current) state='Продолжайте сканирование КМ.';
     if(!admin && d.warehouse_state==='needs_check' && !(result?.codes.some(code=>code.errors.length))) state='Отгрузка требует проверки. Обратитесь к ответственному.';
     if(!admin && verificationPending && !d.checking) state='Проверка ЧЗ временно недоступна. КМ сохранены. Повторите проверку после восстановления доступа.';
+    if(awaitingPolicy) state = awaitingPolicy;
     $('check-state').textContent = state;
     $('check-state').className = 'wh-check-state ' + (!d.check_current || d.checking || incompleteReceipt || (result?.ok && ownerWarnings) ? 'wh-stale' : result?.ok ? 'wh-good' : 'wh-bad');
-    if(!admin && (verificationPending || ['collecting','checking','waiting_invoice','split_required','waiting_codes','rescan_codes'].includes(d.warehouse_state))) $('check-state').className='wh-check-state wh-stale';
+    if(!admin && (awaitingPolicy || verificationPending || ['collecting','checking','waiting_invoice','split_required','waiting_codes','rescan_codes'].includes(d.warehouse_state))) $('check-state').className='wh-check-state wh-stale';
     $('warehouse-replies').innerHTML=(workflow.returns ? d.warehouse_replies || [] : []).map(r=>`<section class="wh-reply"><span class="wh-eyebrow">Ответственный ответил · ${esc(stamp(r.created_at))}</span><h3>${admin?'Ответ передан на склад':'Можно продолжать работу'}</h3><p>${esc(r.message)}</p>${admin?'<small>Ожидает ознакомления склада</small>':`<button class="btn primary" data-ack-return="${esc(r.id)}">${d.status==='active'?'Продолжить работу':'Ответ прочитан'}</button>`}</section>`).join('');
     $('issue-state').textContent = !workflow.reports ? '' : d.open_issues ? '⚠ Сообщено ответственному · открытых обращений: ' + d.open_issues : (d.issue_count ? 'Обращения разобраны' : '');
     $('actual-label').textContent = d.kind === 'shipment' ? 'Собрано' : 'Принято';

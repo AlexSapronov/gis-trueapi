@@ -1,4 +1,4 @@
-"""Checked marking permits mixed dispatch without counts or customer policy."""
+"""Checked marking permits mixed dispatch with an agreed customer policy."""
 import json
 import os
 from pathlib import Path
@@ -27,6 +27,7 @@ sys.path.insert(0,'tests')
 import main
 from test_warehouse import document,GTIN
 from warehouse_excel import make_xlsx
+main.warehouse.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
 main.svc.tokens.set('0000000001','mock')
 # Exercise PN mapping independently from the strict-owner rejection policy.
 main.svc.client.our_gtin='04630750320507'
@@ -82,7 +83,7 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             admin.locator('#mark-shipped').click()
             expect(admin.locator('#document-list')).to_be_visible()
             saved=context.request.get(base+'/api/admin/warehouse/documents/'+key).json()
-            assert saved['shipped_at'] and saved['result']['ok'] and saved['marking_policy']['action']=='clarify'
+            assert saved['shipped_at'] and saved['result']['ok'] and saved['marking_policy']['action']=='transfer'
             assert saved['scans'][0]['confirmed_pn']=='PART'
             admin.goto(base+'/admin?kind=shipment&doc='+ids['override'])
             expect(admin.locator('#mark-shipped')).to_be_disabled()
