@@ -569,6 +569,44 @@ class ImportPlan:
         return dict(state='invalid', rows=[], message=message, reason=reason), []
 
 
+def _single_xml_reference(doc, item, bindings, closed, root, number):
+    """Allow a numeric 1C export only for one unambiguous dated binding."""
+    import re
+    from datetime import date
+    from upd_xml import parties
+
+    links = item.get('accounting_links') or []
+    refs = {link.get('number') for link in links}
+    if len(refs) != 1 or number in refs or not re.fullmatch('[0-9]+', number):
+        return number
+
+    def equivalent(value):
+        match = re.fullmatch('[А-ЯЁA-Z]?([0-9]+)', value or '')
+        return bool(match and match[1].lstrip('0') == number.lstrip('0'))
+
+    ref = next(iter(refs))
+    pair = (doc['org_inn'], doc['recipient_inn'])
+    if not equivalent(ref) or not number.strip('0') or parties(root) != pair:
+        return number
+    if any(item.get(k) != doc.get(k) for k in ('number', 'invoice_id', 'org_inn', 'recipient_inn')):
+        return number
+    stamp = root.find('Документ/СвСчФакт').get('ДатаДок')
+    for link in links:
+        try:
+            expected = date.fromisoformat(link.get('document_date') or '').strftime('%d.%m.%Y')
+        except (ValueError, TypeError):
+            return number
+        if expected != stamp or (link.get('from_inn'), link.get('to_inn')) != pair:
+            return number
+    if any((a, b) == pair and equivalent(n) for a, b, n in closed):
+        return number
+    for other, binding in bindings.items():
+        if other != doc['id'] and (binding.get('org_inn'), binding.get('recipient_inn')) == pair:
+            if any(equivalent(n) for n in numbers(binding)):
+                return number
+    return ref
+
+
 def check_single_xml(store, doc, content):
     from warehouse_store import WarehouseError
     from shipment_report import latest_accounting_items
@@ -576,7 +614,8 @@ def check_single_xml(store, doc, content):
 
     if doc.get('shipped_at') or doc.get('archived_at') or doc.get('deleted_at'):
         raise WarehouseError('Отгрузка уже закрыта или архивирована', 409)
-    number = parse_xml(content).find('Документ/СвСчФакт').get('НомерДок', '').strip()
+    root = parse_xml(content)
+    number = root.find('Документ/СвСчФакт').get('НомерДок', '').strip()
     with store.connection() as db:
         bindings = latest_accounting_items(db)
         item = bindings.get(doc['id'], {})
@@ -587,8 +626,10 @@ def check_single_xml(store, doc, content):
             for other, v in bindings.items()
         ):
             raise WarehouseError('УПД связан с другим заданием. Используйте пакетное заполнение.', 409)
-        if (doc['org_inn'], doc['recipient_inn'], number) in closed_numbers(db):
+        closed = closed_numbers(db)
+        if (doc['org_inn'], doc['recipient_inn'], number) in closed:
             raise WarehouseError('Этот номер УПД уже связан с отгруженным заданием', 409)
+        number = _single_xml_reference(doc, item, bindings, closed, root, number)
         if item.get('accounting_links') and {x.get('number') for x in item['accounting_links']} != {
             number
         }:
