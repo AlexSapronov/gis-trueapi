@@ -9,6 +9,7 @@ from admin_auth import authorized
 from buildinfo import get_build_id
 from config import settings
 from intercompany_report import build_report, export_report, export_uploaded_report
+from intercompany_xml import build_archive
 from warehouse_excel import MAX_FILE_SIZE
 from organizations import registry
 from warehouse_status import MOSCOW
@@ -65,8 +66,18 @@ def install_intercompany_report(app, store_getter, templates):
         suffix = '_НЕПОЛНЫЙ' if incomplete else ''
         return attachment(data, f'Межфирменные продажи{suffix}.xlsx')
 
-    def attachment(data, name):
+    @app.post('/api/admin/intercompany-xml.zip')
+    def xml_batch(request: Request, file: UploadFile, xml_files: list[UploadFile]):
+        if not authorized(request, settings.admin_key):
+            raise HTTPException(403, 'Доступ запрещён')
+        try:
+            data = build_archive(file.file.read(MAX_FILE_SIZE + 1), xml_files)
+        except WarehouseError as exc:
+            raise HTTPException(exc.status, exc.message) from exc
+        return attachment(data, 'Межфирменные_УПД.zip', 'application/zip')
+
+    def attachment(data, name, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'):
         return Response(data,
-            media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            media_type=media_type,
             headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name),
                      'Cache-Control': 'no-store'})
