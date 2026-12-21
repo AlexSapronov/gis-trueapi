@@ -29,7 +29,9 @@ with tempfile.TemporaryDirectory(prefix='upd-batch-browser-') as directory:
 from pathlib import Path
 sys.path.insert(0,'tests')
 import main,uvicorn
-from test_upd_batch import completed,link,ORG,DT1
+from test_upd_batch import completed,link,ORG,DT1,BUYER
+from warehouse_excel import make_xlsx
+main.warehouse.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,'Передача КМ']]}),'buyers.xlsx')
 from models import Organization
 from organizations import registry
 registry._orgs[ORG]=Organization(inn=ORG,name='Продавец')
