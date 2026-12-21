@@ -1,11 +1,12 @@
 """Fill intercompany UPDs from accounting TRS rows without warehouse state."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime
 from io import BytesIO
 import re
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import openpyxl
+from lxml import etree as E
 
 from datamatrix import gtin_checksum_valid
 from upd_xml import MAX_XML_SIZE, enrich_xml, parse_xml, parties, pn_of, withdrawal_nodes
@@ -157,6 +158,11 @@ def fill(content, root, source):
 
 
 def build_archive(xlsx, files):
+    return build_archive_with_counts(xlsx, files)[0]
+
+
+def build_archive_with_counts(xlsx, files):
+    added = expected = 0
     if not 1 <= len(files) <= 100:
         raise WarehouseError('Выберите от 1 до 100 XML')
     invoices = accounting(xlsx)
@@ -179,9 +185,16 @@ def build_archive(xlsx, files):
                 data, name, _ = fill(content, root, invoices[key])
                 if any(c in name for c in '/\\:'):
                     raise WarehouseError('Недопустимый ИдФайл')
+                # Reconcile each document separately. The same KI can travel through several sales.
+                target = Counter(str(v['TRS']).strip() for _, v in invoices[key])
+                actual = Counter(node.text for node in E.fromstring(data).iter('КИЗ'))
+                if actual != target:
+                    raise WarehouseError(f'Накладная {key[0]}: коды в готовом XML не совпадают с TRS')
                 archive.writestr(name, data)
+                added += sum(actual.values())
+                expected += sum(target.values())
             except WarehouseError as exc:
                 errors.append(f'{upload.filename}: {exc.message}')
     if errors:
         raise WarehouseError('Пакет не сформирован.\n' + '\n'.join(errors))
-    return output.getvalue()
+    return output.getvalue(), added, expected
