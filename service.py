@@ -21,7 +21,7 @@ from typing import Any, Optional
 import httpx
 
 from config import settings
-from datamatrix import parse, strip_ai30
+from datamatrix import pack_quantity, parse, strip_ai30
 from gtd import interpret_gtd_record
 from mockclient import MockTrueApiClient
 from models import (
@@ -240,7 +240,7 @@ class Service:
             or ci.get("generalPackageType")
             or ci.get("packageType")
         )
-        result.quantity_in_pack = ci.get("quantityInPack")
+        result.quantity_in_pack = pack_quantity(ci) if ci else None
         result.raw_api = ci
 
         # business policy layer: интерпретация фактического статуса ЧЗ.
@@ -360,9 +360,7 @@ class Service:
                         if details.get('gtin') != cis[2:16]:
                             raise ValueError('GTIN в ответе ЧЗ не совпадает с КИ')
                         result['status'] = details.get('status')
-                        qty = details.get('quantityInPack')
-                        if qty is None:
-                            raise ValueError('quantityInPack не указан в ЧЗ')
+                        qty = pack_quantity(details)
                         if isinstance(qty, bool) or not str(qty).isascii() or not str(qty).isdigit() or not 0 < int(qty) <= 2147483647:
                             raise ValueError('Некорректное quantityInPack в ЧЗ')
                         result['quantity_in_pack'] = int(qty)
@@ -422,7 +420,7 @@ class Service:
                 row["packageType"] = package
             if isinstance(info.get("productGroup"), str) and info["productGroup"]:
                 row["product_group"] = info["productGroup"]
-            quantity = str(info.get("quantityInPack"))
+            quantity = str(pack_quantity(info)) if info else ""
             if re.fullmatch(r"[0-9]{1,10}", quantity) and 0 < int(quantity) <= 2147483647:
                 row["quantityInPack"] = int(quantity)
             missing = [field for field in ("quantityInPack", "status") if field not in row]
@@ -844,11 +842,12 @@ class Service:
                         if cises:
                             records = await self.client.info(cises, token)
                             for rec in records:
-                                if rec.get("errorMessage"):
+                                if rec.get("errorMessage") or rec.get("errorCode"):
                                     continue
                                 ci = rec.get("cisInfo") or {}
                                 try:
-                                    qty_sum += int(ci.get("quantityInPack") or 0)
+                                    if ci:
+                                        qty_sum += int(pack_quantity(ci))
                                 except (TypeError, ValueError):
                                     pass
                     out["statuses"][st] = {

@@ -98,15 +98,16 @@ class _NoQuantityClient(MockTrueApiClient):
 
 
 @pytest.mark.asyncio
-async def test_scan_quantity_absent_yields_none_not_zero(tmp_path):
-    """Отсутствующее quantityInPack => quantity_in_pack = None (не 0)."""
+async def test_scan_quantity_absent_counts_one(tmp_path):
+    """КМ без количества в ЧЗ учитывается как одна штука."""
     store = FileTokenStore(tmp_path / "t.json")
     store.set("0000000001", "mock-token")
     svc_local = Service(_NoQuantityClient(), store)
     r = await svc_local.scan(f"01{VALID_GTIN}21NOQTY00")
-    assert r.quantity_in_pack is None
+    assert r.quantity_in_pack == 1
+    assert "quantityInPack" not in r.raw_api
     d = r.as_dict()
-    assert d["quantity_in_pack"] is None
+    assert d["quantity_in_pack"] == 1
 
 
 @pytest.mark.asyncio

@@ -246,7 +246,7 @@ def test_alternative_token_can_resolve_owner(store, svc):
 
 
 @pytest.mark.parametrize('value', [None, 0, -1, 1.5, 'wrong', True])
-def test_unknown_or_invalid_quantity_blocks(store, svc, value):
+def test_missing_quantity_counts_one_and_invalid_quantity_blocks(store, svc, value):
     d = document(store)
     add(store, d)
     original = svc.client.info
@@ -257,7 +257,7 @@ def test_unknown_or_invalid_quantity_blocks(store, svc, value):
         return records
     svc.client.info = info
     checked = asyncio.run(check_document(store, svc, d['id']))
-    assert not checked['can_complete'] and checked['result']['rows'][0]['actual'] == 0
+    assert not checked['can_complete'] and checked['result']['rows'][0]['actual'] == (1 if value is None else 0)
 
 
 @pytest.mark.parametrize('quantities,expected,ok', [([100,200],300,True), ([100],300,False), ([100,200],100,False)])
