@@ -87,7 +87,7 @@ def test_xml_returns_complete_fields_in_input_order_including_duplicates(integra
     assert service.client.info_calls == [[CIS, OTHER, NOT_FOUND]]
     root = ET.fromstring(response.content)
     assert [row.get("index") for row in root] == ["1", "2", "3", "4", "5"]
-    assert [row.findtext("resultCode") for row in root] == ["OK", "PARTIAL", "OK", "INVALID_CIS", "NOT_FOUND"]
+    assert [row.findtext("resultCode") for row in root] == ["OK", "OK", "OK", "INVALID_CIS", "NOT_FOUND"]
     fields = {field.tag: field.text for field in root[0]}
     assert fields == {"Cis": CIS, "GTIN": GTIN, "quantityInPack": "6000", "declarationRegNumber": DT,
                       "declarationDate": "2026-10-06", "status": "INTRODUCED", "tnVedEaes": "8536699008",
@@ -95,8 +95,7 @@ def test_xml_returns_complete_fields_in_input_order_including_duplicates(integra
                       "product_group": "radio", "producerInn": "0123456789", "producerName": "Производитель",
                       "ownerInn": ORG, "ownerName": "ООО Владелец", "statusEx": "EMPTY", "PN": "PN-1",
                       "resultCode": "OK"}
-    assert root[1].find("quantityInPack") is None
-    assert root[1].findtext("message") == "ЧЗ не вернул корректные поля: quantityInPack"
+    assert root[1].findtext("quantityInPack") == "1"
     assert root[1].findtext("declarationDate") == "2026-10-07"
 
 

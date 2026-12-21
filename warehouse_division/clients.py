@@ -4,6 +4,7 @@ import json
 import re
 from uuid import uuid4
 import httpx
+from datamatrix import pack_quantity
 from .codes import parse
 
 
@@ -224,7 +225,7 @@ class Gateway:
                 raise ValueError('Разделять можно только исходный КМ со статусом «В обороте»')
             if ci.get('requestedCis', ci.get('cis')) != code.cis:
                 raise ValueError('ЧЗ вернул сведения о другом КМ')
-            quantity = ci.get('quantityInPack')
+            quantity = pack_quantity(ci)
             if isinstance(quantity, str) and quantity.isascii() and quantity.isdigit():
                 quantity = int(quantity)
             if type(quantity) is not int or not 1 <= quantity <= 99999999:

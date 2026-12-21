@@ -79,13 +79,21 @@ async def test_report_uses_api_quantity_not_ai30_and_deduplicates(service, tmp_p
     assert service.client.calls == [('info', [CIS, OTHER]), ('short', [CIS, OTHER])]
 
 
-@pytest.mark.parametrize('qty', [None, 0, -1, True, 'bad'])
-async def test_missing_or_invalid_quantity_is_blank_but_gtd_survives(service, qty):
+@pytest.mark.parametrize('qty', [0, -1, True, 'bad'])
+async def test_invalid_quantity_is_blank_but_gtd_survives(service, qty):
     service.client.quantity = qty
     result = (await service.lookup_km_report_batch([CIS], ORG))[CIS]
     assert result['quantity_in_pack'] is None
     assert result['declaration_number'] == DT
     assert 'quantityInPack' in result['message']
+
+
+@pytest.mark.parametrize('qty', [None, ''])
+async def test_missing_quantity_counts_one(service, qty):
+    service.client.quantity = qty
+    result = (await service.lookup_km_report_batch([CIS], ORG))[CIS]
+    assert result['quantity_in_pack'] == 1
+    assert result['declaration_number'] == DT
 
 
 async def test_missing_gtd_does_not_erase_quantity(service):

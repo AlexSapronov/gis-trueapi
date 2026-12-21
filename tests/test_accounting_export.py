@@ -122,7 +122,7 @@ async def test_recent_scans_exclude_removed_codes_keep_completed_hidden_docs_and
         c.execute("UPDATE warehouse_documents SET status='completed',shipped_at=?,worker_hidden_at=?", (NOW.isoformat(), NOW.isoformat()))
     svc.client = Api()
     inventory, scans, warnings = await collect(store, svc, [ORG], [28], inventory_client=Owned(), now=NOW)
-    assert scans == [dict(Code=ki('same'), QuantityInPack=20, InvoiceId='8378056')]
+    assert scans == [dict(Code=ki('same'), QuantityInPack=1, InvoiceId='8378056')]
     assert len(inventory) == 3  # file one is not restricted to the three-day window
 
 

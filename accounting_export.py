@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 
 from accounting_trueapi import ExportError, InventoryClient
-from datamatrix import canonical_full, parse
+from datamatrix import pack_quantity, canonical_full, parse
 from gtd import interpret_gtd_record
 from service import _pair_info_records, _info_record_gtin_matches
 from models import ErrorCategory
@@ -293,7 +293,7 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
                     raise ExportError('В ответе ЧЗ отсутствует статус или некорректен GTIN КМ ' + code)
                 if info['status'] == 'INTRODUCED' and info.get('quantityInPack') not in (None, '') and not positive(info['quantityInPack']):
                     raise ExportError('ЧЗ вернул некорректное количество для КМ ' + code)
-                infos[code] = info
+                infos[code] = {**info, 'quantityInPack': pack_quantity(info)}
             missing_dt = [code for code in batch if infos[code]['status'] != 'NOT_FOUND' and not declaration(infos[code])]
             if missing_dt:
                 short = _pair_info_records(await api(inn, lambda token: service.client.short_info(missing_dt, token)), missing_dt, short=True)

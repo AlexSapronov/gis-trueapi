@@ -17,7 +17,7 @@ import time
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from datamatrix import parse
+from datamatrix import pack_quantity, parse
 from warehouse_store import WarehouseError, now
 from warehouse_status import stage
 from warehouse_gtd import parse_gtd_file
@@ -615,7 +615,7 @@ class PaperWithdrawals:
                 raise WarehouseError('ЧЗ не подтвердил сведения по одному из КМ',409)
             if row.get('status') != 'INTRODUCED':
                 raise WarehouseError('Не все КМ сейчас в статусе INTRODUCED. Выполните проверку накладной.',409)
-            value = row.get('quantityInPack')
+            value = pack_quantity(row)
             try: valid_quantity = value is not None and not isinstance(value,bool) and Decimal(str(value)) == item['quantity']
             except Exception: valid_quantity = False
             if not valid_quantity:

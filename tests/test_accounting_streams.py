@@ -573,11 +573,11 @@ async def test_full_audit_external_receipt_before_and_after_edo(store, svc):
     assert inventory[0]['Code'] == accepted
     assert inventory[0]['QuantityInPack'] == 12
     assert inventory[0]['DeclarationNumber'] == 'FRESH-GTD'
-    # A missing fresh quantity cannot silently overwrite the full accounting inventory.
+    # A successful unit response overrides the historical scan of 99.
     del api.infos[accepted]['quantityInPack']
-    with pytest.raises(ExportError, match='актуальное количество'):
-        await module.collect(store, svc, [ORG], [28],
-            inventory_client=Owned(), now=NOW, strict_external_receipts=True)
+    inventory, _, _ = await module.collect(store, svc, [ORG], [28],
+        inventory_client=Owned(), now=NOW, strict_external_receipts=True)
+    assert inventory[0]['QuantityInPack'] == 1
     # EDI transfer: one code, not two copies from scan history and owned inventory.
     api.infos[accepted].update(ownerInn=ORG, quantityInPack=10)
     inventory, _, _ = await module.collect(store, svc, [ORG], [28],

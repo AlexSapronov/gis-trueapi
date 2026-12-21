@@ -111,6 +111,15 @@ def radio_label_payload(full: str) -> str:
     raise ValueError('Нужен полный КМ радиоэлектроники с криптохвостом 91/92 или 93')
 
 
+def pack_quantity(info: dict):
+    """Use one unit for a missing quantity in a successful cisInfo response.
+
+    Keep explicit invalid values for the caller's validation and leave raw API data intact.
+    """
+    value = info.get("quantityInPack")
+    return 1 if value is None or value == "" else value
+
+
 def strip_ai30(full: str) -> str:
     """Remove an optional *trailing* AI 30 without altering crypto contents.
 

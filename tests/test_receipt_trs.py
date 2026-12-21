@@ -121,7 +121,7 @@ async def test_failed_codes_are_reported_and_retryable(tmp_path, store, svc, mon
         records = await original(cises, token)
         for record in records:
             if failure == 'status': record['cisInfo']['status'] = 'WRITTEN_OFF'
-            if failure == 'quantity': record['cisInfo']['quantityInPack'] = None
+            if failure == 'quantity': record['cisInfo']['quantityInPack'] = 0
             if failure == 'gtin': record['cisInfo']['gtin'] = GTIN
         return records
     monkeypatch.setattr(svc.client, 'info', changed)
