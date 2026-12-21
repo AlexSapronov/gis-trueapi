@@ -15,6 +15,17 @@
 <main class="wh-main"><div class="admin-layout">
 {% include '_admin_nav.html' %}
 <div class="admin-content"><section class="wh-card">
+<h2>Заполнение XML по кодам из TRS</h2>
+<p>Выберите выгрузку бухгалтерии и неподписанные УПД 5.03. Номер, дата и ИНН обеих сторон должны совпадать.
+В каждой строке с TRS укажите один КМ и количество штук в упаковке (Amount). Позиции без кодов останутся без маркировки.</p>
+<form id="intercompany-xml" action="/api/admin/intercompany-xml.zip" method="post" enctype="multipart/form-data">
+<p><label>1. Бухгалтерские накладные с TRS (до 10 МБ) <input type="file" name="file" accept=".xlsx" required></label></p>
+<p><label>2. XML УПД (до 100 файлов, до 10 МБ каждый, всего до 50 МБ) <input type="file" name="xml_files" accept=".xml" multiple required></label></p>
+<button class="btn primary" type="submit" disabled>Заполнить XML и скачать ZIP</button>
+</form>
+<p id="xml-error" class="wh-bad" role="alert" style="white-space: pre-line" hidden></p>
+<p>Если в пакете есть ошибки, исправьте их и загрузите файлы повторно. Складские задания не изменяются.</p>
+</section><section class="wh-card">
 <h2>Сводная по двум файлам</h2>
 <p>Загрузите выгрузки за один и тот же период. Задания на сканирование не создаются. Отметка «Отгружено» не требуется.</p>
 <form id="report-upload" action="/api/admin/intercompany-report.xlsx" method="post" enctype="multipart/form-data">
