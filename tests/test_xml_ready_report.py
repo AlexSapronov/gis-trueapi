@@ -205,6 +205,7 @@ async def test_all_ready_tasks_are_repeated_in_any_report_until_marked_shipped(s
 
 @pytest.mark.asyncio
 async def test_warehouse_only_reimport_preserves_accounting_queue_and_handoff(store, svc):
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     report_id, doc_id = imported(store)
     doc = await finish(store, svc, doc_id)
     store.hide_packed_from_worker(doc_id, doc['version'], doc['revision'])
@@ -282,6 +283,7 @@ async def test_legacy_recipient_zero_only_with_exact_report_binding(store, svc, 
 @pytest.mark.asyncio
 async def test_accounting_import_removal_is_authoritative_even_after_warehouse_only_reloads(store, svc):
     from paper_withdrawal import accounting_links
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     old_report, doc_id = imported(store)
     doc = await finish(store, svc, doc_id)
     store.hide_packed_from_worker(doc_id, doc['version'], doc['revision'])

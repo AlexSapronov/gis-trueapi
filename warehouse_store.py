@@ -1013,6 +1013,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             if (d['kind']!='shipment' or d['warehouse_state']!='packing_ready'
                     or d['checking'] or d['shipped_at'] or d['archived_at']):
                 raise WarehouseError('Скрыть можно только накладную в статусе «Можно паковать»',409)
+            if not d['packing_allowed']:
+                raise WarehouseError(d['marking_policy']['warning'] or 'Уточните действие с КМ у менеджера.',
+                                     409, code='marking_action_required')
             from warehouse_reservations import require_document_available
             require_document_available(c,d)
             if not d['worker_hidden_at']:

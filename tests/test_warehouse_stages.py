@@ -266,14 +266,24 @@ def test_worker_cannot_hide_unready_invoice_or_receipt(store,svc):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('action',[None,'Уточнить','Передача КМ','Вывод из оборота'])
-async def test_packing_handoff_does_not_require_customer_scenario(store,svc,monkeypatch,action):
+async def test_packing_handoff_requires_customer_scenario(store,svc,monkeypatch,action):
     if action:choose_action(store,action=action)
     doc=document(store);store.add_scan(doc['id'],scan_data(code()))
     await coordinator(store,svc).process(doc['id'])
     ready=store.get(doc['id'])
     monkeypatch.setattr(main,'warehouse',store)
     client=TestClient(main.app);path='/api/warehouse/documents/'+doc['id']+'/hide-packed'
-    assert client.post(path,json={'version':ready['version'],'revision':ready['revision']}).status_code==200
+    body={'version':ready['version'],'revision':ready['revision']}
+    if action in (None,'Уточнить'):
+        assert not ready['packing_allowed']
+        response=client.post(path,json=body)
+        assert response.status_code==409 and response.json()['code']=='marking_action_required'
+        blocked=store.get(doc['id'])
+        assert blocked['warehouse_visible'] and not blocked['worker_hidden_at']
+        assert blocked['scans']==ready['scans']
+        choose_action(store)
+    assert store.get(doc['id'])['packing_allowed']
+    assert client.post(path,json=body).status_code==200
     assert store.get(doc['id'])['worker_hidden_at']
 
 

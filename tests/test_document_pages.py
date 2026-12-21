@@ -34,6 +34,8 @@ def test_constant_query_budget_and_stable_pages(store):
 
 
 async def test_computed_filter_and_visibility_before_pagination(store, svc):
+    from warehouse_excel import make_xlsx
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     ready = document(store)
     add(store, ready)
     await check_document(store, svc, ready['id'])
