@@ -35,7 +35,9 @@
   const apiBase = admin ? '/api/admin/warehouse' : '/api/warehouse';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const stamp = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
-  const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.receipt_status || d.warehouse_status || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
+  const stageLabel = d => d.warehouse_state === 'packing_ready' && d.marking_policy?.warning
+    ? 'Уточните действие с КМ' : d.warehouse_status;
+  const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.receipt_status || stageLabel(d) || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
   function message(s, error = false, code = '') {
     clearTimeout(noticeTimer);
     const target = !admin && current ? $('scan-feedback') : $('notice');
@@ -595,13 +597,13 @@
     $('receipt-scanning-panel').hidden=d.kind!=='receipt'||d.status!=='active'||!!d.deleted_at||!!d.archived_at||!!d.shipped_at;
     $('receipt-requires-scanning').checked=!!d.receipt_requires_scanning;
     $('receipt-requires-scanning').disabled=receiptScanningBusy||!!d.checking||!!d.scan_rejection;
-    const awaitingPolicy = !admin && d.warehouse_state==='packing_ready' && !d.packing_allowed && d.marking_policy?.warning;
+    const awaitingPolicy = !d.shipped_at && d.warehouse_state==='packing_ready' && !d.packing_allowed && d.marking_policy?.warning;
     if(!admin) $('hide-packed-document').hidden=d.warehouse_state!=='packing_ready' || !!d.worker_hidden_at || !!d.checking;
     if(!admin) {
       $('hide-packed-document').disabled=!d.packing_allowed;
       $('hide-packed-document').title=$('hide-packed-document').disabled ? (awaitingPolicy || 'Дождитесь успешной проверки КМ') : '';
     }
-    if(!admin) { $('warehouse-stage').textContent=d.receipt_status || d.warehouse_status || ''; $('warehouse-stage').dataset.status=d.receipt_state || d.warehouse_state || ''; $('warehouse-stage').hidden=!(d.receipt_status || d.warehouse_status); }
+    if(!admin) { $('warehouse-stage').textContent=d.receipt_status || stageLabel(d) || ''; $('warehouse-stage').dataset.status=d.receipt_state || d.warehouse_state || ''; $('warehouse-stage').hidden=!(d.receipt_status || d.warehouse_status); }
     if(!admin && d.status==='completed' && $('complete-dialog').open) $('complete-dialog').close();
     $('doc-title').textContent = (d.kind === 'shipment' ? 'Отгрузка' : 'Приёмка') + ' № ' + d.number + (admin ? ' от ' + d.date : '');
     $('doc-parties').textContent = `${d.org_name} · ИНН ${d.org_inn}` + (d.recipient_name || d.recipient_inn ? ` → ${d.recipient_name || 'Получатель'}` : '') + (d.recipient_inn ? ` · ИНН ${d.recipient_inn}` : '');

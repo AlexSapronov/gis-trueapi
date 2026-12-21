@@ -33,6 +33,8 @@ def history(store):
 @pytest.mark.parametrize('ids', [(2,), (1, 2), (2, 1)])
 @pytest.mark.parametrize('numbers', [('OLD', 'NEW'), ('NEW', 'OLD'), ('NEW',)])
 async def test_closed_never_reallocated(store, svc, ids, numbers):
+    from warehouse_excel import make_xlsx
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     report, d = imported(store, 1, 'OLD')
     doc = await finish(store, svc, d)
     store.set_shipped(d, doc['version'], doc['revision'], True)
@@ -99,6 +101,8 @@ async def test_stale_xml_and_archive(store, svc):
 
 @pytest.mark.asyncio
 async def test_repair_legacy_collision_only_after_backup(store, svc):
+    from warehouse_excel import make_xlsx
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     report, d = imported(store, 1, 'OLD')
     doc = await finish(store, svc, d)
     store.set_shipped(d, doc['version'], doc['revision'], True)

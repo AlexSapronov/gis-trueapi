@@ -84,8 +84,22 @@ def download(client,job):
     return response,response.headers['X-Upd-Download-Id']
 
 
+def test_batch_cannot_ship_without_buyer_action(setup):
+    store,client=setup
+    doc=completed(store)
+    job=prepare(client,upload(client,content()))
+    _,receipt=download(client,job)
+    prefix=f"{BASE}/{job['id']}/downloads/{receipt}"
+    assert client.post(prefix+'/ack',headers=HEADERS).status_code==200
+    assert client.post(prefix+'/shipped',headers=HEADERS).status_code==409
+    assert not store.get(doc['id'])['shipped_at']
+
+
 def test_composition_fallback_download_then_confirm_shipping(setup):
-    store,client=setup;doc=completed(store)
+    store,client=setup
+    from warehouse_excel import make_xlsx
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,'Передача КМ']]}),'buyers.xlsx')
+    doc=completed(store)
     job=upload(client,content())
     assert job['files'][0]['meta']['method']=='Состав, количество и ИНН'
     job=prepare(client,job)
@@ -175,7 +189,10 @@ def test_learning_unmarked_alias_reuses_it_for_next_xml(setup):
 
 
 def test_duplicates_errors_and_successful_subset_do_not_close_unrelated_shipments(setup):
-    store,client=setup;doc=completed(store);unrelated=completed(store,'OTHER',(7,))
+    store,client=setup
+    from warehouse_excel import make_xlsx
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,'Передача КМ']]}),'buyers.xlsx')
+    doc=completed(store);unrelated=completed(store,'OTHER',(7,))
     job=upload(client,content(),content(),b'<invalid>')
     job=prepare(client,job,0);job=prepare(client,job,1)
     assert job['files'][0]['status']=='ready' and job['files'][1]['status']=='error',job
@@ -280,7 +297,10 @@ def test_repreparing_ready_file_is_idempotent(setup):
 
 
 def test_failed_remainder_can_be_fixed_after_successful_files_are_already_shipped(setup):
-    store,client=setup;first=completed(store,'A');second=completed(store,'B')
+    store,client=setup
+    from warehouse_excel import make_xlsx
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],[BUYER,'Передача КМ']]}),'buyers.xlsx')
+    first=completed(store,'A');second=completed(store,'B')
     link(store,first,[('BUH1',3,DT1)]);link(store,second,[('BUH2',3,DT1)])
     job=upload(client,content('BUH1'),content('BUH2',pn='UNKNOWN-PN'))
     job=prepare(client,job,0);job=prepare(client,job,1)

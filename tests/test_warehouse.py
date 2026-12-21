@@ -1953,6 +1953,7 @@ def test_bulk_flarp_does_not_require_quantity_pn_or_completed_status(clients, st
 
 
 def test_admin_shipped_flag_hides_preserves_and_can_be_cleared(clients, store, svc):
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     admin,worker=clients
     d=document(store);add(store,d);d=asyncio.run(check_document(store,svc,d['id']))
     path='/api/admin/warehouse/documents/'+d['id']+'/shipped'
@@ -2008,6 +2009,7 @@ def test_shipped_flag_rejects_receipts_and_check_in_progress(store):
 
 
 def test_shipped_completed_document_keeps_exports_and_original_result(store,svc):
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     d=document(store);add(store,d)
     asyncio.run(check_document(store,svc,d['id']));d=store.complete(d['id'])
     shipped=store.set_shipped(d['id'],d['version'],d['revision'],True)

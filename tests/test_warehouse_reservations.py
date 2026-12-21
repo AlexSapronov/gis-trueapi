@@ -50,6 +50,8 @@ def test_delete_scan_releases_reservation_and_restore_rechecks(store):
 
 @pytest.mark.asyncio
 async def test_handoff_keeps_reservation_but_shipping_releases_it(store,svc):
+    from warehouse_excel import make_xlsx
+    store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Передача КМ']]}),'buyers.xlsx')
     first,second=document(store),document(store)
     store.add_scan(first['id'],scan_data(code()))
     current=await check_document(store,svc,first['id'])

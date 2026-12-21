@@ -1036,6 +1036,9 @@ class WarehouseStore(WarehouseReadiness, WarehouseWorkflow, MarkingPolicies, Rec
             return
         if shipped and d['archived_at']:
             raise WarehouseError('Сначала верните накладную из архива.',409)
+        if shipped and d['warehouse_state'] == 'packing_ready' and not d['shipping_allowed']:
+            raise WarehouseError(d['marking_policy']['warning'] or 'Уточните действие с КМ у менеджера.',
+                                 409, code='marking_action_required')
         if shipped and not d['shipping_allowed']:
             raise WarehouseError('Отгрузка не готова: выполните актуальную проверку КМ через API без расхождений.',409,code='shipment_not_ready')
         from warehouse_reservations import require_document_available

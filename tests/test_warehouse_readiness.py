@@ -17,19 +17,25 @@ def buyer_policy(store):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('completed',[False,True])
 @pytest.mark.parametrize('customer',['unknown','clarify'])
-async def test_checked_mixed_shipment_needs_policy_for_handoff_only(store,svc,completed,customer):
+async def test_checked_mixed_shipment_needs_policy_for_handoff_and_shipping(store,svc,completed,customer):
     if customer=='clarify':
         store.import_marking_policies(make_xlsx({'ALL':[['ИНН','Действие'],['1234567890','Уточнить']]}),'buyers.xlsx')
     doc=document(store,rows=[['PN-1',GTIN,100],['BOLT','',2]])
     add(store,doc)
     current=await check_document(store,svc,doc['id'])
     if completed:current=store.complete(doc['id'])
-    assert not current['packing_allowed'] and current['shipping_allowed']
+    assert not current['packing_allowed'] and not current['shipping_allowed']
     assert current['marking_policy']['action']=='clarify'
     assert current['warehouse_status']=='Можно паковать'
     with pytest.raises(WarehouseError,match='Уточните у менеджера'):
         store.hide_packed_from_worker(doc['id'],current['version'],current['revision'])
     assert store.get(doc['id'])['warehouse_visible']
+    with pytest.raises(WarehouseError,match='Уточните у менеджера'):
+        store.set_shipped(doc['id'],current['version'],current['revision'],True)
+    with pytest.raises(WarehouseError,match='Уточните у менеджера'):
+        store.set_shipped_many([dict(document_id=doc['id'],version=current['version'],revision=current['revision'])])
+    assert not store.get(doc['id'])['shipped_at']
+    buyer_policy(store)
     ready=store.get(doc['id'])
     assert store.set_shipped(doc['id'],ready['version'],ready['revision'],True)['shipped_at']
 

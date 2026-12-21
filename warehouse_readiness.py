@@ -33,6 +33,5 @@ def readiness(document):
         and not document.get('shipped_at'))
     action = (document.get('marking_policy') or {}).get('action')
     document['packing_allowed'] = allowed and action in ('transfer', 'withdraw')
-    # Administrative dispatch is independent of warehouse handoff.
-    document['shipping_allowed']=bool(document['kind']=='shipment' and allowed)
+    document['shipping_allowed'] = document['kind'] == 'shipment' and document['packing_allowed']
     return document
