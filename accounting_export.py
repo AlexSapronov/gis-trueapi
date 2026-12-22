@@ -216,6 +216,61 @@ async def refresh_with_signer(store, service, inn, *, timeout=180, poll=2):
         await asyncio.sleep(poll)
 
 
+def _registered_boxes(store, numbers):
+    """Only confirmed local manifests. A numeric string alone is not proof of a KITU."""
+    if not numbers:
+        return {}
+    boxes = {}
+    with store.connection() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kitu_batches'").fetchone():
+            return {}
+        for row in db.execute("""SELECT DISTINCT b.id, b.body FROM json_each(?) n
+                JOIN kitu_claims c ON c.code=n.value JOIN kitu_batches b ON b.id=c.batch
+                WHERE b.state='done'""", (json.dumps(sorted(numbers)),)):
+            for unit in json.loads(row['body'])['aggregationUnits']:
+                number = unit['unitSerialNumber']
+                if number in numbers:
+                    boxes[number] = unit['sntins']
+    return boxes
+
+
+async def _inventory_units(store, rows, inn, api, client):
+    """Expand transport IDs before code38. Child status, owner and quantity are checked by collect."""
+    boxes = set()
+    direct = []
+    for row in rows:
+        number = row.get('requestedCis') or row.get('cis')
+        if (any(row.get(field) == 'BOX' for field in ('packageType', 'extendedPackageType', 'generalPackageType'))
+                or re.fullmatch(r'[0-9]{24}(?:[0-9]{2})?', str(number or ''))):
+            if not number:
+                raise ExportError('В отчёте ЧЗ отсутствует номер КИТУ')
+            boxes.add(number)
+        else:
+            direct.append(row)
+    if not boxes:
+        return direct
+    contents = await run_local(_registered_boxes, store, boxes)
+    unknown = sorted(boxes - contents.keys())
+    for offset in range(0, len(unknown), 1000):
+        batch = unknown[offset:offset+1000]
+        paired = _pair_info_records(await api(inn, lambda token: client.info(batch, token)), batch)
+        for number in batch:
+            record = paired.get(number) or {}
+            info = record.get('cisInfo') or {}
+            children = info.get('child') or info.get('cisChildren')
+            if (record.get('errorCode') or record.get('errorMessage')
+                    or info.get('status') not in ('FORMED', 'INTRODUCED')
+                    or not isinstance(children, list)):
+                raise ExportError('ЧЗ не подтвердил состав КИТУ: ' + number)
+            contents[number] = children
+    # Keep the original inventory rows (including declarations) ahead of synthetic candidates.
+    for number, children in contents.items():
+        if not children or not all(isinstance(c, str) and c for c in children):
+            raise ExportError('Неполный состав КИТУ: ' + number)
+        direct.extend({'requestedCis': child} for child in children)
+    return direct
+
+
 async def collect(store, service, organizations, groups, *, mock=False, inventory_client=None, now=None, auth_refresh=None, scan_organizations=None, strict_external_receipts=False):
     now = now or utc_now()
     scans, parents = await run_local(local_snapshot, store)
@@ -252,12 +307,12 @@ async def collect(store, service, organizations, groups, *, mock=False, inventor
     inventory_client = inventory_client or InventoryClient(service.client)
     for inn, token in tokens.items():
         owned = [] if mock else await api(inn, lambda token: inventory_client.owned(inn, token, groups))
-        for info in owned:
+        for info in await _inventory_units(store, owned, inn, api, service.client):
             code = code38(info.get('requestedCis') or info.get('cis'))
             candidates.add(code)
             metadata.setdefault(code, {}).setdefault('org_inn', inn)
             metadata[code]['owned'] = True
-            metadata[code]['inventory_info'] = info
+            metadata[code].setdefault('inventory_info', info)
     # Ancestors are queried for declaration inheritance, not automatically exported.
     ancestry = set(candidates)
     for code in list(candidates):
