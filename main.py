@@ -48,6 +48,7 @@ async def lifespan(app: FastAPI):
             (warehouse_coordinator, warehouse_coordinator.close),
             (accounting_exporter, accounting_exporter.close),
             (paper_withdrawals, paper_withdrawals.aclose),
+            (kitu, kitu.aclose),
         ):
             stack.push_async_callback(close)
             initialize = getattr(component, 'initialize', None)
@@ -114,7 +115,7 @@ def signer_next(request: Request):
     _require_signer(request)
     if not re.fullmatch(r"[A-F0-9]{40}", settings.signer_thumbprint):
         raise HTTPException(409, "Настройте GIS_SIGNER_THUMBPRINT")
-    job = warehouse.signer_next(settings.signer_thumbprint) or paper_withdrawals.signer_next(settings.signer_thumbprint) or division.signer_next(settings.signer_thumbprint)
+    job = warehouse.signer_next(settings.signer_thumbprint) or paper_withdrawals.signer_next(settings.signer_thumbprint) or division.signer_next(settings.signer_thumbprint) or kitu.signer_next(settings.signer_thumbprint)
     return job if job else Response(status_code=204)
 
 
@@ -130,6 +131,8 @@ async def signer_result(body: SignerResult, request: Request):
     thumbprint = body.thumbprint.replace(" ", "").upper()
     if not hmac.compare_digest(thumbprint, settings.signer_thumbprint):
         raise HTTPException(403, "Другой сертификат")
+    if body.id.startswith("kitu:"):
+        return await kitu.signer_result(body)
     if body.id.startswith('withdrawal:'):
         return await paper_withdrawals.signer_result(body)
     if body.id.startswith('division:'):
@@ -310,3 +313,6 @@ install_intercompany_report(app, lambda: warehouse, templates)
 
 from warehouse_analytics_routes import install_warehouse_analytics
 install_warehouse_analytics(app, templates)
+
+from kitu import install_kitu
+kitu = install_kitu(app, templates, lambda: warehouse, lambda: svc, registry, settings)

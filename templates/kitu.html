@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>КИТУ · Администрирование</title>
+<style>
+body{background:#f3f6fa;color:#152842;font:16px/1.5 system-ui;margin:32px auto;padding:0 16px;max-width:980px}
+section{padding:24px;background:white;border-radius:16px;margin:18px 0;border:1px solid #dfe6ef}
+button,select,input,.download{font:inherit;padding:10px;border-radius:8px;margin:6px 0;border:1px solid #ccd7e4;max-width:100%;box-sizing:border-box}
+button,.download{background:#135cb4;color:white;cursor:pointer;text-decoration:none}
+button:disabled{opacity:.5}a{color:#14539b}td,th{padding:9px;text-align:left;border-bottom:1px solid #dde5ee;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse}code{overflow-wrap:anywhere}#error{color:#a12729}p{overflow-wrap:anywhere}
+</style>
+<a href="/admin">← Администрирование</a>
+<h1>Формирование КИТУ</h1>
+<p role="alert" id="error"></p>
+{% if not row %}
+<section><h2>Новый пакет · РЭП</h2>
+<p>Один XLS на упаковку. В первом столбце только КИ без заголовка и крипточасти. До 50 файлов по 100 КИ. Порядок файлов задаёт порядок страниц PDF.</p>
+<form action="/admin/kitu/preview" method="post" enctype="multipart/form-data">
+<select name="inn" required><option value="">Выберите организацию</option>
+{% for org in orgs %}<option value="{{ org.inn }}">{{ org.name }} · {{ org.inn }}</option>{% endfor %}</select><br>
+<input type="file" name="files" multiple accept=".xls" required><br>
+<button>Проверить файлы</button></form></section>
+{% else %}
+<a href="/admin/kitu">Все пакеты</a>
+<section><h2>{{ states[row.state] }}</h2>
+<p>ИНН {{ inn }} · Упаковок {{ pairs|length }} · Всего КИ {{ total }}</p>
+{% if row.remote %}<p>Документ ЧЗ {{ row.remote }}</p>{% endif %}
+<p>{{ row.message }}</p>
+{% if row.state == 'done' %}<a class="download" href="/admin/kitu/{{ row.id }}/labels.pdf">Скачать PDF · 58 × 40 мм</a>
+{% elif row.state in ['queued','leased','sending','accepted'] %}<p>Статус обновляется автоматически. Страницу можно закрыть.</p><script>setTimeout(()=>location.reload(),8000)</script>{% endif %}
+<table><thead><tr><th>Стр.</th><th>Файл и состав</th><th>КИ</th><th>КИТУ</th></tr></thead>
+{% for name,unit in pairs %}<tr><td>{{ loop.index }}</td><td><details><summary>{{ name }}</summary>
+{% for code in unit.sntins %}<code>{{ code }}</code><br>{% endfor %}</details></td>
+<td>{{ unit.sntins|length }}</td><td><code>{{ unit.unitSerialNumber }}</code></td></tr>{% endfor %}</table>
+{% if row.state == 'draft' %}<form action="/admin/kitu/{{ row.id }}/send" method="post">
+<p>Проверьте состав и порядок упаковок. Агрегация не заменяет нанесение маркировки на вложения. Перед отправкой система проверит владельца, статус и вложенность КИ через ЧЗ.</p>
+<label><input required type="checkbox"> Состав проверен, подтверждаю отправку от ИНН {{ inn }}</label><br>
+<button>Подписать и отправить в ЧЗ</button></form>{% endif %}</section>
+{% endif %}
+<section><h2>Последние пакеты</h2>
+{% for item in history %}<p><a href="?batch={{ item.id }}">{{ item.id[:10] }} · {{ states[item.state] }}</a> · {{ item.first_name }}</p>{% else %}Пакетов пока нет{% endfor %}</section>
+<script>
+for(const form of document.forms) form.onsubmit=async e=>{
+ e.preventDefault(); const button=form.querySelector('button'); button.disabled=true;
+ try{
+  const res=await fetch(form.action,{method:'POST',headers:{'X-Admin-Request':'1'},body:new FormData(form)});
+  const data=await res.json();
+  if(!res.ok) throw Error(data.detail||'Ошибка запроса');
+  location.href='/admin/kitu?batch='+data.id;
+ }catch(err){document.getElementById('error').textContent=err.message;window.scrollTo(0,0);button.disabled=false}
+};
+</script></html>
