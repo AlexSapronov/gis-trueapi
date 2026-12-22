@@ -109,3 +109,25 @@ class ScanCommands:
                 self.store._event(c, document_id, 'scan_removed', dict(prior))
         return self.store.get(document_id)
 
+
+    def delete_all_scans(self, document_id: str, version: int, revision: int) -> dict[str, Any]:
+        """Admin-only atomic reset; retain individual removal events and historical checks."""
+        from warehouse_store import WarehouseError
+        with self.store.connection(True) as c:
+            doc = self.store._doc(c, document_id)
+            self.store._active(doc)
+            self.store._assert_split_unlocked(c, document_id)
+            if (doc['version'], doc['revision']) != (version, revision):
+                raise WarehouseError('Документ изменён. Обновите карточку.', 409)
+            rows = list(c.execute('SELECT * FROM warehouse_scans WHERE document_id=?', (document_id,)))
+            if rows:
+                c.execute('DELETE FROM warehouse_scans WHERE document_id=?', (document_id,))
+                for row in rows:
+                    # Same binding lifecycle and audit format as ordinary single deletion.
+                    c.execute('DELETE FROM warehouse_receipt_pn_bindings WHERE document_id=? AND gtin=?',
+                              (document_id, row['gtin']))
+                    c.execute('DELETE FROM warehouse_shipment_pn_bindings WHERE document_id=? AND gtin=?',
+                              (document_id, row['gtin']))
+                    self.store._event(c, document_id, 'scan_removed', dict(row), actor='admin')
+                self.store._bump(c, document_id)
+        return self.store.get(document_id)

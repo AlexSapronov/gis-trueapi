@@ -2127,3 +2127,43 @@ def test_receipt_flag_is_not_available_for_shipments_or_stale_revision(store):
     current=store.get(d['id'])
     store.delete_scan(d['id'],current['scans'][0]['id'])
     assert store.get(d['id'])['receipt_state']=='receipt_in_progress'
+
+
+def test_admin_delete_all_scans_is_atomic_scoped_and_versioned(clients, store, svc):
+    admin, worker = clients
+    headers = {'X-Admin-Key': 'test-admin'}
+    first, other = document(store, quantity=200), document(store)
+    one = add(store, first, code('INTRODUCEDQ100A'))['scan']
+    two = add(store, first, code('INTRODUCEDQ100B'))['scan']
+    add(store, other, code('INTRODUCEDQ100C'))
+    checked = asyncio.run(check_document(store, svc, first['id']))
+    url = '/api/admin/warehouse/documents/' + first['id'] + '/scans'
+    body = {key: checked[key] for key in ('version', 'revision')}
+    assert worker.request('DELETE', url, json=body).status_code == 403
+    assert admin.request('DELETE', url, headers=headers,
+                         json={**body, 'revision': body['revision'] + 1}).status_code == 409
+    assert len(store.get(first['id'])['scans']) == 2
+    response = admin.request('DELETE', url, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['scans'] == [] and not result['check_current'] and not result['can_complete']
+    assert result['version'] == checked['version'] + 1
+    assert result['lines'] == checked['lines']
+    assert len(store.get(other['id'])['scans']) == 1
+    with store.connection() as c:
+        events = c.execute("SELECT actor,details FROM warehouse_events WHERE document_id=? AND action='scan_removed'",
+                           (first['id'],)).fetchall()
+    import json
+    assert {json.loads(e['details'])['id'] for e in events} == {one['id'], two['id']}
+    assert all(e['actor'] == 'admin' for e in events)
+    add(store, other, code('INTRODUCEDQ100A'))
+
+
+def test_admin_delete_all_scans_blocks_completed_documents(store, svc):
+    doc = document(store)
+    add(store, doc)
+    asyncio.run(check_document(store, svc, doc['id']))
+    completed = store.complete(doc['id'])
+    with pytest.raises(WarehouseError):
+        store.delete_all_scans(doc['id'], completed['version'], completed['revision'])
+    assert len(store.get(doc['id'])['scans']) == 1
