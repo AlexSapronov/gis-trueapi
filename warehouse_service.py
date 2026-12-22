@@ -381,7 +381,7 @@ async def shipment_results(service, doc):
             reasons.append('Состав документа изменён после подтверждения PN; удалите скан и подтвердите заново')
         if document_gtin not in totals:
             reasons.append('Лишний GTIN, отсутствует в документе')
-        if not scan['has_crypto']:
+        if not scan['has_crypto'] and not (doc.get('kind') == 'receipt' and (scan.get('validation') or {}).get('kitu')):
             reasons.append('Нет полной криптографической части; замените скан полным КМ')
         if not scan.get('document_gtin') and isinstance(api.get('model'), str) and api['model'].strip():
             pns[scan['gtin']] = api['model'].strip()
@@ -438,6 +438,13 @@ def receipt_results(doc):
         e, errors = expected.get(scan['cis']), []
         if e is None:
             errors.append('КМ отсутствует в документе приёмки')
+        elif (scan.get('validation') or {}).get('kitu'):
+            # A confirmed transport scan supplies KI identity, never the crypto tail.
+            if scan['gtin'] != e['gtin'] or scan['validation'].get('quantity') != e['quantity']:
+                errors.append('Вложение КИТУ не соответствует заданию')
+            else:
+                accepted.add(scan['cis'])
+                totals[e['gtin']] += e['quantity']
         else:
             mismatch = _receipt_full_code_error(
                 e['full_code'], scan['full_code'], e['quantity']
@@ -626,6 +633,11 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
     for attempt in range(2):
         document_gtin,pn_confirmed=requested_gtin,requested_confirmation
         doc=(await run_local(store.get, document_id))
+        if doc['kind'] == 'receipt':
+            from receipt_kitu import transport_number, receive
+            number = transport_number(raw_code)
+            if number:
+                return await receive(store, service, doc, number, pn_line_id, live_check)
         if doc.get('receipt_mode')=='pn':
             from warehouse_pn_receipt import add_pn_receipt_scan
             return await add_pn_receipt_scan(store,service,doc,raw_code,pn_line_id)

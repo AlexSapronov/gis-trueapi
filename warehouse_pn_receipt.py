@@ -74,7 +74,7 @@ async def verify_codes(service, doc, scans):
             if result.status!='INTRODUCED':errors.append('КМ должен иметь статус «В обороте» (INTRODUCED)')
             try:quantity=positive_integer(result.quantity_in_pack)
             except ValueError:errors.append('Нет достоверного положительного количества в КМ')
-        if not scan['has_crypto']:errors.append('Требуется полное сканирование КМ с криптографической частью')
+        if not scan['has_crypto'] and not (scan.get('validation') or {}).get('kitu'):errors.append('Требуется полное сканирование КМ с криптографической частью')
         details.append(dict(scan_id=scan['id'],cis=scan['cis'],gtin=scan['gtin'],
             pn_line_id=scan.get('document_gtin'),quantity=quantity,errors=errors,
             status=result.status if result else None,owner_inn=result.owner_inn if result else None,

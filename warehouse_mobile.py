@@ -74,7 +74,7 @@ def finish(c: sqlite3.Connection, document_id: str, result: dict[str, Any]) -> d
                                  (result['scan']['id'],)).fetchone()
         if verification:
             detail = json.loads(verification['result'])
-            result['mobile']['quantity'] = detail.get('quantity')
+            result['mobile']['quantity'] = result['quantity'] if result.get('kitu') else detail.get('quantity')
             model = ((detail.get('api') or {}).get('raw_api') or {}).get('model')
             if isinstance(model, str) and model.strip():
                 result['mobile']['pn'] = model.strip()

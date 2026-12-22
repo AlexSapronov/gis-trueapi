@@ -222,7 +222,7 @@
     const scans = current.scans.filter(s => (!query || (s.cis + ' ' + s.raw_code + ' ' + s.gtin).toLowerCase().includes(query)) && (!errorsOnly || details.get(s.id)?.errors.length));
     $('scan-total').textContent = '(' + current.scans.length + ')';
     $('scan-found').textContent = `Показано ${scans.length} из ${current.scans.length}`;
-    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${(r.owner_warning || r.legacy_owner_warning) ? `<p class="wh-stale">${esc(r.owner_warning || r.legacy_owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${admin ? `<button class="btn wh-small" type="button" data-label-scan="${esc(s.id)}">Восстановить PDF</button>` : ''}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
+    $('scans').innerHTML = scans.map(s => { const r = details.get(s.id) || s.validation; return `<div class="wh-code"><b>${esc(s.gtin)}</b> · ${esc(stamp(s.scanned_at))}<br><code>${esc(s.cis)}</code>${s.validation?.kitu ? '<br>КИТУ ' + esc(s.validation.kitu) : ''}${s.confirmed_pn ? `<p class="wh-stale">Соответствие PN подтверждено складом: ${esc(s.confirmed_pn)}${current.receipt_mode==='pn' ? '' : ' · GTIN документа '+esc(s.document_gtin)}</p>` : ''}${r ? `<p>${esc(r.status || '')} ${esc(r.owner_name || r.owner_inn || '')} ${r.quantity == null ? '' : ' · ' + r.quantity + ' шт.'}</p><p class="wh-bad">${esc(r.errors.join('; '))}</p>${(r.owner_warning || r.legacy_owner_warning) ? `<p class="wh-stale">${esc(r.owner_warning || r.legacy_owner_warning)}</p>` : ''}` : '<p>КМ не проверен</p>'}${admin ? `<button class="btn wh-small" type="button" data-label-scan="${esc(s.id)}">Восстановить PDF</button>` : ''}${!admin && !current.split_locked && current.status === 'active' && current.runtime_settings?.values.worker_delete_scans !== false ? `<button class="btn" data-delete="${esc(s.id)}">Удалить КМ из документа</button>` : ''}</div>`; }).join('') || '<p>Подходящих КМ нет</p>';
   }
   async function loadIssues() {
     if (!current) return;
@@ -921,7 +921,11 @@
           await refresh();
           break;
         }
-        if (data.duplicate) {
+        if (data.kitu) {
+          WarehouseGuide.signal(data.duplicate ? 'duplicate' : 'accepted');
+          message(data.duplicate ? 'КИТУ уже в задании. Повторно не учтён.' :
+            `КИТУ принят. Добавлено КМ: ${data.added} из ${data.total} · ${data.quantity} шт.`);
+        } else if (data.duplicate) {
           WarehouseGuide.signal('duplicate');
           message('Этот КМ уже в документе. Повторно не учтён. Продолжайте сканирование.');
           $('scan-feedback').className='wh-stale';
