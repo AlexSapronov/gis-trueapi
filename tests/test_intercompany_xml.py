@@ -99,3 +99,31 @@ def test_wrong_output_codes_block_download(monkeypatch):
     monkeypatch.setattr(intercompany_xml, 'fill', change_code)
     with pytest.raises(WarehouseError, match='не совпадают с TRS'):
         build_archive(book(('T1', 3, 'A', DT1)), [upload(xml())])
+
+
+def test_intercompany_adds_only_missing_signers():
+    root = parse_xml(xml())
+    document = root.find('Документ')
+    signer = document.find('Подписант')
+    document.remove(signer)
+    missing = E.tostring(root, encoding='UTF-8')
+    with pytest.raises(WarehouseError):
+        parse_xml(missing)  # Ordinary UPD processing stays strict.
+    data = book(('T1', 3, 'A', DT1), ('T2', 3, 'B', DT1))
+    result = build_archive(data, [upload(missing), upload(xml().replace(b'T1', b'T2'))])
+    with ZipFile(BytesIO(result)) as archive:
+        first, second = [parse_xml(archive.read(name)) for name in archive.namelist()]
+    added, = first.findall('Документ/Подписант')
+    assert dict(added.attrib) == {'Должн': 'Бухгалтер', 'ТипПодпис': '1', 'СпосПодтПолном': '6'}
+    assert dict(added.find('ФИО').attrib) == {
+        'Фамилия': 'Пятковская', 'Имя': 'Ксения', 'Отчество': 'Юрьевна'}
+    existing, = second.findall('Документ/Подписант')
+    assert E.tostring(existing, with_tail=False) == E.tostring(signer, with_tail=False)
+    assert first.find('.//КИЗ').text == '01'+GTIN+'21A'
+
+
+def test_intercompany_rejects_incomplete_signer():
+    root = parse_xml(xml())
+    root.find('Документ/Подписант').clear()
+    with pytest.raises(WarehouseError, match='XML не соответствует'):
+        build_archive(book(('T1', 3, 'A', DT1)), [upload(E.tostring(root, encoding='UTF-8'))])

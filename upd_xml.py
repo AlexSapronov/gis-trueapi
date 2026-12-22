@@ -30,7 +30,7 @@ def validate(root):
         raise WarehouseError('XML не соответствует УПД 5.03: ' + str(exc.error_log.last_error)[:700]) from exc
 
 
-def parse_xml(content):
+def parse_xml(content, *, default_signer=None):
     if not content or len(content) > MAX_XML_SIZE:
         raise WarehouseError('Размер XML должен быть от 1 байта до 10 МБ')
     try:
@@ -42,8 +42,11 @@ def parse_xml(content):
         raise WarehouseError('Загрузите неподписанный XML без DTD и XML-подписей')
     if root.tag != 'Файл' or root.get('ВерсФорм') != '5.03':
         raise WarehouseError('Поддерживается только титул продавца УПД формата 5.03')
+    document = root.find('Документ')
+    if default_signer is not None and document is not None and document.find('Подписант') is None:
+        document.append(default_signer())
     validate(root)
-    if root.find('Документ').get('Функция') not in {'СЧФДОП', 'ДОП'}:
+    if document.get('Функция') not in {'СЧФДОП', 'ДОП'}:
         raise WarehouseError('Нужен УПД с функцией СЧФДОП или ДОП')
     return root
 
@@ -437,7 +440,11 @@ def split_amounts(original, clones, quantities):
 
 
 def enrich_xml(content, doc, mapping, allocated, declarations=None, withdrawal_reason=None):
-    root = parse_xml(content)
+    return enrich_root(parse_xml(content), mapping, allocated, declarations, withdrawal_reason)
+
+
+def enrich_root(root, mapping, allocated, declarations=None, withdrawal_reason=None):
+    """Enrich an already validated seller title in place."""
     set_withdrawal_reason(root, withdrawal_reason)
     table = root.find('Документ/ТаблСчФакт')
     summary = []

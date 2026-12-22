@@ -18,6 +18,7 @@
 <h2>Заполнение XML по кодам из TRS</h2>
 <p>Выберите выгрузку бухгалтерии и неподписанные УПД 5.03. Номер, дата и ИНН обеих сторон должны совпадать.
 В каждой строке с TRS укажите один КМ и количество штук в упаковке (Amount). Позиции без кодов останутся без маркировки.</p>
+<p>Если в УПД отсутствует блок «Подписант», система укажет бухгалтера Пятковскую Ксению Юрьевну. Проверьте данные перед подписанием в Диадоке.</p>
 <form id="intercompany-xml" action="/api/admin/intercompany-xml.zip" method="post" enctype="multipart/form-data">
 <p><label>1. Бухгалтерские накладные с TRS (до 10 МБ) <input type="file" name="file" accept=".xlsx" required></label></p>
 <p><label>2. XML УПД (до 100 файлов, до 10 МБ каждый, всего до 50 МБ) <input type="file" name="xml_files" accept=".xml" multiple required></label></p>

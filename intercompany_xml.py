@@ -9,7 +9,7 @@ import openpyxl
 from lxml import etree as E
 
 from datamatrix import gtin_checksum_valid
-from upd_xml import MAX_XML_SIZE, enrich_xml, parse_xml, parties, pn_of, withdrawal_nodes
+from upd_xml import MAX_XML_SIZE, enrich_root, parse_xml, parties, pn_of, withdrawal_nodes
 from warehouse_excel import MAX_FILE_SIZE, MAX_ROWS, positive_integer, read_excel_strings
 from warehouse_service import _assign_whole_codes_to_gtd_bins
 from warehouse_store import WarehouseError
@@ -101,7 +101,13 @@ def matches(rows, values, label):
     raise WarehouseError(f'{label}: нет подходящей строки XML для {name}, ГТД {dt or "—"}')
 
 
-def fill(content, root, source):
+def intercompany_signer():
+    signer = E.Element('Подписант', Должн='Бухгалтер', ТипПодпис='1', СпосПодтПолном='6')
+    E.SubElement(signer, 'ФИО', Фамилия='Пятковская', Имя='Ксения', Отчество='Юрьевна')
+    return signer
+
+
+def fill(root, source):
     rows = root.findall('Документ/ТаблСчФакт/СведТов')
     if root.findall('.//НомСредИдентТов') or withdrawal_nodes(root):
         raise WarehouseError('В XML уже есть маркировка или указан вывод из оборота')
@@ -154,7 +160,7 @@ def fill(content, root, source):
             if extra is not None and extra.get('ГТИН') and extra.get('ГТИН') != pack['gtin']:
                 raise WarehouseError(f'Строка XML {i+1}: ГТИН не совпадает с TRS')
             allocated[i].append(pack)
-    return enrich_xml(content, {}, mapping, allocated)
+    return enrich_root(root, mapping, allocated)
 
 
 def build_archive(xlsx, files):
@@ -174,7 +180,7 @@ def build_archive_with_counts(xlsx, files):
             if size > 50 * 1024**2:
                 raise WarehouseError('Общий размер XML превышает 50 МБ')
             try:
-                root = parse_xml(content)
+                root = parse_xml(content, default_signer=intercompany_signer)
                 invoice = root.find('Документ/СвСчФакт')
                 key = (clean(invoice.get('НомерДок')), *parties(root), invoice.get('ДатаДок'))
                 if key in used:
@@ -182,7 +188,7 @@ def build_archive_with_counts(xlsx, files):
                 used.add(key)
                 if key not in invoices:
                     raise WarehouseError(f'Нет TRS для {key[0]} от {key[3]}, {key[1]} → {key[2]}')
-                data, name, _ = fill(content, root, invoices[key])
+                data, name, _ = fill(root, invoices[key])
                 if any(c in name for c in '/\\:'):
                     raise WarehouseError('Недопустимый ИдФайл')
                 # Reconcile each document separately. The same KI can travel through several sales.
