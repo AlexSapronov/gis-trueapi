@@ -8,7 +8,7 @@ from lxml import etree as E
 import openpyxl
 import pytest
 
-from intercompany_xml import build_archive
+from intercompany_xml import build_archive, build_archive_with_counts
 from test_upd import BUYER, DT1, GTIN, ORG, xml
 from upd_xml import parse_xml
 from warehouse_store import WarehouseError
@@ -38,8 +38,9 @@ def test_repeat_across_invoices_and_unmarked():
     root.find('.//ТаблСчФакт').insert(1, other)
     data = book(('T1', 1, 'A&<', DT1+'/3'), ('T1', 2, 'B', DT1+'/3'),
                 ('T1', 1, '', DT1), ('T2', 3, 'B', DT1))
-    result = build_archive(data, [upload(E.tostring(root, encoding='UTF-8')),
+    result, added, expected = build_archive_with_counts(data, [upload(E.tostring(root, encoding='UTF-8')),
                                   upload(xml().replace(b'T1', b'T2'))])
+    assert added == expected == 3
     with ZipFile(BytesIO(result)) as archive:
         assert len(archive.namelist()) == 2
         first, second = [parse_xml(archive.read(name)) for name in archive.namelist()]
@@ -76,8 +77,25 @@ def test_admin_endpoint(monkeypatch):
     monkeypatch.setattr(main.settings, 'admin_key', 'xml-test')
     client = TestClient(main.app)
     path = '/api/admin/intercompany-xml.zip'
-    files = {'file': ('acc.xlsx', book(('T1', 3, 'A', DT1))), 'xml_files': ('upd.xml', xml())}
+    data = book(('T1', 2, 'A', DT1), ('T1', 1, 'B', DT1), ('T2', 3, 'C', DT1))
+    files = {'file': ('acc.xlsx', data), 'xml_files': ('upd.xml', xml())}
     assert client.post(path, files=files).status_code == 403
     response = client.post(path, files=files, headers={'X-Admin-Key': 'xml-test'})
     assert response.status_code == 200 and response.headers['content-type'] == 'application/zip'
     assert response.headers['cache-control'] == 'no-store'
+
+    assert response.headers['X-KM-Added'] == response.headers['X-KM-Expected'] == '2'
+
+
+def test_wrong_output_codes_block_download(monkeypatch):
+    import intercompany_xml
+
+    original = intercompany_xml.fill
+
+    def change_code(*args):
+        data, name, summary = original(*args)
+        return data.replace((GTIN+'21A').encode(), (GTIN+'21B').encode()), name, summary
+
+    monkeypatch.setattr(intercompany_xml, 'fill', change_code)
+    with pytest.raises(WarehouseError, match='не совпадают с TRS'):
+        build_archive(book(('T1', 3, 'A', DT1)), [upload(xml())])
