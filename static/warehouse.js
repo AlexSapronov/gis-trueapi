@@ -35,8 +35,10 @@
   const apiBase = admin ? '/api/admin/warehouse' : '/api/warehouse';
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const stamp = s => s ? new Date(s).toLocaleString('ru-RU') : '—';
-  const stageLabel = d => d.warehouse_state === 'packing_ready' && d.marking_policy?.warning
+  const stageLabel = d => needsClarification(d)
     ? 'Уточните действие с КМ' : d.warehouse_status;
+  const needsClarification = d => d.warehouse_state === 'packing_ready' && d.marking_policy?.warning;
+  const badgeState = d => d.receipt_state || (needsClarification(d) && !d.shipped_at && !d.archived_at && !d.awaiting_invoice_inn && !d.receipt_status ? 'clarify' : d.warehouse_state);
   const status = d => d.shipped_at ? 'Отгружено' : d.archived_at ? 'В архиве' : d.awaiting_invoice_inn ? 'Ожидает повторной загрузки' : d.receipt_status || stageLabel(d) || ({draft:d.kind === 'shipment' ? 'Ожидает сборки' : 'Ожидает приёмки',active:d.kind === 'shipment' ? 'В сборке' : 'В приёмке',completed:d.kind === 'shipment' ? 'Собран' : 'Принят'}[d.status]);
   function message(s, error = false, code = '') {
     clearTimeout(noticeTimer);
@@ -469,7 +471,7 @@
       return `${admin ? '<div class="wh-doc-row">'+select : ''}<button type="button" class="wh-doc ${d.open_issues ? 'wh-problem' : ''} ${d.pending_returns ? 'wh-returned' : ''}" data-doc="${esc(d.id)}">
         <span class="wh-doc-identity"><b>№ ${esc(d.number)}</b><span class="wh-muted">${esc(date)}</span></span>
         <span class="wh-doc-parties"><span>${esc(d.org_name)}</span>${d.recipient_name || d.recipient_inn ? `<span class="wh-muted">→ ${esc(d.recipient_name || 'ИНН ' + d.recipient_inn)}</span>` : ''}</span>
-        <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(d.receipt_state || d.warehouse_state || d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}${admin && d.worker_hidden_at ? '<span class="wh-handoff">Передано в упаковку</span>' : ''}</span>
+        <span class="wh-doc-state"><span class="wh-badge" data-status="${d.deleted_at ? 'deleted' : d.archived_at ? 'completed' : esc(badgeState(d) || d.status)}">${esc(badge)}</span>${d.pending_returns ? `<span class="wh-good">${admin ? 'Ответ передан · ждёт ознакомления' : 'Ответственный ответил — можно продолжать'}</span>` : ''}${d.open_issues ? `<span class="wh-bad">Обращений: ${d.open_issues}</span>` : ''}${admin && d.worker_hidden_at ? '<span class="wh-handoff">Передано в упаковку</span>' : ''}</span>
         <span class="wh-doc-scans"><strong>${esc(d.scan_count)} КМ</strong><span class="wh-muted">${d.scan_count ? 'Есть сканы' : 'Ещё не начато'}</span></span>
         <span class="wh-doc-arrow" aria-hidden="true">→</span>
         <span class="wh-doc-extra wh-muted">${d.kind === 'shipment' ? (d.strict_owner ? 'Строгое соответствие организации · ' : 'КМ наших организаций · ') : ''}Изменён: ${esc(stamp(d.updated_at))}${d.marking_policy ? `<br><span class="${d.marking_policy.warning ? 'wh-stale' : ''}">${esc(d.marking_policy.warning || 'Действие по умолчанию: ' + d.marking_policy.label)}</span>` : ''}</span>
@@ -594,7 +596,7 @@
     const d = current, result = d.result;
     const workflow=admin ? {reports:true,returns:true} : d.workflow_features || {reports:true,returns:true};
     const incompleteReceipt = d.kind === 'receipt' && (result?.missing.length > 0 || (d.receipt_mode==='pn' && result?.rows.some(row=>row.remaining>0))) && !result.codes.some(c => c.errors.length && !c.verification_pending);
-    $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':(d.receipt_state || d.warehouse_state || d.status);
+    $('doc-badge').textContent=d.deleted_at?'В корзине':status(d); $('doc-badge').dataset.status=d.deleted_at?'deleted':(badgeState(d) || d.status);
     $('receipt-scanning-panel').hidden=d.kind!=='receipt'||d.status!=='active'||!!d.deleted_at||!!d.archived_at||!!d.shipped_at;
     $('receipt-requires-scanning').checked=!!d.receipt_requires_scanning;
     $('receipt-requires-scanning').disabled=receiptScanningBusy||!!d.checking||!!d.scan_rejection;
@@ -604,7 +606,7 @@
       $('hide-packed-document').disabled=!d.packing_allowed;
       $('hide-packed-document').title=$('hide-packed-document').disabled ? (awaitingPolicy || 'Дождитесь успешной проверки КМ') : '';
     }
-    if(!admin) { $('warehouse-stage').textContent=d.receipt_status || stageLabel(d) || ''; $('warehouse-stage').dataset.status=d.receipt_state || d.warehouse_state || ''; $('warehouse-stage').hidden=!(d.receipt_status || d.warehouse_status); }
+    if(!admin) { $('warehouse-stage').textContent=d.receipt_status || stageLabel(d) || ''; $('warehouse-stage').dataset.status=badgeState(d) || ''; $('warehouse-stage').hidden=!(d.receipt_status || d.warehouse_status); }
     if(!admin && d.status==='completed' && $('complete-dialog').open) $('complete-dialog').close();
     $('doc-title').textContent = (d.kind === 'shipment' ? 'Отгрузка' : 'Приёмка') + ' № ' + d.number + (admin ? ' от ' + d.date : '');
     $('doc-parties').textContent = `${d.org_name} · ИНН ${d.org_inn}` + (d.recipient_name || d.recipient_inn ? ` → ${d.recipient_name || 'Получатель'}` : '') + (d.recipient_inn ? ` · ИНН ${d.recipient_inn}` : '');
