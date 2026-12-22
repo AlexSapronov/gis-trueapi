@@ -92,7 +92,8 @@ async def prepare(store, service):
         if not scan:
             await run_local(defer, store, request, 'Скан изъят или приёмка отменена', cancelled=True)
             continue
-        if not scan['has_crypto'] or not scan['pn'].strip() or scan['pn'] != scan['current_pn']:
+        via_kitu = json.loads(scan.get('verification_result') or '{}').get('kitu')
+        if (not scan['has_crypto'] and not via_kitu) or not scan['pn'].strip() or scan['pn'] != scan['current_pn']:
             await run_local(defer, store, request, 'Нет полного КМ или действующего подтверждения PN', delay=3600)
             continue
         try:

@@ -1,0 +1,149 @@
+"""Receive a locally issued transport unit as one atomic scanner operation."""
+import asyncio
+import json
+import re
+from datetime import datetime, timezone
+
+from local_work import run_local
+from warehouse_excel import scan_data
+from warehouse_store import WarehouseError
+from warehouse_verification import unavailable
+
+
+def transport_number(raw):
+    value = raw.strip().removeprefix(']C0')
+    return value if re.fullmatch(r'[0-9]{24}(?:[0-9]{2})?', value) else None
+
+
+def local_contents(store, number):
+    with store.connection() as db:
+        row = db.execute("""SELECT b.body FROM kitu_claims c JOIN kitu_batches b ON b.id=c.batch
+            WHERE c.code=? AND b.state='done'""", (number,)).fetchone()
+    if not row:
+        raise WarehouseError('КИТУ не найден среди подтверждённых упаковок. Проверьте этикетку.', 409)
+    body = json.loads(row['body'])
+    matches = [u for u in body['aggregationUnits'] if u['unitSerialNumber'] == number]
+    if len(matches) != 1 or not matches[0]['sntins']:
+        raise WarehouseError('Неоднозначный состав КИТУ', 409)
+    codes = matches[0]['sntins']
+    scans = [scan_data(code) for code in codes]
+    if (len({s['cis'] for s in scans}) != len(codes)
+            or any(s['has_crypto'] or '01'+s['gtin']+'21'+s['cis'][14:] != code
+                   for s, code in zip(scans, codes))):
+        raise WarehouseError('Некорректный состав КИТУ', 409)
+    return scans
+
+
+async def confirm_contents(service, inn, number, scans):
+    from service import _pair_info_records
+    from warehouse_service import split_scan_identity
+    token = await run_local(service._org_token, inn)
+    records = _pair_info_records(await service.client.info([number], token), [number])
+    record = records.get(number) or {}
+    info = record.get('cisInfo') or {}
+    children = info.get('child', info.get('cisChildren'))
+    # Some visibility profiles return the aggregate without its child list.
+    # Require a fresh, unambiguous parent for every locally registered KI.
+    if (children is None and not record.get('errorCode') and not record.get('errorMessage')
+            and info.get('status') in ('FORMED', 'INTRODUCED')):
+        codes = [s['raw_code'] for s in scans]
+        linked = _pair_info_records(await service.client.info(codes, token), codes)
+        children = [code for code, rec in linked.items()
+                    if not rec.get('errorCode') and not rec.get('errorMessage')
+                    and (rec.get('cisInfo') or {}).get('parent') == number
+                    and (rec.get('cisInfo') or {}).get('status') == 'INTRODUCED']
+    if (record.get('errorCode') or record.get('errorMessage')
+            or info.get('status') not in ('FORMED', 'INTRODUCED')
+            or not isinstance(children, list) or len(children) != len(scans)
+            or not all(isinstance(item, str) for item in children)
+            or {split_scan_identity(item) for item in children} != {s['cis'] for s in scans}):
+        raise WarehouseError('ЧЗ не подтвердил действующий состав КИТУ. Ничего не добавлено.', 409)
+
+
+def commit(store, doc, number, scans, details, line_id):
+    from warehouse_mobile import begin, finish, current_scan
+    from warehouse_pn_receipt import save_scan
+    key = doc['id']
+    with store.database.atomic_import() as db:
+        begin(db, key)
+        current = store._doc(db, key)
+        store._active(current)
+        store._require_isolation_ack(db, key)
+        store._assert_split_unlocked(db, key)
+        if current['version'] != doc['version'] or current['revision'] != doc['revision']:
+            raise WarehouseError('Задание изменилось. Повторите сканирование КИТУ.', 409)
+        # One mobile request covers all children, including its replay receipt.
+        token = current_scan.set(None)
+        try:
+            if details:
+                for scan, detail in zip(scans, details, strict=True):
+                    version = store._doc(db, key)['version']
+                    detail = dict(detail, kitu=number)
+                    if line_id:
+                        result = save_scan(store, dict(doc, version=version), scan, line_id, detail)
+                    else:
+                        result = store.add_scan(key, scan, checked_version=version, verification=detail)
+                    if result['duplicate']:
+                        raise WarehouseError('Вложение уже принято. Обновите задание.', 409)
+                store._event(db, key, 'receipt_kitu', dict(kitu=number, codes=[s['cis'] for s in scans]))
+                row = result['scan']
+            else:
+                row = next(s for s in doc['scans'] if s['cis'] == scans[0]['cis'])
+        finally:
+            current_scan.reset(token)
+        return finish(db, key, dict(kitu=number, added=len(details), total=len(scans),
+                                    duplicate=not details, scan=row, validated=bool(details),
+                                    quantity=sum(d['quantity'] for d in details)))
+
+
+async def receive(store, service, doc, number, selected, live_check):
+    from warehouse_service import shipment_results
+    from warehouse_pn_receipt import verify_codes
+    scans = await run_local(local_contents, store, number)
+    existing = {s['cis'] for s in doc['scans']}
+    overlap = sum(s['cis'] in existing for s in scans)
+    if overlap == len(scans):
+        return await run_local(commit, store, doc, number, scans, [], None)
+    if overlap:
+        raise WarehouseError(f'В задании уже есть {overlap} из {len(scans)} КИ этой упаковки. Сверьте состав.', 409)
+
+    line_id = None
+    expected = {e['cis']: e for e in doc['expected']}
+    if doc['receipt_mode'] == 'pn':
+        if len({s['gtin'] for s in scans}) != 1:
+            raise WarehouseError('Для приёмки по PN в КИТУ должен быть один GTIN.', 409)
+        bindings = {b['gtin']: b['line_id'] for b in doc['pn_bindings']}
+        line_id = selected or bindings.get(scans[0]['gtin'])
+        if not line_id:
+            raise WarehouseError(f'Выберите PN для всех {len(scans)} КИ упаковки', 422, 'pn_selection_required')
+    elif any(s['cis'] not in expected for s in scans):
+        raise WarehouseError('В КИТУ есть КИ вне задания приёмки. Ничего не добавлено.', 409)
+
+    candidates = [dict(s, id=f'kitu-{i}', scanned_at=datetime.now(timezone.utc).isoformat(),
+                       validation={'kitu': number}, document_gtin=line_id) for i, s in enumerate(scans)]
+    try:
+        async with asyncio.timeout(doc['runtime_settings']['values']['check_timeout_seconds']):
+            await confirm_contents(service, doc['org_inn'], number, scans)
+            if line_id:
+                details = await verify_codes(service, doc, candidates)
+            elif doc['check_on_scan'] or live_check:
+                result, _ = await shipment_results(service, dict(doc, scans=doc['scans']+candidates))
+                by_id = {d['scan_id']: d for d in result['codes']}
+                details = [by_id[s['id']] for s in candidates]
+                if any(r['remaining'] < 0 for r in result['rows']):
+                    raise WarehouseError('Количество превышает план приёмки', 409)
+            else:
+                details = [dict(cis=s['cis'], gtin=s['gtin'], quantity=expected[s['cis']]['quantity'],
+                                errors=[]) for s in scans]
+    except WarehouseError:
+        raise
+    except Exception as exc:
+        raise unavailable() from exc
+    for scan, detail in zip(scans, details, strict=True):
+        if detail.get('verification_pending'):
+            raise unavailable()
+        if detail['errors']:
+            raise WarehouseError('КИТУ не принят: '+'; '.join(detail['errors']), 409)
+        if not line_id and detail['quantity'] != expected[scan['cis']]['quantity']:
+            raise WarehouseError('Количество ЧЗ не совпадает с заданием приёмки', 409)
+    return await run_local(commit, store, doc, number, scans, details, line_id)
