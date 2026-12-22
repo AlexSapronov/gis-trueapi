@@ -43,8 +43,18 @@ def parse_xml(content, *, default_signer=None):
     if root.tag != 'Файл' or root.get('ВерсФорм') != '5.03':
         raise WarehouseError('Поддерживается только титул продавца УПД формата 5.03')
     document = root.find('Документ')
-    if default_signer is not None and document is not None and document.find('Подписант') is None:
-        document.append(default_signer())
+    if default_signer is not None and document is not None:
+        signers = document.findall('Подписант')
+        if not signers:
+            document.append(default_signer())
+        elif len(signers) == 1:
+            # Diadoc can export an unsigned title with just this placeholder.
+            node = signers[0]
+            if (dict(node.attrib) == {'ТипПодпис': '3'} and len(node) == 0
+                    and not (node.text or '').strip()):
+                replacement = default_signer()
+                replacement.tail = node.tail
+                document.replace(node, replacement)
     validate(root)
     if document.get('Функция') not in {'СЧФДОП', 'ДОП'}:
         raise WarehouseError('Нужен УПД с функцией СЧФДОП или ДОП')

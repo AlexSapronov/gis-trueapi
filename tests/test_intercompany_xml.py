@@ -101,11 +101,14 @@ def test_wrong_output_codes_block_download(monkeypatch):
         build_archive(book(('T1', 3, 'A', DT1)), [upload(xml())])
 
 
-def test_intercompany_adds_only_missing_signers():
+@pytest.mark.parametrize('placeholder', [False, True])
+def test_intercompany_missing_or_diadoc_signer(placeholder):
     root = parse_xml(xml())
     document = root.find('Документ')
     signer = document.find('Подписант')
     document.remove(signer)
+    if placeholder:
+        E.SubElement(document, 'Подписант', ТипПодпис='3')
     missing = E.tostring(root, encoding='UTF-8')
     with pytest.raises(WarehouseError):
         parse_xml(missing)  # Ordinary UPD processing stays strict.
@@ -122,8 +125,23 @@ def test_intercompany_adds_only_missing_signers():
     assert first.find('.//КИЗ').text == '01'+GTIN+'21A'
 
 
-def test_intercompany_rejects_incomplete_signer():
+@pytest.mark.parametrize('attrs', [{}, {'ТипПодпис': '1'}, {'ТипПодпис': '3', 'Должн': 'Директор'}])
+def test_intercompany_rejects_incomplete_signer(attrs):
     root = parse_xml(xml())
-    root.find('Документ/Подписант').clear()
+    signer = root.find('Документ/Подписант')
+    signer.clear()
+    signer.attrib.update(attrs)
     with pytest.raises(WarehouseError, match='XML не соответствует'):
         build_archive(book(('T1', 3, 'A', DT1)), [upload(E.tostring(root, encoding='UTF-8'))])
+
+
+def test_intercompany_keeps_named_type_three_signer():
+    root = parse_xml(xml())
+    signer = root.find('Документ/Подписант')
+    signer.set('ТипПодпис', '3')
+    data = book(('T1', 3, 'A', DT1))
+    result = build_archive(data, [upload(E.tostring(root, encoding='windows-1251'))])
+    with ZipFile(BytesIO(result)) as archive:
+        saved = parse_xml(archive.read(archive.namelist()[0]))
+    existing, = saved.findall('Документ/Подписант')
+    assert E.tostring(existing, with_tail=False) == E.tostring(signer, with_tail=False)
