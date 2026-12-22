@@ -16,8 +16,8 @@ function setup() {
       {id:'a',number:'10',date:'2026-11-12',kind:'shipment',org_name:'<script>alert(1)</script>',recipient_name:'"Клиент"',status:'active',scan_count:3},
       {id:'b',number:'2',date:'2026-11-13',kind:'receipt',org_name:'Организация',status:'active',scan_count:0,pending_returns:1,open_issues:1}],
     esc:s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
-    status:()=> 'В работе',stamp:s=>s||'—'});
-  vm.runInContext(render,context);
+    stamp:s=>s||'—'});
+  vm.runInContext(source.slice(source.indexOf('const stageLabel ='),source.indexOf('function message(')) + render,context);
   return {context,container,sort,writes:()=>writes,focused:()=>focused,draw:()=>context.renderDocumentList()};
 }
 test('list preserves the globally sorted server page',()=>{
@@ -51,6 +51,10 @@ test('warehouse stage labels are server-derived and badge styles retain the stag
   const line=source.slice(source.indexOf('const stageLabel ='),source.indexOf('function message('));
   const blocked={kind:'shipment',warehouse_state:'packing_ready',warehouse_status:'Можно паковать',marking_policy:{warning:'Уточните у менеджера'}};
   assert.equal(vm.runInNewContext(line+';status(doc)',{doc:blocked}),'Уточните действие с КМ');
+  const list=setup();
+  Object.assign(list.context.listedDocuments[0],blocked);
+  list.draw();
+  assert.match(list.container.innerHTML,/data-status="clarify">Уточните действие с КМ</);
   for(const [state,label] of [['waiting_invoice','Ожидает бух. накладной'],['split_required','Требуется разбивка кодов'],['packing_ready','Можно паковать']]) {
     const d={status:'active',kind:'shipment',warehouse_state:state,warehouse_status:label};
     assert.equal(vm.runInNewContext(line+';status(doc)',{doc:d}),label);
