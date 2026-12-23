@@ -138,3 +138,18 @@ test('a further change to business context invalidates recovery approval',()=>{
   mobile.context({...doc,org_inn:'changed'},true,true);
   assert.equal(sent.filter(m=>m.type==='retry').length,0);
 });
+
+test('KITU feedback shows the count and the server reason for a failed membership check',async()=>{
+  const shown=[];
+  const window={WarehouseHost:{postMessage(){}}, ScanScreen:{hide(){},blocked:()=>false,
+    show:(...args)=>shown.push(args),error:(...args)=>shown.push(args)}};
+  window.top=window;
+  vm.runInNewContext(source,{window,document:{addEventListener(){},documentElement:{}},MutationObserver:class{observe(){}}});
+  window.WarehouseMobile.context({id:'job'},true);
+  const reply=(state,body)=>window.WarehouseHost.onmessage({data:JSON.stringify({
+    type:'result',id:'read',v:1,state,body,document:'job'})});
+  await reply('verified',{kitu:'box',added:10,total:10,mobile:{quantity:1500}});
+  assert.equal(shown[0][2],'Добавлено КМ: 10 из 10');
+  await reply('action',{code:'kitu_links',message:'Подтверждено 9 из 10'});
+  assert.equal(shown[1][0],'Подтверждено 9 из 10');
+});

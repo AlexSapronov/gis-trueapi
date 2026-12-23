@@ -1,6 +1,7 @@
 """Receive a locally issued transport unit as one atomic scanner operation."""
 import asyncio
 import json
+import logging
 import re
 from datetime import datetime, timezone
 
@@ -36,28 +37,53 @@ def local_contents(store, number):
 
 async def confirm_contents(service, inn, number, scans):
     from service import _pair_info_records
+    from trueapi import TrueApiError
     from warehouse_service import split_scan_identity
+
     token = await run_local(service._org_token, inn)
-    records = _pair_info_records(await service.client.info([number], token), [number])
+    try:
+        rows = await service.client.info([number], token)
+    except TrueApiError as exc:
+        if exc.status not in (400, 403, 404, 422):
+            raise
+        rows = []
+    if len(rows) == 1 and isinstance(rows[0], dict) and (rows[0].get('errorCode') or rows[0].get('errorMessage')):
+        # A per-code API error may omit both identity fields.
+        if not rows[0].get('cisInfo') and not rows[0].get('requestedCis') and not rows[0].get('cis'):
+            rows = []
+    records = _pair_info_records(rows, [number])
     record = records.get(number) or {}
     info = record.get('cisInfo') or {}
-    children = info.get('child', info.get('cisChildren'))
-    # Some visibility profiles return the aggregate without its child list.
-    # Require a fresh, unambiguous parent for every locally registered KI.
-    if (children is None and not record.get('errorCode') and not record.get('errorMessage')
-            and info.get('status') in ('FORMED', 'INTRODUCED')):
-        codes = [s['raw_code'] for s in scans]
-        linked = _pair_info_records(await service.client.info(codes, token), codes)
-        children = [code for code, rec in linked.items()
-                    if not rec.get('errorCode') and not rec.get('errorMessage')
-                    and (rec.get('cisInfo') or {}).get('parent') == number
-                    and (rec.get('cisInfo') or {}).get('status') == 'INTRODUCED']
-    if (record.get('errorCode') or record.get('errorMessage')
-            or info.get('status') not in ('FORMED', 'INTRODUCED')
-            or not isinstance(children, list) or len(children) != len(scans)
-            or not all(isinstance(item, str) for item in children)
-            or {split_scan_identity(item) for item in children} != {s['cis'] for s in scans}):
-        raise WarehouseError('ЧЗ не подтвердил действующий состав КИТУ. Ничего не добавлено.', 409)
+    status = info.get('status')
+    error = record.get('errorCode') or record.get('errorMessage')
+    children = info.get('child') if info.get('child') is not None else info.get('cisChildren')
+    if status and status not in ('FORMED', 'INTRODUCED'):
+        raise WarehouseError(f'ЧЗ: статус КИТУ {str(status)[:40]}. Сверьте упаковку в ЛК.', 409, 'kitu_status')
+    if info.get('countChildren') not in (None, '', len(scans), str(len(scans))):
+        raise WarehouseError('Количество вложений КИТУ в ЧЗ отличается от локального состава.', 409, 'kitu_mismatch')
+    if children is not None:
+        if (not isinstance(children, list) or len(children) != len(scans)
+                or not all(isinstance(item, str) for item in children)
+                or {split_scan_identity(item) for item in children} != {s['cis'] for s in scans}):
+            raise WarehouseError('Состав КИТУ в ЧЗ отличается от локального состава.', 409, 'kitu_mismatch')
+        if status and not error:
+            return
+
+    # A receiver may only see the children. Never accept the local manifest alone.
+    codes = [s['raw_code'] for s in scans]
+    linked = _pair_info_records(await service.client.info(codes, token), codes)
+    confirmed = 0
+    for code in codes:
+        child = linked.get(code) or {}
+        ci = child.get('cisInfo') or {}
+        if child.get('errorCode') or child.get('errorMessage') or ci.get('status') != 'INTRODUCED':
+            continue
+        parents = [ci[k] for k in ('parent', 'parentCis', 'parentCode') if ci.get(k)]
+        if parents and all(parent == number for parent in parents):
+            confirmed += 1
+    if confirmed != len(scans):
+        raise WarehouseError(f'ЧЗ подтвердил состав КИТУ для {confirmed} из {len(scans)} КИ. Проверьте вложения в ЛК.',
+                             409, 'kitu_links')
 
 
 def commit(store, doc, number, scans, details, line_id):
@@ -135,9 +161,12 @@ async def receive(store, service, doc, number, selected, live_check):
             else:
                 details = [dict(cis=s['cis'], gtin=s['gtin'], quantity=expected[s['cis']]['quantity'],
                                 errors=[]) for s in scans]
-    except WarehouseError:
+    except WarehouseError as exc:
+        logging.getLogger(__name__).warning('KITU receipt doc=%s box=%s refusal=%s', doc['id'], number, exc.code)
         raise
     except Exception as exc:
+        logging.getLogger(__name__).warning('KITU receipt doc=%s box=%s error=%s http=%s',
+            doc['id'], number, type(exc).__name__, getattr(exc, 'status', None))
         raise unavailable() from exc
     for scan, detail in zip(scans, details, strict=True):
         if detail.get('verification_pending'):

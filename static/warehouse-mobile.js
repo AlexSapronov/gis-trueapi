@@ -58,6 +58,10 @@
         row.attempts>=5 ? 'Сверьте задание и повторите отправку.' : 'Дождитесь отправки после восстановления связи.', 'Нет подтверждения');
     } else {
       const msg=row.result?.message || row.error;
+      if(row.result?.code?.startsWith('kitu_')) {
+        screen?.error(msg,'Сверьте состав в ЧЗ. До повторной отправки новые сканы не нужны.','КИТУ не принят');
+        return;
+      }
       const help=window.WarehouseGuide?.explain(screen?.reason(msg),row.result?.code);
       screen?.error(help?.title || 'Сверьте задание.',help?.action || 'Отложите упаковку. Проверьте очередь.', 'КМ не добавлен');
     }
@@ -180,6 +184,9 @@
       const row={...m,result:b};
       if(approvedConflict(row))screen?.hide();
       else { if(m.state==='action')recovery=null; failure(row); }
+    } else if(b.kitu && ['saved','verified'].includes(m.state)) {
+      window.WarehouseGuide?.signal('accepted');
+      screen?.show('good','КИТУ принят',`Добавлено КМ: ${b.added} из ${b.total}`,itemLabel(b),{ms:3000});
     } else if(m.state==='duplicate') {
       window.WarehouseGuide?.signal('duplicate');
       screen?.show('repeat','Повтор',itemLabel(b),

@@ -125,3 +125,27 @@ async def test_transport_parent_fallback(tmp_path):
         await add_warehouse_scan(store, svc, doc['id'], NUMBER)
     assert not store.get(doc['id'])['scans']
     assert (await add_warehouse_scan(store, svc, doc['id'], NUMBER))['added']==10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('missing', [[], [{'errorCode': 'NOT_FOUND'}], [{'requestedCis': NUMBER, 'errorCode': 'NOT_FOUND'}],
+                                     [{'cisInfo': {'cis': NUMBER}}]])
+async def test_box_hidden_from_receiver_requires_all_links(tmp_path, missing):
+    store, svc, doc = setup_receipt(tmp_path)
+    rows = [dict(cisInfo=dict(cis=c, status='INTRODUCED', parent=NUMBER)) for c in CODES]
+    conflict = [*rows[:-1], dict(cisInfo=dict(cis=CODES[-1], status='INTRODUCED', parent='other'))]
+    svc.client.info.side_effect = [missing, conflict, missing, rows]
+    with pytest.raises(WarehouseError, match='9 из 10'):
+        await add_warehouse_scan(store, svc, doc['id'], NUMBER)
+    assert not store.get(doc['id'])['scans']
+    assert (await add_warehouse_scan(store, svc, doc['id'], NUMBER))['added'] == 10
+
+
+@pytest.mark.asyncio
+async def test_dissolved_kitu_never_falls_back(tmp_path):
+    store, svc, doc = setup_receipt(tmp_path)
+    svc.client.info.return_value = [dict(cisInfo=dict(cis=NUMBER, status='DISAGGREGATION'))]
+    with pytest.raises(WarehouseError, match='DISAGGREGATION'):
+        await add_warehouse_scan(store, svc, doc['id'], NUMBER)
+    svc.client.info.assert_awaited_once()
+    assert not store.get(doc['id'])['scans']
