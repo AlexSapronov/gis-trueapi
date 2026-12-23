@@ -79,7 +79,7 @@ def virtual_document(documents,selected):
 
 
 def accounting_parts(doc,links):
-    """Replay the already checked FIFO order, retaining the accounting Number."""
+    """Keep valid FIFO allocations, otherwise fit whole codes as in warehouse checks."""
     rows=doc['gtd_rows']
     if Counter((str(r['good_id']),r['declaration'],r['quantity']) for r in rows)!=Counter(
             (str(r['good_id']),r['declaration'],r['quantity']) for r in links):
@@ -92,7 +92,7 @@ def accounting_parts(doc,links):
         if match is None:return None
         link=pending.pop(match)
         if not link.get('number'):return None
-        targets[row['gtin']].append([link['number'],row['quantity']])
+        targets[row['gtin']].append((link['number'],row['declaration'],row['quantity']))
     ordering={}
     for split in doc['splits']:
         for index,item in enumerate(split.get('expected_codes') or []):
@@ -100,18 +100,46 @@ def accounting_parts(doc,links):
     details={r['scan_id']:r for r in (doc['result'] or {}).get('codes',[])}
     scans=defaultdict(list)
     for scan in doc['scans']:scans[scan.get('document_gtin') or scan['gtin']].append(scan)
+    if scans.keys()!=targets.keys():return None
     result=defaultdict(list)
     for gtin,items in scans.items():
-        groups=targets.get(gtin,[]);index=0
         items.sort(key=lambda s:ordering.get(s['cis'],(s['scanned_at'],'',-1)))
-        for scan in items:
-            qty=details.get(scan['id'],{}).get('quantity')
-            if index>=len(groups) or type(qty) is not int or qty<=0 or qty>groups[index][1]:return None
-            result[groups[index][0]].append(scan['id']);groups[index][1]-=qty
-            if groups[index][1]==0:index+=1
-        if index!=len(groups):return None
-    if any(gtin not in scans for gtin in targets):return None
+        packs=[details.get(scan['id'],{}) for scan in items]
+        if any(type(p.get('quantity')) is not int or p['quantity']<=0 or p.get('errors') for p in packs):
+            return None
+        numbers=_pack_invoice_numbers(packs,targets[gtin])
+        if numbers is None:return None
+        for scan,number in zip(items,numbers):
+            result[number].append(scan['id'])
     return result
+
+
+def _pack_invoice_numbers(packs,rows):
+    # Preserve existing selections when the original row order already fits.
+    if sum(p['quantity'] for p in packs)!=sum(qty for _,_,qty in rows):
+        return None
+    numbers=[]
+    left=0
+    pending=iter(rows)
+    for pack in packs:
+        if not left:
+            number,_,left=next(pending)
+        left-=pack['quantity']
+        if left<0:break
+        numbers.append(number)
+    else:
+        return numbers
+
+    # Internal accounting row boundaries do not require a physical split.
+    # A declaration shared by two invoices still needs two separate bins.
+    from warehouse_service import _assign_whole_codes_to_gtd_bins
+    bins=Counter()
+    for number,declaration,quantity in rows:
+        bins[number,declaration]+=quantity
+    assignment,remaining=_assign_whole_codes_to_gtd_bins(packs,list(bins.values()))
+    if len(assignment)!=len(packs) or any(remaining):return None
+    keys=list(bins)
+    return [keys[assignment[i]][0] for i in range(len(packs))]
 
 
 def inspection(content,doc,aliases,documents):
@@ -194,24 +222,23 @@ def analyse(store,content,manual_ids=None):
             selected.append(selection(by_id[i],mapped[number] if links else None))
         method='Выбрано вручную'
     else:
-        parts={};blocked=set()
+        parts={};blocked=set();mismatched=set()
         for doc in documents:
             for item in linked.get(doc['id'],[]):
-                if (number in {l.get('number') for l in item['accounting_links']} and doc not in ready
-                        and Counter((str(r['good_id']),r['declaration'],r['quantity']) for r in doc['gtd_rows'])==Counter(
-                            (str(l['good_id']),l['declaration'],l['quantity']) for l in item['accounting_links'])):
-                    blocked.add(doc['number']);break
-                mapped=accounting_parts(doc,item['accounting_links'])
-                if mapped is None:
-                    if any(l.get('number')==number for l in item['accounting_links']):
-                        blocked.add(doc['number'])
+                links=item['accounting_links']
+                if not any(link.get('number')==number for link in links):continue
+                if doc not in ready:
+                    blocked.add(doc['number'])
                     continue
-                if number in mapped:
-                    if doc not in ready:blocked.add(doc['number'])
-                    else:parts[doc['id']]=mapped[number]
-                break
+                mapped=accounting_parts(doc,links)
+                if not mapped or number not in mapped:
+                    mismatched.add(doc['number'])
+                else:
+                    parts[doc['id']]=mapped[number]
         if blocked:
             return {**base,'message':'Связанные отгрузки ещё не готовы: '+', '.join(sorted(blocked))}
+        if mismatched:
+            return {**base,'message':'Не удалось распределить целые КМ по бух. накладным и ГТД. Проверьте разбивку отгрузок: '+', '.join(sorted(mismatched))}
         if parts:
             selected=[selection(d,parts[d['id']]) for d in ready if d['id'] in parts];method='Номер бух. накладной и ИНН'
         else:

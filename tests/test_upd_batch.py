@@ -13,7 +13,7 @@ from models import Organization
 from organizations import registry
 from warehouse_store import WarehouseStore
 from upd_xml import parse_xml,inspect_xml
-from test_upd import xml,ORG,BUYER,GTIN,DT1
+from test_upd import xml,ORG,BUYER,GTIN,DT1,DT2
 
 HEADERS={'X-Admin-Key':'batch-test'}
 BASE='/api/admin/warehouse/upd-batches'
@@ -383,3 +383,34 @@ def test_replaced_accounting_number_never_auto_matches_obsolete_xml(setup):
     store.save_bulk_report({'results':[{**replacement,'accounting_links':[]}]})
     removed=upload(client,content('BUH-NEW'))
     assert not removed['files'][0]['meta']['selection']
+
+
+def test_batch_groups_same_declaration_without_splitting_packs(setup):
+    store,client=setup
+    doc=completed(store,quantities=(14,500,1500))
+    link(store,doc,[('BUH1',1000,DT1),('BUH1',1000,DT1),('BUH1',14,DT1)])
+    job=prepare(client,upload(client,content(quantity=2014)))
+    assert job['files'][0]['status']=='ready',job
+    assert job['files'][0]['meta']['policy']['warning']
+    assert len(job['files'][0]['meta']['selection'][0]['scan_ids'])==3
+
+
+def test_batch_reorders_whole_packs_and_keeps_invoice_boundaries(setup):
+    store,client=setup
+    doc=completed(store,quantities=(130,210,210))
+    link(store,doc,[('BUH1',210,DT1),('BUH2',340,DT1)])
+    job=upload(client,content('BUH1',quantity=210),content('BUH2',quantity=340))
+    first,second=[f['meta']['selection'][0]['scan_ids'] for f in job['files']]
+    assert first==[doc['scans'][1]['id']]
+    assert second==[doc['scans'][0]['id'],doc['scans'][2]['id']]
+    job=prepare(client,prepare(client,job),1)
+    assert all(f['status']=='ready' for f in job['files'])
+
+
+@pytest.mark.parametrize('other,dt',[('BUH2',DT1),('BUH1',DT2)])
+def test_batch_never_combines_distinct_invoices_or_declarations(setup,other,dt):
+    store,client=setup
+    doc=completed(store,quantities=(3,))
+    link(store,doc,[('BUH1',1,DT1),(other,2,dt)])
+    job=upload(client,content())
+    assert not job['files'][0]['meta']['selection']
