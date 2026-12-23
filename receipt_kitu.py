@@ -1,4 +1,4 @@
-"""Receive a locally issued transport unit as one atomic scanner operation."""
+"""Scan a locally issued transport unit as one atomic scanner operation."""
 import asyncio
 import json
 import logging
@@ -108,10 +108,12 @@ def commit(store, doc, number, scans, details, line_id):
                     if line_id:
                         result = save_scan(store, dict(doc, version=version), scan, line_id, detail)
                     else:
-                        result = store.add_scan(key, scan, checked_version=version, verification=detail)
+                        target = scan.get('document_gtin')
+                        result = store.add_scan(key, scan, target, bool(target),
+                                                checked_version=version, verification=detail)
                     if result['duplicate']:
                         raise WarehouseError('Вложение уже принято. Обновите задание.', 409)
-                store._event(db, key, 'receipt_kitu', dict(kitu=number, codes=[s['cis'] for s in scans]))
+                store._event(db, key, doc['kind']+'_kitu', dict(kitu=number, codes=[s['cis'] for s in scans]))
                 row = result['scan']
             else:
                 row = next(s for s in doc['scans'] if s['cis'] == scans[0]['cis'])
@@ -122,7 +124,30 @@ def commit(store, doc, number, scans, details, line_id):
                                     quantity=sum(d['quantity'] for d in details)))
 
 
-async def receive(store, service, doc, number, selected, live_check):
+async def shipment_bindings(store, doc, scans, target, confirmed):
+    lines = {line['gtin']: line['pn'] for line in doc['lines'] if line['gtin']}
+    missing = {s['gtin'] for s in scans} - lines.keys()
+    bindings = {}
+    for gtin in sorted(missing):
+        prior = await run_local(store.remembered_shipment_pn, doc['id'], gtin)
+        if prior:
+            bindings[gtin] = (prior['document_gtin'], prior['pn'])
+        elif not doc['runtime_settings']['values']['worker_confirm_shipment_pn']:
+            raise WarehouseError('Для КИТУ требуется подтверждение PN ответственным.', 409, 'pn_approval_required')
+        elif len(missing) != 1:
+            raise WarehouseError('В КИТУ несколько неизвестных GTIN. Согласуйте соответствия PN.', 409)
+        elif not confirmed or not lines.get(target):
+            raise WarehouseError(f'GTIN {gtin} отсутствует в задании. Подтвердите PN вложений КИТУ.',
+                                 422, 'gtin_not_in_document')
+        else:
+            bindings[gtin] = (target, lines[target])
+    return bindings
+
+
+async def receive(store, service, doc, number, selected, live_check, document_gtin=None, pn_confirmed=False):
+    shipment = doc['kind'] == 'shipment'
+    if doc.get('scan_rejection'):
+        raise WarehouseError('Подтвердите изъятие ошибочной позиции для проверки.', 409, 'isolation_required')
     from warehouse_service import shipment_results
     from warehouse_pn_receipt import verify_codes
     scans = await run_local(local_contents, store, number)
@@ -135,7 +160,12 @@ async def receive(store, service, doc, number, selected, live_check):
 
     line_id = None
     expected = {e['cis']: e for e in doc['expected']}
-    if doc['receipt_mode'] == 'pn':
+    if shipment:
+        bindings = await shipment_bindings(store, doc, scans, document_gtin, pn_confirmed)
+        for scan in scans:
+            if scan['gtin'] in bindings:
+                scan['document_gtin'], scan['confirmed_pn'] = bindings[scan['gtin']]
+    elif doc['receipt_mode'] == 'pn':
         if len({s['gtin'] for s in scans}) != 1:
             raise WarehouseError('Для приёмки по PN в КИТУ должен быть один GTIN.', 409)
         bindings = {b['gtin']: b['line_id'] for b in doc['pn_bindings']}
@@ -152,12 +182,14 @@ async def receive(store, service, doc, number, selected, live_check):
             await confirm_contents(service, doc['org_inn'], number, scans)
             if line_id:
                 details = await verify_codes(service, doc, candidates)
-            elif doc['check_on_scan'] or live_check:
+            elif shipment or doc['check_on_scan'] or live_check:
                 result, _ = await shipment_results(service, dict(doc, scans=doc['scans']+candidates))
+                if len(result['codes']) != len(doc['scans']) + len(candidates):
+                    raise unavailable()
                 by_id = {d['scan_id']: d for d in result['codes']}
                 details = [by_id[s['id']] for s in candidates]
                 if any(r['remaining'] < 0 for r in result['rows']):
-                    raise WarehouseError('Количество превышает план приёмки', 409)
+                    raise WarehouseError('Количество превышает план задания', 409)
             else:
                 details = [dict(cis=s['cis'], gtin=s['gtin'], quantity=expected[s['cis']]['quantity'],
                                 errors=[]) for s in scans]
@@ -173,6 +205,14 @@ async def receive(store, service, doc, number, selected, live_check):
             raise unavailable()
         if detail['errors']:
             raise WarehouseError('КИТУ не принят: '+'; '.join(detail['errors']), 409)
-        if not line_id and detail['quantity'] != expected[scan['cis']]['quantity']:
+        if not shipment and not line_id and detail['quantity'] != expected[scan['cis']]['quantity']:
             raise WarehouseError('Количество ЧЗ не совпадает с заданием приёмки', 409)
-    return await run_local(commit, store, doc, number, scans, details, line_id)
+    added = await run_local(commit, store, doc, number, scans, details, line_id)
+    if shipment and result['rows'] and all(row['remaining'] == 0 for row in result['rows']):
+        from warehouse_service import check_document
+        try:
+            await check_document(store, service, doc['id'])
+        except Exception:
+            # The mobile acknowledgement has already committed. Never resend these scans.
+            logging.getLogger(__name__).exception('KITU shipment check failed doc=%s', doc['id'])
+    return added

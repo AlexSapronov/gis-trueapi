@@ -149,3 +149,81 @@ async def test_dissolved_kitu_never_falls_back(tmp_path):
         await add_warehouse_scan(store, svc, doc['id'], NUMBER)
     svc.client.info.assert_awaited_once()
     assert not store.get(doc['id'])['scans']
+
+
+def shipment(store, plan=1500, number='S1', gtin=GTIN):
+    header = dict(kind='shipment', number=number, date='2026-12-23', org_inn=NUMBER[:10],
+                  org_name='Test', recipient_inn='1234567890', recipient_name='Buyer', strict_owner=True)
+    doc = store.create(header, [dict(pn='PN-1', quantity=plan, gtin=gtin, pn_source='excel')], [])
+    return store.start(doc['id'])['id']
+
+
+def sales_service(svc):
+    svc.tokens = SimpleNamespace(has=lambda inn:False)
+    item = svc.scan_batch.return_value[0]
+    item.as_dict = lambda **kwargs: dict(raw_api=item.raw_api)
+    return svc
+
+
+@pytest.mark.asyncio
+async def test_ship_kitu(tmp_path):
+    store, svc, _ = setup_receipt(tmp_path)
+    sales_service(svc)
+    key = shipment(store)
+    response = await add_warehouse_scan(store, svc, key, NUMBER)
+    assert response['added'] == 10 and response['quantity'] == 1500
+    doc = store.get(key)
+    assert len(doc['scans']) == 10
+    assert all(s['validation']['kitu'] == NUMBER and not s['has_crypto'] for s in doc['scans'])
+    assert doc['result']['ok']
+    assert (await add_warehouse_scan(store, svc, key, NUMBER))['duplicate']
+    other = shipment(store, number='S2')
+    with pytest.raises(WarehouseError, match='закреплена'):
+        await add_warehouse_scan(store, svc, other, NUMBER)
+    assert not store.get(other)['scans']
+
+
+@pytest.mark.asyncio
+async def test_ship_kitu_overflow_and_late_conflict(tmp_path):
+    store, svc, _ = setup_receipt(tmp_path)
+    sales_service(svc)
+    key = shipment(store, 1499)
+    with pytest.raises(WarehouseError, match='превышает'):
+        await add_warehouse_scan(store, svc, key, NUMBER)
+    assert not store.get(key)['scans']
+    store.add_scan(key, scan_data(CODES[-1]+'\x1d93abcd'), checked_version=store.get(key)['version'])
+    other = shipment(store, number='S2')
+    with pytest.raises(WarehouseError, match='закреплена'):
+        await add_warehouse_scan(store, svc, other, NUMBER)
+    assert not store.get(other)['scans']
+    with pytest.raises(WarehouseError, match='уже есть'):
+        await add_warehouse_scan(store, svc, key, NUMBER)
+
+
+@pytest.mark.asyncio
+async def test_ship_kitu_mobile_bcib_and_recheck(tmp_path):
+    from accounting_export import collect_scans, utc_now
+    from warehouse_service import check_document
+    store, svc, _ = setup_receipt(tmp_path)
+    sales_service(svc)
+    key = shipment(store)
+    with store.connection(True) as db:
+        db.execute('INSERT INTO warehouse_shipment_sources VALUES(?,?,?)', (NUMBER[:10], '1234567', key))
+    doc = store.get(key)
+    ctx = warehouse_mobile.ScanRequest(str(uuid4()), 'terminal', 'fingerprint', key,
+                                       'shipment', doc['version'], doc['revision'])
+    token = warehouse_mobile.current_scan.set(ctx)
+    try:
+        result = await add_warehouse_scan(store, svc, key, NUMBER)
+        assert result['mobile']['quantity'] == 1500
+        with pytest.raises(warehouse_mobile.ReplayScan):
+            await add_warehouse_scan(store, svc, key, NUMBER)
+    finally:
+        warehouse_mobile.current_scan.reset(token)
+    rows, _ = await collect_scans(store, utc_now())
+    assert sorted(row['Code'] for row in rows) == CODES
+    assert all(row['QuantityInPack'] == 150 for row in rows)
+    svc.client.info.return_value[0]['cisInfo']['child'] = CODES[:-1]
+    with pytest.raises(WarehouseError, match='Состав'):
+        await check_document(store, svc, key)
+    assert not store.get(key)['can_complete']
