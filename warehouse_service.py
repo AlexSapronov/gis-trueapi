@@ -381,7 +381,7 @@ async def shipment_results(service, doc):
             reasons.append('Состав документа изменён после подтверждения PN; удалите скан и подтвердите заново')
         if document_gtin not in totals:
             reasons.append('Лишний GTIN, отсутствует в документе')
-        if not scan['has_crypto'] and not (doc.get('kind') == 'receipt' and (scan.get('validation') or {}).get('kitu')):
+        if not scan['has_crypto'] and not (scan.get('validation') or {}).get('kitu'):
             reasons.append('Нет полной криптографической части; замените скан полным КМ')
         if not scan.get('document_gtin') and isinstance(api.get('model'), str) and api['model'].strip():
             pns[scan['gtin']] = api['model'].strip()
@@ -563,6 +563,17 @@ async def check_document(store, service, document_id):
         async with asyncio.timeout(policy['check_timeout_seconds']):
             if doc['kind'] == 'shipment':
                 doc = await refresh_gtd_splits(store, service, doc)
+                from receipt_kitu import confirm_contents, local_contents
+                packages = {}
+                for scan in doc['scans']:
+                    number = (scan.get('validation') or {}).get('kitu')
+                    if number:
+                        packages.setdefault(number, []).append(scan)
+                for number, children in packages.items():
+                    original = await run_local(local_contents, store, number)
+                    if {s['cis'] for s in original} != {s['cis'] for s in children}:
+                        raise warehouse_store.WarehouseError('В задании неполный состав КИТУ. Сверьте сканы упаковки.', 409)
+                    await confirm_contents(service, doc['org_inn'], number, children)
                 result, pns = await shipment_results(service, doc)
                 (await run_local(store.assert_document_available, doc))
                 if ((result.get('gtd') or {}).get('split_required')
@@ -633,11 +644,11 @@ async def add_warehouse_scan(store, service, document_id, raw_code, document_gti
     for attempt in range(2):
         document_gtin,pn_confirmed=requested_gtin,requested_confirmation
         doc=(await run_local(store.get, document_id))
-        if doc['kind'] == 'receipt':
+        if doc['kind'] in ('receipt', 'shipment'):
             from receipt_kitu import transport_number, receive
             number = transport_number(raw_code)
             if number:
-                return await receive(store, service, doc, number, pn_line_id, live_check)
+                return await receive(store, service, doc, number, pn_line_id, live_check, document_gtin, pn_confirmed)
         if doc.get('receipt_mode')=='pn':
             from warehouse_pn_receipt import add_pn_receipt_scan
             return await add_pn_receipt_scan(store,service,doc,raw_code,pn_line_id)
