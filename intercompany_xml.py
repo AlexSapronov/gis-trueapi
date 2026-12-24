@@ -79,6 +79,25 @@ def index_rows(sheet, strings):
     return invoices
 
 
+def description_typo(left, right):
+    """Allow one letter edit in a descriptive word, never in the leading PN."""
+    a, b = left.split(), right.split()
+    if not a or len(a) != len(b) or a[0] != b[0] or not re.search(r'[0-9]', a[0]):
+        return False
+    changes = [(x, y) for x, y in zip(a, b) if x != y]
+    if len(changes) != 1:
+        return False
+    short, long = sorted(changes[0], key=len)
+    if len(short) < 4 or not short.isalpha() or not long.isalpha():
+        return False
+    if len(short) == len(long):
+        return sum(x != y for x, y in zip(short, long)) == 1
+    if len(long) != len(short) + 1:
+        return False
+    pos = next((i for i, c in enumerate(short) if c != long[i]), len(short))
+    return short[pos:] == long[pos+1:]
+
+
 def matches(rows, values, label):
     name = clean(values['GoodName']).casefold()
     pn = re.sub(r'\s+\([^()]*\)$', '', name)
@@ -86,6 +105,26 @@ def matches(rows, values, label):
     if not candidates:
         candidates = [i for i, row in enumerate(rows) if clean(pn_of(row)).casefold() == pn]
     dt = clean(values['Declaration'])
+    if not candidates and dt:
+        # Never guess across declarations, explicit article conflicts or multiple rows.
+        allowed = {dt}
+        if len(dt.split('/')) == 4:
+            allowed.add(dt.rsplit('/', 1)[0])
+        possible = []
+        for i, row in enumerate(rows):
+            declarations = row.findall('СвДТ')
+            if len(declarations) != 1 or clean(declarations[0].get('НомерДТ')) not in allowed:
+                continue
+            extra = row.find('ДопСведТов')
+            article = clean(extra.get('АртикулТов')).casefold() if extra is not None else ''
+            if article and article != name.split()[0]:
+                continue
+            if description_typo(name, clean(row.get('НаимТов')).casefold()):
+                possible.append(i)
+        if len(possible) == 1:
+            return possible
+        if possible:
+            raise WarehouseError(f'{label}: неоднозначное сопоставление для {name}, ГТД {dt}')
     by_dt = defaultdict(list)
     for i in candidates:
         numbers = [clean(n.get('НомерДТ')) for n in rows[i].findall('СвДТ')]
@@ -113,6 +152,7 @@ def fill(root, source):
         raise WarehouseError('В XML уже есть маркировка или указан вывод из оборота')
     allocated = [[] for _ in rows]
     mapping, groups, owners, seen = {}, defaultdict(list), {}, set()
+    errors = []
     for line, values in source:
         label = f'XLSX, строка {line}'
         code = str(values['TRS']).strip()
@@ -129,13 +169,18 @@ def fill(root, source):
             qty = positive_integer(values['Amount'])
         except ValueError as exc:
             raise WarehouseError(f'{label}: {exc}') from exc
-        indices = tuple(matches(rows, values, label))
+        try:
+            indices = tuple(matches(rows, values, label))
+        except WarehouseError as exc:
+            errors.append(exc.message)
+            continue
         group = (clean(values['GoodId']), clean(values['Declaration']), indices)
         for i in indices:
             if owners.setdefault(i, group) != group:
                 raise WarehouseError(f'{label}: неоднозначные GoodId или ГТД для строки XML {i+1}')
         groups[group].append(dict(cis=code, gtin=code[2:16], quantity=qty))
 
+    ready = []
     for (good_id, dt, indices), packs in groups.items():
         sizes = []
         for i in indices:
@@ -148,9 +193,17 @@ def fill(root, source):
                 raise WarehouseError(f'Строка XML {i+1}: ожидаются штуки (796)')
             mapping[str(i)] = pn_of(row)
         total = sum(p['quantity'] for p in packs)
-        label = f'GoodId {good_id}, ГТД {dt or "—"}'
+        numbers = ', '.join(rows[i].get('НомСтр', str(i+1)) for i in indices)
+        label = f'Стр. {numbers}, {mapping[str(indices[0])]}, GoodId {good_id}, ГТД {dt or "—"}'
         if sum(sizes) != total:
-            raise WarehouseError(f'{label}: в XML {sum(sizes)} шт., в TRS {total} шт.')
+            errors.append(f'{label}: в XML {sum(sizes)} шт., в TRS {total} шт.')
+            continue
+        ready.append((indices, packs, sizes, label))
+    if errors:
+        invoice = root.find('Документ/СвСчФакт').get('НомерДок')
+        raise WarehouseError(f'Накладная {invoice}\n' + '\n'.join(errors))
+
+    for indices, packs, sizes, label in ready:
         assignment, remaining = _assign_whole_codes_to_gtd_bins(packs, sizes)
         if any(remaining) or len(assignment) != len(packs):
             raise WarehouseError(f'{label}: нельзя разделить упаковку между строками XML')

@@ -145,3 +145,50 @@ def test_intercompany_keeps_named_type_three_signer():
         saved = parse_xml(archive.read(archive.namelist()[0]))
     existing, = saved.findall('Документ/Подписант')
     assert E.tostring(existing, with_tail=False) == E.tostring(signer, with_tail=False)
+
+
+def test_description_typo_requires_unique_pn_declaration_and_total():
+    from intercompany_xml import accounting, fill
+
+    root = parse_xml(xml())
+    row = root.find('.//СведТов')
+    row.set('НаимТов', 'ABC123 microSIM holde hinged type (Соединитель)')
+    source = next(iter(accounting(book(('T1', 1, 'A', DT1+'/3'),
+                                       ('T1', 2, 'B', DT1+'/3'))).values()))
+    for _, values in source:
+        values['GoodName'] = 'ABC123 microSIM holder hinged type (Соединитель)'
+    data, _, _ = fill(deepcopy(root), source)
+    assert len(parse_xml(data).findall('.//КИЗ')) == 2
+    with pytest.raises(WarehouseError, match='в XML 3 шт., в TRS 1'):
+        fill(root, source[:1])
+    for name in ('ABC124 microSIM holde hinged type (Соединитель)',
+                 'ABC123 microSIM holde hinged other (Соединитель)'):
+        other = deepcopy(root)
+        other.find('.//СведТов').set('НаимТов', name)
+        with pytest.raises(WarehouseError, match='нет подходящей'):
+            fill(other, source)
+    for dt in ('', DT1+'/4'):
+        other = deepcopy(root)
+        other.find('.//СвДТ').set('НомерДТ', dt)
+        with pytest.raises(WarehouseError, match='нет подходящей'):
+            fill(other, source)
+    duplicate = deepcopy(row)
+    duplicate.set('НомСтр', '2')
+    root.find('.//ТаблСчФакт').insert(1, duplicate)
+    with pytest.raises(WarehouseError, match='неоднозначное'):
+        fill(root, source)
+
+
+def test_all_quantity_errors_and_unmatched_rows_in_one_invoice():
+    root = parse_xml(xml())
+    other = deepcopy(root.find('.//СведТов'))
+    other.set('НомСтр', '2')
+    other.find('СвДТ').set('НомерДТ', DT1+'/2')
+    root.find('.//ТаблСчФакт').insert(1, other)
+    data = book(('T1', 1, 'A', DT1), ('T1', 2, 'B', DT1+'/2'), ('T1', 3, 'C', 'OTHER'))
+    with pytest.raises(WarehouseError) as error:
+        build_archive(data, [upload(E.tostring(root, encoding='UTF-8'))])
+    message = str(error.value)
+    assert 'Накладная T1' in message and 'нет подходящей' in message
+    assert 'Стр. 1, XML-PN' in message and 'Стр. 2, XML-PN' in message
+    assert 'в TRS 1 шт.' in message and 'в TRS 2 шт.' in message
