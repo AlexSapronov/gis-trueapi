@@ -17,6 +17,9 @@ from zoneinfo import ZoneInfo
 import xlsxwriter
 
 MSK = ZoneInfo("Europe/Moscow")
+WORK_START = time(8)
+WORK_END = time(18, 30)
+WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт")
 KINDS = {"receipt": "Приёмка", "shipment": "Отгрузка"}
 ACTIONS = ("scan_added", "scan_removed", "scan_removed_for_gtd_split",
            "scan_rejected_requires_isolation", "completed", "reopened")
@@ -52,13 +55,36 @@ def manual_window(start: date, end: date, now: datetime):
             min(datetime.combine(end + timedelta(days=1), time.min, MSK), now))
 
 
+def working_days(start, end):
+    day = start.date()
+    while datetime.combine(day, WORK_START, MSK) < end:
+        if day.weekday() < len(WEEKDAYS) and datetime.combine(day, WORK_END, MSK) > start:
+            yield day
+        day += timedelta(days=1)
+
+
+def working_seconds(start, end):
+    if start.date() == end.date():
+        # Both endpoints have already passed the working-hours filter.
+        return (end - start).total_seconds()
+    return sum((min(end, datetime.combine(day, WORK_END, MSK))
+                - max(start, datetime.combine(day, WORK_START, MSK))).total_seconds()
+               for day in working_days(start, end))
+
+
 def previous_window(start, end):
-    # Weekly reports compare Mon–Fri at the identical cutoff. Arbitrary periods
-    # compare the immediately preceding equal number of calendar days.
-    shift = timedelta(days=7 if start.weekday() == 0 and end.weekday() == 4
-                      and end.date() - start.date() == timedelta(days=4)
-                      else max(1, (end.date()-start.date()).days + (end.time()!=time.min)))
-    return start-shift, end-shift
+    days = list(working_days(start, end))
+    if not days:
+        return start, start
+    # Match the number of shifts and the cutoff of the final shift.
+    day = days[0]
+    previous = []
+    while len(previous) < len(days):
+        day -= timedelta(days=1)
+        if day.weekday() < len(WEEKDAYS):
+            previous.append(day)
+    cutoff = min(end, datetime.combine(days[-1], WORK_END, MSK))
+    return datetime.combine(previous[-1], WORK_START, MSK), datetime.combine(previous[0], cutoff.time(), MSK)
 
 
 def percentile(values, p):
@@ -121,7 +147,8 @@ def aggregate(events, start, end):
     result = {}
     for kind in KINDS:
         period = sorted((e for e in events if e["kind"] == kind and start <= e["at"] < end
-                         and e["event_at"] < end), key=lambda e:(e["at"],e["id"]))
+                         and e["event_at"] < end and e["at"].weekday() < len(WEEKDAYS)
+                         and WORK_START <= e["at"].time() < WORK_END), key=lambda e:(e["at"],e["id"]))
         scans = [e for e in period if e["action"]=="scan_added" and e["actor"]=="warehouse"]
         counts = Counter(e["action"] for e in period)
         docs, groups, proxy_groups, devices = defaultdict(list), defaultdict(list), defaultdict(list), Counter()
@@ -153,13 +180,13 @@ def aggregate(events, start, end):
             state = [e for e in history if e["action"] in ("completed","reopened")]
             latest = max(state,key=lambda e:(e["at"],e["id"])) if state else None
             completed = latest["at"] if latest and latest["action"]=="completed" and latest["at"]>=last else None
-            wait = (completed-last).total_seconds()/3600 if completed else None
+            wait = working_seconds(last, completed)/3600 if completed else None
             deleted = cnt["scan_removed"]
             task_rows.append((items[0]["number"], doc, len(items), deleted,
                               cnt["scan_removed_for_gtd_split"],cnt["scan_rejected_requires_isolation"],
                               cnt["reopened"],first,last,completed,wait,
-                              (last-first).total_seconds()/60 if len(items)>1 else None,
-                              (completed-first).total_seconds()/60 if completed else None))
+                              working_seconds(first, last)/60 if len(items)>1 else None,
+                              working_seconds(first, completed)/60 if completed else None))
             if deleted >= 10:
                 anomalies.append(("Критично" if deleted>=30 else "Внимание",items[0]["number"],
                                   "Удаления за период",deleted))
@@ -256,6 +283,7 @@ def workbook(path, start, end):
         sh.write(line+1,0,f"{start:%d.%m.%Y %H:%M} — {end:%d.%m.%Y %H:%M}")
         sh.write(line+2,0,f"Сравнение: {prev_start:%d.%m.%Y %H:%M} — {prev_end:%d.%m.%Y %H:%M}")
         sh.write(line+3,0,"Правая граница исключена. Показатели не являются трудозатратами.")
+        sh.write(line+4,0,"Пн–Пт, 08:00–18:30 МСК. Длительность и ожидание учитывают только рабочее время.")
         for kind,name in KINDS.items():
             m=current[kind]
             table(name,["Показатель","Текущий период","Сравнение"],
@@ -265,16 +293,11 @@ def workbook(path, start, end):
             if old and new and new/old>1.2:
                 m["anomalies"].append(("Критично" if new/old>1.4 else "Внимание",
                                        "Все задания","Рост медианы серии, %",round((new/old-1)*100,2)))
-        days=[]
-        d=start.date()
-        while datetime.combine(d,time.min,MSK)<end:
-            days.append(d)
-            d+=timedelta(days=1)
-        shift=start-prev_start
         daily=[(d.isoformat(),current["receipt"]["daily"][d],current["shipment"]["daily"][d],
-                previous["receipt"]["daily"][d-shift],previous["shipment"]["daily"][d-shift]) for d in days]
-        ds=table("Динамика",["Дата МСК","Приёмка","Отгрузка","Приёмка ранее","Отгрузка ранее"],
-                 daily,[18,18,18,20,20])
+                previous["receipt"]["daily"][prior],previous["shipment"]["daily"][prior],prior.isoformat())
+               for d,prior in zip(working_days(start,end),working_days(prev_start,prev_end),strict=True)]
+        ds=table("Динамика",["Дата МСК","Приёмка","Отгрузка","Приёмка ранее","Отгрузка ранее","Дата сравнения"],
+                 daily,[18,18,18,20,20,18])
         if daily:
             chart=book.add_chart({"type":"column"})
             for c in (1,2):
@@ -291,14 +314,13 @@ def workbook(path, start, end):
                 for week,n in sorted(totals.items()):
                     yield name,week,n
         table("Недели",["Процесс","Неделя ISO","Сканы"],list(week_rows()),[18,18,18])
-        heatrows=[]
-        for kind,name in KINDS.items():
-            for weekday,label in enumerate(("Пн","Вт","Ср","Чт","Пт","Сб","Вс")):
-                heatrows.append((name,label,*[current[kind]["heat"][weekday,h] for h in range(24)]))
-        hs=table("Нагрузка",["Процесс","День",*[f"{h:02d}:00" for h in range(24)]],
-                 heatrows,[16,10]+[9]*24)
-        for lo,hi in ((1,7),(8,14)):
-            hs.conditional_format(lo,2,hi,25,{"type":"3_color_scale","min_color":"#FFFFFF",
+        hours = range(WORK_START.hour, WORK_END.hour + 1)
+        heatrows = [(name,label,*[current[kind]["heat"][weekday,h] for h in hours])
+                    for kind,name in KINDS.items() for weekday,label in enumerate(WEEKDAYS)]
+        hs=table("Нагрузка",["Процесс","День",*[f"{h:02d}:00" for h in hours[:-1]],"18:00–18:30"],
+                 heatrows,[16,10]+[9]*(len(hours)-1)+[16])
+        for lo in range(1,len(heatrows)+1,len(WEEKDAYS)):
+            hs.conditional_format(lo,2,lo+len(WEEKDAYS)-1,1+len(hours),{"type":"3_color_scale","min_color":"#FFFFFF",
                                   "mid_color":"#B9DCEB","max_color":"#18749D"})
         table("Интервалы",["Процесс","Группа","Число интервалов"],
               [(name,b,current[kind]["buckets"][b]) for kind,name in KINDS.items()
@@ -327,7 +349,8 @@ def workbook(path, start, end):
               [(name,*a) for kind,name in KINDS.items() for a in current[kind]["anomalies"]],
               [16,18,23,58,18])
         table("Методика",["Показатель","Правило"],[
-            ("Период","МСК, [начало, конец). Сравнение равного интервала."),
+            ("Период","Пн–Пт, с 08:00 включительно до 18:30 МСК. Ожидание и длительность считаются в рабочее время."),
+            ("Сравнение","Столько же предыдущих рабочих дней с тем же временем окончания последнего дня."),
             ("Сканы","Только scan_added с actor=warehouse; повторные добавления считаются."),
             ("Исключения","Изъятия для разделения отдельно; дубликаты без события не считаются."),
             ("Интервалы","Внутри одного задания и даты МСК. По заданию могут смешиваться ТСД; по ТСД — только известный ID."),

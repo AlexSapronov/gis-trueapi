@@ -13,13 +13,13 @@
 <main class="wh-main"><div class="admin-layout">{% include '_admin_nav.html' %}
 <div class="admin-content"><section class="wh-card">
 <h2>Управленческий отчёт</h2>
-<p>Приёмка и отгрузка отдельно: объём, интервалы, динамика, нагрузка, задания, ТСД и аномалии. Время МСК. Отчёт не измеряет трудозатраты сотрудников.</p>
+<p>Приёмка и отгрузка отдельно: объём, интервалы, динамика, нагрузка, задания, ТСД и аномалии. Учитываются только события и рабочее время с понедельника по пятницу с 08:00 до 18:30 МСК (18:30 не включается). Отчёт не измеряет трудозатраты сотрудников.</p>
 <form action="/api/admin/warehouse-analytics.xlsx" method="get">
 <label>Дата с <input type="date" name="start" value="{{ start }}" required></label>
 <label>Дата по <input type="date" name="end" value="{{ end }}" required></label>
 <button class="btn primary" type="submit">Скачать Excel</button></form>
 </section><section class="wh-card"><h2>Архив еженедельных отчётов</h2>
-<p>Расписание при установленном таймере: пятница, 15:00 МСК. Период с понедельника 00:00 до пятницы 15:00. Сравнение с аналогичным периодом прошлой недели.</p>
+<p>Расписание при установленном таймере: пятница, 15:00 МСК. Период с понедельника 08:00 до пятницы 15:00. Сравнение с аналогичным периодом прошлой недели.</p>
 {% for name in reports %}<p><a class="btn" href="/api/admin/warehouse-analytics/archive/{{ name }}">{{ name }}</a></p>
 {% else %}<p>Сохранённых отчётов пока нет.</p>{% endfor %}
 </section></div></div></main></body></html>
