@@ -159,7 +159,7 @@
 </section>
 {% endif %}
 {% if not admin %}
-<section id="document-finder" class="wh-card wh-finder"><form id="document-scan-form"><label for="document-scan">Сканируйте КМ, накладную или QR задания</label><div class="wh-finder-input"><input id="document-scan" type="text" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="КМ / GTIN / номер / QR"><button class="btn primary" type="submit">Найти</button></div></form><p id="document-scan-feedback" role="status" aria-live="polite"></p><div id="document-scan-choices"></div></section>
+<section id="document-finder" class="wh-card wh-finder"><form id="document-scan-form"><label for="document-scan">Введите номер накладной или сканируйте КМ / QR задания</label><div class="wh-finder-input"><input id="document-scan" type="text" inputmode="none" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="КМ / GTIN / номер / QR"><button class="btn primary" type="submit">Найти</button></div><div id="invoice-keys" hidden></div></form><p id="document-scan-feedback" role="status" aria-live="polite"></p><div id="document-scan-choices"></div></section>
 <section id="next-task" class="wh-card wh-next-task" hidden><h3>Следующее задание</h3><p id="next-task-info"></p><button id="open-next-task" type="button" class="btn primary" hidden></button></section>
 {% endif %}
 <div id="list-heading" class="wh-section-heading"><div><span class="wh-eyebrow">Документы</span><h2 id="list-title">Отгрузки</h2></div>

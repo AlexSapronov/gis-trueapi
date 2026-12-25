@@ -65,6 +65,7 @@ class DocumentLookup(BaseModel):
 
 
 class ScanLookup(BaseModel):
+    include_receipt_drafts: bool = False
     code: str = Field(min_length=1, max_length=4096)
     kind: Literal['receipt', 'shipment'] | None = None
     org_inn: str | None = Field(default=None, pattern=r'^(?:[0-9]{10}|[0-9]{12})$')
@@ -107,6 +108,10 @@ class UpdMapping(BaseModel):
 class DocumentVersion(BaseModel):
     version: int = Field(ge=0)
     revision: int = Field(ge=0)
+
+
+class StartReceiptBody(DocumentVersion):
+    number: str = Field(min_length=1, max_length=4096)
 
 
 class ReceiptScanningBody(DocumentVersion):
@@ -313,6 +318,11 @@ def install_warehouse(app, service_getter, store_getter, templates):
     def resolve_scan(body: ScanLookup):
         from warehouse_lookup import resolve_scan
         return resolve_scan(store_getter(), **body.model_dump())
+
+    @router.post('/api/warehouse/documents/{document_id}/start-receipt')
+    def start_receipt(document_id: str, body: StartReceiptBody):
+        from warehouse_lookup import start_receipt
+        return start_receipt(store_getter(), document_id, **body.model_dump())
 
     @router.get('/api/warehouse/documents/{document_id}/task-label.pdf')
     def task_label(document_id: str):

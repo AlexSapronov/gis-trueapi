@@ -340,3 +340,58 @@ def test_revoke_matches_old_manual_receipt_by_exact_composition(store):
     assert result['document_id'] == doc
     with pytest.raises(WarehouseError):
         store.get(doc)
+
+
+def test_find_and_start_by_number(store, monkeypatch):
+    monkeypatch.setattr(main, "warehouse", store)
+    client = TestClient(main.app)
+    doc_id = store.sync_receipt(payload(number="6X0DE"))["document_id"]
+    url = "/api/warehouse/resolve-scan"
+    query = dict(code=" 6x0de ", kind="receipt", include_receipt_drafts=True)
+    for overrides in [dict(include_receipt_drafts=False), dict(kind="shipment"),
+                      dict(org_inn="0000000002"), dict(code="6X0"), dict(code="GIS-WH:"+doc_id)]:
+        assert client.post(url, json={**query, **overrides}).status_code == 404
+    doc, = client.post(url, json=query).json()["documents"]
+    assert doc["can_start"] and doc["supplier"] == "Supplier" and "expected" not in doc
+    assert not store.list(kind="receipt")
+    start = f"/api/warehouse/documents/{doc_id}/start-receipt"
+    body = {key: doc[key] for key in ("number", "version", "revision")}
+    assert client.post(start, json={**body, "number": "OTHER"}).status_code == 409
+    assert client.post(start, json=body).status_code == 200
+    assert client.post(start, json=body).status_code == 409
+    assert store.get(doc_id)["status"] == "active"
+    assert not client.post(url, json=query).json()["documents"][0].get("can_start")
+
+
+@pytest.mark.parametrize("existing", ["new", "draft", "active", "completed", "archived_at", "deleted_at", "worker_hidden_at"])
+def test_confirmed_introduction_once(store, monkeypatch, existing):
+    monkeypatch.setattr(main, "warehouse", store)
+    monkeypatch.setattr(settings, "receipt_bridge_key", "k"*48)
+    client = TestClient(main.app)
+    url = "/api/integrations/marking-bm/receipts/introduced"
+    body = payload().model_dump(mode="json")
+    assert client.post(url, json=body).status_code == 403
+    if existing != "new":
+        doc_id = store.sync_receipt(payload())["document_id"]
+        if existing == "active":
+            store.start(doc_id)
+            store.add_scan(doc_id, scan_data(code()))
+        elif existing == "completed":
+            with store.connection(True) as c:
+                c.execute("UPDATE warehouse_documents SET status='completed' WHERE id=?", (doc_id,))
+        elif existing.endswith("_at"):
+            with store.connection(True) as c:
+                c.execute(f"UPDATE warehouse_documents SET {existing}='2026-01-01' WHERE id=?", (doc_id,))
+    for _ in range(2):
+        response = client.post(url, json=body, headers={"X-Receipt-Bridge-Key": "k"*48})
+        assert response.status_code == 200, response.text
+    doc_id = response.json()["document_id"]
+    with store.connection() as c:
+        started = c.execute("SELECT actor FROM warehouse_events WHERE action='started' AND document_id=?", (doc_id,)).fetchall()
+    if existing == "active":
+        assert len(started) == 1 and len(store.get(doc_id)["scans"]) == 1
+    elif existing in ("new", "draft"):
+        assert [row["actor"] for row in started] == ["marking-bm"]
+        assert store.get(doc_id)["status"] == "active"
+    else:
+        assert not started

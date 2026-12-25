@@ -335,8 +335,7 @@ body.wh-native {padding-bottom:84px;background:var(--bg)}
 .wh-native .wh-header .icon-btn {width:44px;height:44px}
 .wh-native #connection[data-state=online] {color:var(--ok)}
 .wh-native .wh-view-switch,.wh-native .wh-filter-number,.wh-native #list-tools label,
-.wh-native .wh-doc-extra,.wh-native .wh-doc-scans .wh-muted,.wh-native #document-scan-form,
-.wh-native #document-finder:not(:has(#document-scan-feedback:not(:empty))),
+.wh-native .wh-doc-extra,.wh-native .wh-doc-scans .wh-muted,
 .wh-native #worker-plan,.wh-native #warehouse-device,.wh-native #scan-diagnostics,
 .wh-native #scan-details label:first-child,.wh-native #wh-scan,.wh-native #scan-feedback:empty,
 .wh-native #worker-verification:empty,.wh-native #issue-state:empty,
@@ -378,3 +377,11 @@ body.wh-native.wh-worker-document #document {padding:0 14px 12px;margin:0;border
 .wh-native .wh-worker-progress #worker-meter {height:10px;border:0;border-radius:5px;overflow:hidden}
 .wh-native #worker-meter::-webkit-progress-bar {background:var(--surface-2)}
 .wh-native #worker-meter::-webkit-progress-value {background:var(--ok)}
+
+#invoice-keys:not([hidden]) {display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:3px;margin-top:8px}
+#invoice-keys .btn {padding:0;min-width:0;min-height:42px}
+#invoice-keys .btn:last-child {grid-column:span 10}
+@media (max-width:380px) {
+  #invoice-keys:not([hidden]) {grid-template-columns:repeat(8,minmax(0,1fr))}
+  #invoice-keys .btn:last-child {grid-column:span 8}
+}

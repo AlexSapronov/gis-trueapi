@@ -77,18 +77,37 @@ window.WarehouseFlow = {
       $('document-finder').hidden=!!getState().current;
       renderDocument();renderNext();renderStatus();
     }
+    // The scanner WebView suppresses the system keyboard.
+    const keys=$('invoice-keys'), numberInput=$('document-scan');
+    numberInput.addEventListener('click',()=>{
+      if(!keys.childElementCount) {
+        for(const key of [...'1234567890QWERTYUIOPASDFGHJKL-ZXCVBNM_/', '⌫', 'Скрыть']) {
+          const button=document.createElement('button');
+          button.type='button';button.className='btn';button.textContent=key;
+          button.onclick=()=>{
+            if(key==='Скрыть')keys.hidden=true;
+            else if(key==='⌫')numberInput.value=numberInput.value.slice(0,-1);
+            else numberInput.value+=key;
+            numberInput.focus();
+          };
+          keys.append(button);
+        }
+      }
+      keys.hidden=false;
+    });
     async function resolve(code,page=1) {
       if(!code || resolving || getState().current)return;
+      keys.hidden=true;
       const serial=++lookupSerial,kind=getState().kind;
       window.ScanScreen?.waiting('lookup','Ищем задания…');
       resolving=true;$('document-scan').value='';$('document-scan').disabled=true;$('document-scan-form').querySelector('button').disabled=true;
       $('document-scan-choices').innerHTML='';$('document-scan-feedback').textContent='Ищем задания…';renderStatus();
       try {
-        const data=await json('/api/warehouse/resolve-scan',{method:'POST',body:{code,page,
+        const data=await json('/api/warehouse/resolve-scan',{method:'POST',body:{code,page,include_receipt_drafts:true,
           kind:new URLSearchParams(location.search).get('lookup')==='all' ? null : kind,org_inn:$('filter-org').value || null}});
         if(serial!==lookupSerial || getState().current || getState().kind!==kind)return;
         $('connection').textContent='Подключено';$('connection').dataset.state='online';
-        if(data.type!=='product' && data.documents.length===1) {
+        if(data.type!=='product' && data.documents.length===1 && !data.documents[0].can_start) {
           $('document-scan').value='';await openDocument(data.documents[0]);
         } else {
           const product=data.type==='product';
@@ -97,10 +116,10 @@ window.WarehouseFlow = {
           document.body.classList.toggle('wh-discovery-results',product);
           $('document-scan-feedback').textContent=product
             ? `GTIN ${data.gtin} · активных заданий: ${data.total}. `+(data.total ? data.can_add ? 'Выберите документ.' : 'Для добавления нужен полный КМ.' : 'КМ не добавлен: этот GTIN не ожидается.')
-            : data.truncated ? 'Найдено больше 20 заданий. Уточните организацию или считайте QR задания.' : 'Номер повторяется. Выберите организацию и получателя:';
+            : data.truncated ? 'Найдено больше 20 заданий. Уточните организацию или считайте QR задания.' : data.documents.length===1 ? 'Проверьте поставщика и начните приёмку.' : 'Номер повторяется. Выберите нужное задание.';
           const pager=product && data.pages>1 ? `<nav class="wh-lookup-pages" aria-label="Страницы подходящих заданий"><button type="button" class="btn" data-lookup-page="${data.page-1}" ${data.page<=1 ? 'disabled' : ''}>Назад</button><span>${data.page} / ${data.pages}</span><button type="button" class="btn" data-lookup-page="${data.page+1}" ${data.page>=data.pages ? 'disabled' : ''}>Далее</button></nav>` : '';
           $('document-scan-choices').innerHTML=(product ? '<button type="button" class="btn" data-clear-discovery>← Все документы</button>' : '')+pager+
-            data.documents.map((doc,index)=>`<button type="button" class="btn wh-found-document" data-found-index="${index}" data-found-document="${esc(doc.id)}"><small>${doc.kind==='receipt' ? 'Приёмка' : 'Сборка отгрузки'} · ${esc(doc.date)}</small><b>№ ${esc(doc.number)}</b><span>${esc(doc.org_name)} → ${esc(doc.recipient_name || doc.recipient_inn || 'Получатель не указан')}</span>${product ? `<span>PN ${esc(doc.pn)} · по документу ${esc(doc.required_quantity)} шт.</span><strong>${data.can_add ? 'Открыть и добавить КМ' : 'Открыть задание'} →</strong>` : ''}</button>`).join('');
+            data.documents.map((doc,index)=>`<button type="button" class="btn wh-found-document" data-found-index="${index}" data-found-document="${esc(doc.id)}"><small>${doc.kind==='receipt' ? 'Приёмка' : 'Сборка отгрузки'} · ${esc(doc.date)}</small><b>№ ${esc(doc.number)}</b><span>${esc(doc.org_name)} ${doc.can_start ? `· Поставщик: ${esc(doc.supplier)}</span><strong>Начать приёмку</strong>` : `→ ${esc(doc.recipient_name || doc.recipient_inn || 'Получатель не указан')}</span>`}${product ? `<span>PN ${esc(doc.pn)} · по документу ${esc(doc.required_quantity)} шт.</span><strong>${data.can_add ? 'Открыть и добавить КМ' : 'Открыть задание'} →</strong>` : ''}</button>`).join('');
           let choosing=false;
           $('document-scan-choices').onclick=async event=>{
             if(event.target.closest('[data-clear-discovery]') && !choosing) {
@@ -111,9 +130,19 @@ window.WarehouseFlow = {
             if(pager && !choosing){resolve(code,Number(pager.dataset.lookupPage));return;}
             const choice=event.target.closest('[data-found-index]');if(!choice || getState().current)return;
             if(choosing)return;choosing=true;choice.disabled=true;
-            try {$('document-scan').value='';await openDocument(data.documents[Number(choice.dataset.foundIndex)],product && data.can_add ? code : null);}
+            const doc=data.documents[Number(choice.dataset.foundIndex)];
+            try {
+              $('document-scan').value='';
+              if(doc.can_start) {
+                resolving=true;
+                const {number,version,revision}=doc;
+                await json(`/api/warehouse/documents/${doc.id}/start-receipt`,{method:'POST',body:{number,version,revision}});
+                if(getState().current || getState().kind!==kind)return;
+              }
+              await openDocument(doc,product && data.can_add ? code : null);
+            }
             catch(error){$('document-scan-feedback').textContent=error.message;window.ScanScreen?.error(error.message);}
-            finally {choosing=false;choice.disabled=false;}
+            finally {if(doc.can_start)resolving=false;choosing=false;choice.disabled=false;listFocus.focus();}
           };
         }
       } catch(error) {window.ScanScreen?.error(error.code==='network' ? 'Нет связи' : error.message,'Повторите поиск.');document.body.classList.remove('wh-discovery-results');$('document-scan-feedback').textContent=error.code==='network' ? 'Нет связи с сервером. Накладная не открыта. Повторите поиск после восстановления связи.' : error.message;}
