@@ -59,3 +59,46 @@ def test_report(tmp_path,monkeypatch):
     archived=archive_week(path,end)
     original=archived.read_bytes()
     assert archive_week(path,end)==archived and archived.read_bytes()==original
+
+
+def test_working_hours_and_weekend_wait(tmp_path):
+    path = fixture_db(tmp_path/"warehouse.sqlite3")
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM warehouse_events")
+        for timestamp, action in [
+            ("11T04:59:59", "scan_added"), ("11T05:00:00", "scan_added"),
+            ("11T15:20:00", "scan_added"), ("11T15:30:00", "scan_added"),
+            ("11T15:30:00", "completed"), ("12T10:00:00", "scan_added"),
+            ("13T09:00:00", "scan_removed"), ("14T05:10:00", "completed"),
+            ("14T15:29:59", "scan_added"), ("14T15:30:00", "reopened"),
+        ]:
+            at = f"2026-12-{timestamp}+00:00"
+            doc = "s" if timestamp == "14T15:29:59" else "r"
+            db.execute("INSERT INTO warehouse_events(document_id,created_at,action,actor,details) "
+                       "VALUES(?,?,?,'warehouse',?)", (doc,at,action,json.dumps({"scanned_at":at})))
+    start = datetime(2026,12,11,tzinfo=MSK)
+    end = datetime(2026,12,15,tzinfo=MSK)
+    result = aggregate(read_events(path)[0],start,end)
+    r = result["receipt"]
+    assert r["scans"] == 2 and r["removals"] == r["reopened"] == 0
+    assert r["tasks"][0][10] == 20/60
+    assert r["task_duration_median"] == 640 and not r["anomalies"]
+    assert result["shipment"]["scans"] == 1
+    book = openpyxl.load_workbook(io.BytesIO(workbook(path,start,end)))
+    assert list(book["Динамика"].values)[1:] == [
+        ("2026-12-11",2,0,0,0,"2026-12-09"), ("2026-12-14",0,1,0,0,"2026-12-10")]
+    heat = book["Нагрузка"]
+    assert heat.max_row == 11 and heat.max_column == 13
+    assert heat["C1"].value == "08:00" and heat["M1"].value == "18:00–18:30"
+    assert heat["M7"].value == 1
+
+
+def test_weekend_only_and_partial_monday(tmp_path):
+    path = fixture_db(tmp_path/"warehouse.sqlite3")
+    monday = datetime(2026,12,14,tzinfo=MSK)
+    weekend = workbook(path,datetime(2026,12,12,tzinfo=MSK),monday)
+    assert openpyxl.load_workbook(io.BytesIO(weekend))["Динамика"].max_row == 1
+    data = workbook(path,monday,monday.replace(hour=12,second=4))
+    book = openpyxl.load_workbook(io.BytesIO(data))
+    assert book["Сводка"]["C2"].value == 2
+    assert book["Динамика"]["F2"].value == "2026-12-11"
