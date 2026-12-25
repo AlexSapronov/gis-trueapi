@@ -32,6 +32,10 @@ main.warehouse.update_settings(config['revision'],{**config['values'],'report_is
 a=document(main.warehouse,quantity=200)
 b=document(main.warehouse,quantity=100)
 r=document(main.warehouse,'receipt')
+from test_receipt_bridge import payload
+draft=payload(number='6X0DE')
+draft.codes[0].raw=code('INTRODUCEDQ100SEARCH')
+main.warehouse.sync_receipt(draft)
 with main.warehouse.connection(True) as c:
     c.execute('UPDATE warehouse_documents SET number=? WHERE id=?',('FLOW-001',a['id']))
     c.execute('UPDATE warehouse_documents SET number=? WHERE id=?',('FLOW-001',b['id']))
@@ -92,7 +96,8 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             # Status bar restores focus without scrolling or discarding input.
             page.locator('#wh-scan').evaluate('(input)=>{input.blur();document.getElementById("back").focus()}')
             expect(page.locator('#scanner-resume')).to_be_visible()
-            page.locator('#scanner-resume').click()
+            # Focus lock hides the button after 60 ms, before Playwright can finish its stability wait.
+            page.locator('#scanner-resume').dispatch_event('click')
             expect(page.locator('#wh-scan')).to_be_focused()
             pending=[]
             page.route('**/api/warehouse/documents/*/scans',lambda route:pending.append(route))
@@ -146,6 +151,15 @@ uvicorn.run(main.app,host='127.0.0.1',port=TEST_PORT,log_level='warning')
             # The completed shipment is hidden from lookup and cannot be confused with its namesake.
             found=context.request.post(base+'/api/warehouse/resolve-document',data={'code':'FLOW-001','kind':'shipment'}).json()
             assert [d['id'] for d in found['documents']]==[data['next']]
+            page.goto(base+'/warehouse?kind=receipt')
+            page.locator('#document-scan').click()
+            for key in '6X0DE':
+                page.locator('#invoice-keys').get_by_text(key,exact=True).click()
+            page.locator('#document-scan-form button.primary').click()
+            expect(page.locator('#document-scan-choices')).to_contain_text('Supplier')
+            page.get_by_text('Начать приёмку',exact=True).click()
+            expect(page.locator('#document')).to_be_visible()
+            expect(page.locator('#worker-quantity')).to_have_text('0 / 50 шт.')
             assert not errors,errors
             browser.close()
     finally:

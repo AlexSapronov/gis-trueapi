@@ -1,4 +1,4 @@
-"""Read-only lookup of visible warehouse jobs and printable task QR labels."""
+"""Warehouse lookup, receipt activation and printable task QR labels."""
 from io import BytesIO
 from pathlib import Path
 import re
@@ -20,7 +20,7 @@ def summary(doc):
         'recipient_inn','recipient_name','warehouse_status')}
 
 
-def resolve_scan(store, code, kind=None, org_inn=None, page=1, page_size=20):
+def resolve_scan(store, code, kind=None, org_inn=None, page=1, page_size=20, include_receipt_drafts=False):
     """Discovery is read-only. Selecting a task still uses the normal scan API."""
     from datamatrix import gtin_checksum_valid
     from warehouse_excel import scan_data
@@ -38,7 +38,7 @@ def resolve_scan(store, code, kind=None, org_inn=None, page=1, page_size=20):
                 found = []
                 for operation in ('receipt', 'shipment'):
                     try:
-                        found.extend(resolve_document(store, code, operation, org_inn)['documents'])
+                        found.extend(resolve_document(store, code, operation, org_inn, include_receipt_drafts)['documents'])
                     except WarehouseError as error:
                         if error.status != 404:
                             raise
@@ -46,7 +46,7 @@ def resolve_scan(store, code, kind=None, org_inn=None, page=1, page_size=20):
                 if found:
                     return {'type': 'document', 'documents': found, 'truncated': len(found) >= 20}
                 raise WarehouseError('Накладная не найдена среди доступных заданий.', 404)
-            return {'type': 'document', **resolve_document(store, code, kind, org_inn)}
+            return {'type': 'document', **resolve_document(store, code, kind, org_inn, include_receipt_drafts)}
         gtin = scan['gtin']
     # Match exact GTIN or an already approved document-local PN binding. Never
     # infer a new binding, change a document or call external services here.
@@ -77,7 +77,25 @@ def resolve_scan(store, code, kind=None, org_inn=None, page=1, page_size=20):
             'page': page, 'page_size': page_size, 'pages': (total+page_size-1)//page_size}
 
 
-def resolve_document(store, code, kind, org_inn=None):
+# Only bridge deliveries with an expected set can be started by the warehouse.
+_STARTABLE = """d.kind='receipt' AND d.status='draft' AND d.deleted_at IS NULL
+    AND d.archived_at IS NULL AND d.shipped_at IS NULL AND d.worker_hidden_at IS NULL
+    AND EXISTS (SELECT 1 FROM warehouse_receipt_sources r WHERE r.document_id=d.id)
+    AND EXISTS (SELECT 1 FROM warehouse_expected e WHERE e.document_id=d.id)"""
+
+
+def start_receipt(store, document_id, number, version, revision):
+    with store.connection(True) as c:
+        row = c.execute(f"""SELECT d.id FROM warehouse_documents d
+            WHERE d.id=? AND d.number=? AND d.version=? AND d.revision=? AND {_STARTABLE}""",
+            (document_id, number, version, revision)).fetchone()
+        if not row:
+            raise WarehouseError('Приёмка изменилась или недоступна. Повторите поиск по номеру.', 409)
+        store._start(c, document_id, actor='warehouse')
+    return {'id': document_id}
+
+
+def resolve_document(store, code, kind, org_inn=None, include_receipt_drafts=False):
     value=re.sub(r'^\](?:C[01]|Q[0-9]|d[0-9])','',code.strip()).strip()
     task=re.fullmatch(r'GIS-WH:([a-f0-9]{32})',value,re.IGNORECASE)
     if value.upper().startswith('GIS-WH:') and not task:
@@ -92,14 +110,23 @@ def resolve_document(store, code, kind, org_inn=None):
         args=[kind,value.casefold(),value.casefold()]
         organization=' AND d.org_inn=?' if org_inn else ''
         if org_inn:args.append(org_inn)
-        ids=c.execute('''SELECT d.id FROM warehouse_documents d
+        draft_filter = f' OR ({_STARTABLE})' if include_receipt_drafts and kind == 'receipt' else ''
+        ids=c.execute(f'''SELECT d.id,d.status,d.number,d.date,d.kind,d.org_name,d.org_inn,
+                d.version,d.revision,r.metadata FROM warehouse_documents d
+            LEFT JOIN warehouse_receipt_sources r ON r.document_id=d.id
             LEFT JOIN warehouse_shipment_sources s ON s.document_id=d.id
             WHERE d.kind=? AND (casefold(d.number)=? OR casefold(s.invoice_id)=?)
               AND d.deleted_at IS NULL AND d.archived_at IS NULL AND d.shipped_at IS NULL
-              AND d.worker_hidden_at IS NULL AND (d.status='active' OR (d.kind='shipment' AND d.status='completed'))'''
+              AND d.worker_hidden_at IS NULL AND (d.status='active' OR (d.kind='shipment' AND d.status='completed'){draft_filter})'''
             +organization+' ORDER BY d.date DESC,d.id LIMIT 21',args).fetchall()
     documents=[]
     for row in ids:
+        if row['status'] == 'draft':
+            import json
+            documents.append({**summary(dict(row)), 'can_start': True,
+                              'supplier': json.loads(row['metadata']).get('supplier'),
+                              'version': row['version'], 'revision': row['revision']})
+            continue
         try:doc=store.get(row['id'])
         except WarehouseError:continue
         if visible_to_worker(doc):documents.append(summary(doc))

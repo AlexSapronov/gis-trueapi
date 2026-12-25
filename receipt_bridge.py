@@ -213,7 +213,7 @@ class ReceiptBridgeStore:
                 (payload.source_instance, payload.source_document, payload.revision, fingerprint, document_id))
         return {"document_id": document_id or payload.source_document, "revision": payload.revision, "status": "revoked"}
 
-    def sync_receipt(self, payload):
+    def sync_receipt(self, payload, introduced=False):
         from warehouse_store import WarehouseError, now
 
         org, lines, expected = prepare(payload)
@@ -227,6 +227,14 @@ class ReceiptBridgeStore:
                 "SELECT * FROM warehouse_receipt_sources WHERE source_instance=? AND source_document=?",
                 (payload.source_instance, payload.source_document),
             ).fetchone()
+            def acknowledge(document_id, status):
+                if introduced:
+                    doc = self._doc(c, document_id, include_deleted=True)
+                    if (doc['kind'] == 'receipt' and doc['status'] == 'draft'
+                            and not any(doc[key] for key in ('deleted_at', 'archived_at', 'worker_hidden_at', 'shipped_at'))):
+                        self._start(c, document_id, actor='marking-bm')
+                return {"document_id": document_id, "revision": payload.revision, "status": status}
+
             if source:
                 document_id = source["document_id"]
                 if payload.revision < source["revision"]:
@@ -234,11 +242,7 @@ class ReceiptBridgeStore:
                 if payload.revision == source["revision"]:
                     if fingerprint != source["fingerprint"]:
                         raise WarehouseError("Та же версия содержит другой состав", 409)
-                    return {
-                        "document_id": document_id,
-                        "revision": payload.revision,
-                        "status": "unchanged",
-                    }
+                    return acknowledge(document_id, "unchanged")
                 self._replace_receipt_work(c, document_id, "receipt_superseded",
                     {"revision": payload.revision, "previous_revision": source["revision"],
                      "source": json.loads(source["metadata"])})
@@ -276,11 +280,7 @@ class ReceiptBridgeStore:
                         {"revision": payload.revision},
                         actor="marking-bm",
                     )
-                    return {
-                        "document_id": matched,
-                        "revision": payload.revision,
-                        "status": "matched",
-                    }
+                    return acknowledge(matched, "matched")
                 document_id, ts = uuid.uuid4().hex, now()
                 c.execute(
                     """INSERT INTO warehouse_documents
@@ -349,11 +349,7 @@ class ReceiptBridgeStore:
                 {"revision": payload.revision, "status": status},
                 actor="marking-bm",
             )
-        return {
-            "document_id": document_id,
-            "revision": payload.revision,
-            "status": status,
-        }
+            return acknowledge(document_id, status)
 
 
 def install_receipt_bridge(app, store_getter):
@@ -365,7 +361,11 @@ def install_receipt_bridge(app, store_getter):
     async def receive(request: Request):
         return await handle(request, revoking=False)
 
-    async def handle(request, revoking):
+    @app.post("/api/integrations/marking-bm/receipts/introduced")
+    async def introduced_receipt(request: Request):
+        return await handle(request, revoking=False, introduced=True)
+
+    async def handle(request, revoking, introduced=False):
         key = settings.receipt_bridge_key
         supplied = request.headers.get("X-Receipt-Bridge-Key", "")
         if (
@@ -384,6 +384,6 @@ def install_receipt_bridge(app, store_getter):
         except ValidationError:
             # Do not return raw marking codes in error responses/logs.
             raise HTTPException(422, "Некорректный формат состава приёмки") from None
-        import asyncio
-
-        return await run_local(store_getter().revoke_receipt if revoking else store_getter().sync_receipt, payload)
+        if revoking:
+            return await run_local(store_getter().revoke_receipt, payload)
+        return await run_local(store_getter().sync_receipt, payload, introduced=introduced)
