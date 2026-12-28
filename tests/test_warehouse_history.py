@@ -16,7 +16,10 @@ class WarehouseHistoryTest(unittest.TestCase):
             CREATE TABLE warehouse_shipment_sources(document_id,invoice_id);
             CREATE TABLE warehouse_lines(document_id,pn,gtin,quantity);
             CREATE TABLE warehouse_unmarked_lines(document_id,pn,quantity);
-            CREATE TABLE warehouse_scans(document_id,id,cis,scanned_at,raw_code);
+            CREATE TABLE warehouse_scans(document_id,id,cis,scanned_at,raw_code,gtin);
+            CREATE TABLE warehouse_shipment_items(document_id,pn,gtin,quantity);
+            CREATE TABLE warehouse_checks(document_id,id,result,created_at);
+            CREATE TABLE warehouse_scan_verifications(scan_id,result,checked_at);
             INSERT INTO warehouse_documents VALUES
               ('a','8BYB9','2026-12-27','Org','АЛОКОМ','shipment','active',
                NULL,NULL,'2026-12-27T21:10:00+00:00',NULL),
@@ -25,7 +28,7 @@ class WarehouseHistoryTest(unittest.TestCase):
             INSERT INTO warehouse_shipment_sources VALUES ('a','П006262');
             INSERT INTO warehouse_lines VALUES ('a','PN','01',3);
             INSERT INTO warehouse_unmarked_lines VALUES ('a','PN2',2);
-            INSERT INTO warehouse_scans VALUES ('a',1,'cis',1,'private');
+            INSERT INTO warehouse_scans VALUES ('a',1,'cis',1,'private','01');
         """)
 
     def test_search_and_detail(self):
@@ -35,10 +38,21 @@ class WarehouseHistoryTest(unittest.TestCase):
             result = history(self.db, q, day, day, 1, '')
             self.assertEqual([d['id'] for d in result['docs']], ['a'])
         result = history(self.db, '', None, None, 1, 'a')
-        self.assertEqual(result['codes'], ['cis'])
+        self.assertEqual(result['codes'], [dict(cis='cis', gtin='01', quantity=None)])
         self.assertEqual(sum(r['quantity'] for r in result['lines']), 5)
         docs = history(self.db, '', None, None, 1, '')['docs']
         self.assertEqual([d['id'] for d in docs], ['a', 'b'])
+
+    def test_original_positions_and_pack_sizes(self):
+        self.db.executescript("""
+            INSERT INTO warehouse_shipment_items VALUES ('a','P1','01',1),('a','P2','01',2);
+            INSERT INTO warehouse_checks VALUES ('a',1,'{"codes":[{"scan_id":1,"quantity":1}]}',2);
+            INSERT INTO warehouse_scans VALUES ('a',2,'cis2',2,'private','01');
+            INSERT INTO warehouse_scan_verifications VALUES (2,'{"quantity_in_pack":2}',3);
+        """)
+        data = history(self.db, '', None, None, 1, 'a')
+        self.assertEqual([x['pn'] for x in data['lines']], ['P1', 'P2', 'PN2'])
+        self.assertEqual([x['quantity'] for x in data['codes']], [1, 2])
 
     def test_admin_shipment_removes_packed_document(self):
         self.db.execute("UPDATE warehouse_documents SET shipped_at=? WHERE id='a'",
