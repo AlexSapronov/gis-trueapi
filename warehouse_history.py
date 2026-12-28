@@ -11,11 +11,11 @@ def history(connection, query, start, end, page, selected):
         LEFT JOIN warehouse_shipment_sources s ON s.document_id=d.id
         WHERE d.kind='shipment' AND d.status!='draft'
         AND d.deleted_at IS NULL AND d.archived_at IS NULL
-        AND COALESCE(d.shipped_at,d.worker_hidden_at) IS NOT NULL"""
+        AND d.worker_hidden_at IS NOT NULL AND d.shipped_at IS NULL"""
     args = []
     for day, op in [(start, '>='), (end, '<=')]:
         if day:
-            where += f" AND date(COALESCE(d.shipped_at,d.worker_hidden_at), '+3 hours') {op} ?"
+            where += f" AND date(d.worker_hidden_at, '+3 hours') {op} ?"
             args.append(day.isoformat())
     if query.strip():
         where += """ AND (instr(wh_fold(d.number),?) OR instr(wh_fold(d.recipient_name),?)
@@ -25,14 +25,13 @@ def history(connection, query, start, end, page, selected):
         where += ' AND d.id=?'
         args.append(selected)
     rows = connection.execute("""SELECT d.id,d.number,d.date,d.org_name,d.recipient_name,
-        d.shipped_at,d.worker_hidden_at,s.invoice_id """ + where + """
-        ORDER BY COALESCE(d.shipped_at,d.worker_hidden_at) DESC,d.id
+        d.worker_hidden_at,s.invoice_id """ + where + """
+        ORDER BY d.worker_hidden_at DESC,d.id
         LIMIT ? OFFSET ?""", (*args, PAGE_SIZE + 1, 0 if selected else (page-1)*PAGE_SIZE)).fetchall()
     docs = [dict(row) for row in rows[:PAGE_SIZE]]
     for doc in docs:
-        for key in ('shipped_at', 'worker_hidden_at'):
-            if doc[key]:
-                doc[key] = datetime.fromisoformat(doc[key]).astimezone(MSK).strftime('%d.%m.%Y %H:%M')
+        doc['worker_hidden_at'] = datetime.fromisoformat(
+            doc['worker_hidden_at']).astimezone(MSK).strftime('%d.%m.%Y %H:%M')
     result = dict(docs=docs, more=len(rows)>PAGE_SIZE)
     if selected and docs:
         result['lines'] = connection.execute(
