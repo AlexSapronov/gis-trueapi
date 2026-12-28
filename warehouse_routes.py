@@ -267,6 +267,31 @@ def install_warehouse(app, service_getter, store_getter, templates):
         finally:
             current_scan.reset(token)
 
+    @router.get('/warehouse/history', response_class=HTMLResponse)
+    def shipment_history(request: Request, q: str = Query('', max_length=150),
+                         start: str = '', end: str = '', page: int = Query(1, ge=1, le=1000000),
+                         selected: str = ''):
+        from datetime import datetime, timedelta
+        from warehouse_history import history, MSK
+        today = datetime.now(MSK).date()
+        if 'start' not in request.query_params:
+            start = (today - timedelta(days=6)).isoformat()
+        if 'end' not in request.query_params:
+            end = today.isoformat()
+        try:
+            first = date.fromisoformat(start) if start else None
+            last = date.fromisoformat(end) if end else None
+        except ValueError:
+            raise WarehouseError('Некорректная дата', 422)
+        if first and last and first > last:
+            raise WarehouseError('Начало периода позже окончания', 422)
+        with store_getter().connection() as c:
+            data = history(c, q, first, last, page, selected)
+        return templates.TemplateResponse(
+            request=request, name='warehouse_history.html', headers={'Cache-Control': 'no-store'},
+            context=dict(data, build_id=get_build_id(), q=q, start=start, end=end,
+                         page=page, selected=selected))
+
     @router.get('/warehouse', response_class=HTMLResponse)
     async def warehouse_page(request: Request):
         return templates.TemplateResponse(request=request, name='warehouse.html',

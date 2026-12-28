@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Переданные в отгрузку · Склад</title>
+<link rel="stylesheet" href="/static/style.css?v={{ build_id }}">
+<link rel="stylesheet" href="/static/warehouse.css?v={{ build_id }}">
+<script src="/static/theme.js?v={{ build_id }}"></script>
+<style>
+.wh-main {max-width: 1000px; margin:auto; overflow-wrap:anywhere}
+.wh-main article {margin:12px 0; display:grid; gap:8px}
+.wh-main .wh-toolbar {display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.wh-main label {display:grid;gap:5px;max-width:100%}
+.wh-main strong {border-left:5px solid #d99016;padding-left:9px}
+.wh-main .shipped {border-color:#139878}
+.wh-main code {display:block;padding:4px 0;white-space:pre-wrap}
+</style></head>
+<body class="warehouse-page"><main class="wh-main">
+<nav class="wh-toolbar" aria-label="Задания склада">
+<a class="btn" href="/warehouse">Текущие задания</a>
+<a class="btn primary" aria-current="page" href="/warehouse/history">Переданные в отгрузку</a>
+</nav>
+
+<h1>Переданные в отгрузку</h1>
+<p>Только просмотр · Время московское · Отметка в системе не подтверждает передачу курьеру.</p>
+{% set filters = {'q':q,'start':start,'end':end}|urlencode %}
+{% if selected %}
+<a class="btn" href="?{{ filters }}&amp;page={{ page }}">← К результатам</a>
+{% else %}
+<form class="wh-card wh-toolbar">
+<label>Задание, накладная или получатель<input type="search" name="q" maxlength="150" value="{{ q }}"></label>
+<label>Дата передачи с<input type="date" name="start" value="{{ start }}"></label>
+<label>по<input type="date" name="end" value="{{ end }}"></label>
+<button class="btn primary">Найти</button>
+<a class="btn" href="?start=&amp;end=&amp;q={{ q|urlencode }}">За всё время</a>
+<a class="btn" href="/warehouse/history">За 7 дней</a>
+</form>
+{% endif %}
+{% for d in docs %}
+<article class="wh-card">
+<h2>№ {{ d.number }} от {{ d.date }} · {{ d.recipient_name }}</h2>
+<div>{{ d.org_name }}{% if d.invoice_id and d.invoice_id != d.number %} · ID накладной {{ d.invoice_id }}{% endif %}</div>
+{% if d.shipped_at %}
+<strong class="shipped">Отмечено отгруженным · {{ d.shipped_at }}</strong>
+{% if d.worker_hidden_at %}<span>Передано в упаковку · {{ d.worker_hidden_at }}</span>{% endif %}
+{% else %}
+<strong>Передано в упаковку · {{ d.worker_hidden_at }}</strong>
+{% endif %}
+{% if selected %}
+<h3>Состав · {{ lines|sum(attribute='quantity') }} шт.</h3>
+{% for line in lines %}<div>{{ line.pn }} · {{ line.gtin }} · {{ line.quantity }} шт.</div>{% endfor %}
+<details><summary>Отсканированные КМ ({{ codes|length }})</summary>
+{% for code in codes %}<code>{{ code }}</code>{% endfor %}</details>
+{% else %}
+<a class="btn" href="?{{ filters }}&amp;page={{ page }}&amp;selected={{ d.id|urlencode }}">Состав и КМ</a>
+{% endif %}
+</article>
+{% else %}<p role="status">Накладных нет. Проверьте период и условия поиска.</p>{% endfor %}
+{% if not selected %}
+<nav class="wh-toolbar">
+{% if page > 1 %}<a class="btn" href="?{{ filters }}&amp;page={{ page-1 }}">Назад</a>{% endif %}
+{% if more %}<a class="btn" href="?{{ filters }}&amp;page={{ page+1 }}">Далее</a>{% endif %}
+</nav>
+{% endif %}
+</main></body></html>
