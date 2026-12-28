@@ -11,7 +11,6 @@
 .wh-main .wh-toolbar {display:flex;flex-wrap:wrap;gap:10px;align-items:end}
 .wh-main label {display:grid;gap:5px;max-width:100%}
 .wh-main strong {border-left:5px solid #d99016;padding-left:9px}
-.wh-main .shipped {border-color:#139878}
 .wh-main code {display:block;padding:4px 0;white-space:pre-wrap}
 </style></head>
 <body class="warehouse-page"><main class="wh-main">
@@ -21,7 +20,7 @@
 </nav>
 
 <h1>Переданные в отгрузку</h1>
-<p>Только просмотр · Время московское · Отметка в системе не подтверждает передачу курьеру.</p>
+<p>Только просмотр · Время московское · Здесь видны задания, переданные в упаковку, пока в админке не отметили отгрузку.</p>
 {% set filters = {'q':q,'start':start,'end':end}|urlencode %}
 {% if selected %}
 <a class="btn" href="?{{ filters }}&amp;page={{ page }}">← К результатам</a>
@@ -39,12 +38,7 @@
 <article class="wh-card">
 <h2>№ {{ d.number }} от {{ d.date }} · {{ d.recipient_name }}</h2>
 <div>{{ d.org_name }}{% if d.invoice_id and d.invoice_id != d.number %} · ID накладной {{ d.invoice_id }}{% endif %}</div>
-{% if d.shipped_at %}
-<strong class="shipped">Отмечено отгруженным · {{ d.shipped_at }}</strong>
-{% if d.worker_hidden_at %}<span>Передано в упаковку · {{ d.worker_hidden_at }}</span>{% endif %}
-{% else %}
 <strong>Передано в упаковку · {{ d.worker_hidden_at }}</strong>
-{% endif %}
 {% if selected %}
 <h3>Состав · {{ lines|sum(attribute='quantity') }} шт.</h3>
 {% for line in lines %}<div>{{ line.pn }} · {{ line.gtin }} · {{ line.quantity }} шт.</div>{% endfor %}
