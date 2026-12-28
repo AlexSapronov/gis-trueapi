@@ -40,10 +40,17 @@
 <div>{{ d.org_name }}{% if d.invoice_id and d.invoice_id != d.number %} · ID накладной {{ d.invoice_id }}{% endif %}</div>
 <strong>Передано в упаковку · {{ d.worker_hidden_at }}</strong>
 {% if selected %}
-<h3>Состав · {{ lines|sum(attribute='quantity') }} шт.</h3>
-{% for line in lines %}<div>{{ line.pn }} · {{ line.gtin }} · {{ line.quantity }} шт.</div>{% endfor %}
-<details><summary>Отсканированные КМ ({{ codes|length }})</summary>
-{% for code in codes %}<code>{{ code }}</code>{% endfor %}</details>
+<h3>Состав накладной · {{ lines|sum(attribute='quantity') }} шт.</h3>
+{% for line in lines %}
+<div><b>{{ line.pn }}</b> · {{ line.quantity }} шт.<br>
+<small>{% if line.gtin != 'Без маркировки' %}GTIN {% endif %}{{ line.gtin }}</small></div>
+{% else %}<p>Нет сохранённых позиций.</p>{% endfor %}
+<h3>Отсканированные КМ ({{ codes|length }})</h3>
+{% for code in codes %}
+<div>КМ № {{ loop.index }} · GTIN {{ code.gtin }} ·
+<b>{% if code.quantity %}{{ code.quantity }} шт.{% else %}Количество не подтверждено{% endif %}</b>
+<code>{{ code.cis }}</code></div>
+{% else %}<p>Сканов нет.</p>{% endfor %}
 {% else %}
 <a class="btn" href="?{{ filters }}&amp;page={{ page }}&amp;selected={{ d.id|urlencode }}">Состав и КМ</a>
 {% endif %}

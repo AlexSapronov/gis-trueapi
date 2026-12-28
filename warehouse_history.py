@@ -1,4 +1,5 @@
 """Read-only shipment history for warehouse workers."""
+import json
 from datetime import datetime, timedelta, timezone
 
 MSK = timezone(timedelta(hours=3))
@@ -35,10 +36,38 @@ def history(connection, query, start, end, page, selected):
     result = dict(docs=docs, more=len(rows)>PAGE_SIZE)
     if selected and docs:
         result['lines'] = connection.execute(
-            """SELECT pn,gtin,quantity FROM warehouse_lines WHERE document_id=?
+            """WITH items AS (
+                   SELECT pn,gtin,quantity FROM warehouse_shipment_items WHERE document_id=?
+               )
+               SELECT pn,gtin,quantity FROM items
+               UNION ALL SELECT pn,gtin,quantity FROM warehouse_lines
+               WHERE document_id=? AND NOT EXISTS (SELECT 1 FROM items WHERE items.gtin=warehouse_lines.gtin)
                UNION ALL SELECT pn,'Без маркировки',quantity FROM warehouse_unmarked_lines
                WHERE document_id=? ORDER BY pn,gtin""",
-            (selected, selected)).fetchall()
-        result['codes'] = [row['cis'] for row in connection.execute(
-            'SELECT cis FROM warehouse_scans WHERE document_id=? ORDER BY scanned_at,id', (selected,))]
+            (selected, selected, selected)).fetchall()
+        result['codes'] = scan_details(connection, selected)
     return result
+
+
+def scan_details(connection, selected):
+    checked = {}
+    row = connection.execute(
+        'SELECT result,created_at FROM warehouse_checks WHERE document_id=? ORDER BY created_at DESC,id DESC LIMIT 1',
+        (selected,)).fetchone()
+    if row:
+        checked = {item.get('scan_id'): item for item in json.loads(row['result']).get('codes', [])}
+    codes = []
+    for scan in connection.execute(
+            """SELECT s.id,s.cis,s.gtin,v.result,v.checked_at
+               FROM warehouse_scans s LEFT JOIN warehouse_scan_verifications v ON v.scan_id=s.id
+               WHERE s.document_id=? ORDER BY s.scanned_at,s.id""", (selected,)):
+        item = checked.get(scan['id'])
+        if scan['result'] and (not item or scan['checked_at'] >= row['created_at']):
+            item = json.loads(scan['result'])
+        item = item or {}
+        api = item.get('api') or item
+        raw = api.get('raw_api') or {}
+        values = (item.get('quantity'), api.get('quantity_in_pack'), raw.get('quantityInPack'))
+        quantity = next((int(v) for v in values if str(v).isdecimal() and int(v) > 0), None)
+        codes.append(dict(cis=scan['cis'], gtin=scan['gtin'], quantity=quantity))
+    return codes
