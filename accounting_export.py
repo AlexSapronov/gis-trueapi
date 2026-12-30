@@ -5,6 +5,7 @@ publications and their inventory checkpoints remain readable after migration.
 """
 from __future__ import annotations
 
+from tools.accounting_calendar import FIRST_AUDIT, PAUSE_END, paused
 from local_work import run_local
 from operation_diagnostics import timed_async, safe_failure, operation_id, LOG as OPERATION_LOG
 
@@ -473,7 +474,10 @@ def xml_bytes(kind, rows, run_id, at, full=False):
 
 def next_workday_export(candidate, now):
     """Clamp a regular export to weekdays 08:00–18:00 Moscow (last slot 18:00)."""
-    local = datetime.fromtimestamp(max(candidate, now), ZoneInfo('Europe/Moscow'))
+    candidate = max(candidate, now)
+    if paused(candidate):
+        candidate = PAUSE_END
+    local = datetime.fromtimestamp(candidate, ZoneInfo('Europe/Moscow'))
     opening = local.replace(hour=8, minute=0, second=0, microsecond=0)
     # The scheduler polls every ten seconds; allow the whole 18:00 minute.
     closing = opening.replace(hour=18, minute=1)
@@ -481,7 +485,7 @@ def next_workday_export(candidate, now):
         return local.timestamp()
     if local >= closing or local.weekday() >= 5:
         opening += timedelta(days=1)
-    while opening.weekday() >= 5:
+    while opening.weekday() >= 5 or paused(opening.timestamp()):
         opening += timedelta(days=1)
     return opening.timestamp()
 
@@ -598,6 +602,9 @@ class AccountingExporter:
         if local < slot:
             slot -= timedelta(days=1)
         deadline = slot.timestamp()
+        # Skip holiday audits, including catch-up before 05:00 on the first day back.
+        if paused(now) or paused(deadline):
+            return min(regular, FIRST_AUDIT), FIRST_AUDIT, False
         last = db.execute("SELECT MAX(created_at) FROM runs WHERE state='completed' AND full=1 AND kind!='scans'").fetchone()[0]
         due = not last or datetime.fromisoformat(last).timestamp() < deadline
         if due:
@@ -606,6 +613,8 @@ class AccountingExporter:
             full_at = deadline if attempted < deadline else full_retry
             return min(regular, full_at), full_at, True
         full_at = (slot + timedelta(days=1)).timestamp()
+        if paused(full_at):
+            full_at = FIRST_AUDIT
         return min(regular, full_at), full_at, False
 
     def _scheduled_due(self):
@@ -617,6 +626,8 @@ class AccountingExporter:
         with self.db() as db:
             now = time.time()
             next_at, _, daily_due = self._schedule(db, now)
+            if (scheduled or transition_only) and paused(now):
+                return None
             if scheduled and now < next_at:
                 return None
             if not transition_only:
@@ -792,6 +803,9 @@ class AccountingExporter:
             await asyncio.sleep(10)
 
     async def tick(self):
+        # Receipt and transition queues bypass the regular schedule.
+        if paused(time.time()):
+            return False
         if self.manual_task and not self.manual_task.done():
             return False
         if self.kind != 'scans':
