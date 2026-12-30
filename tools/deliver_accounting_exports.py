@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
@@ -174,6 +175,12 @@ def main():
     parser.add_argument('--destination', required=True, type=Path)
     parser.add_argument('--ledger', required=True, type=Path)
     args = parser.parse_args()
+    if __name__ == '__main__' and not __package__:
+        from accounting_calendar import paused
+    else:
+        from tools.accounting_calendar import paused
+    if paused(time.time()):
+        return 0
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
     try:
         _, waiting = deliver(args.source, args.destination, args.ledger)
